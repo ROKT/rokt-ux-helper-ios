@@ -758,10 +758,11 @@ final class TestLayoutTransformer: XCTestCase {
     }
     
     func get_slot(responseOptionList: ResponseOptionList?,
-                  layoutVariant: CreativeResponseModel<LayoutSchemaModel, WhenPredicate>? = nil) -> SlotModel {
+                  layoutVariant: CreativeResponseModel<LayoutSchemaModel, WhenPredicate>? = nil,
+                  campaignId: String = "") -> SlotModel {
         SlotModel(
             instanceGuid: "",
-            offer: .mock(responseOptionList: responseOptionList, token: "creative-token"),
+            offer: .mock(campaignId: campaignId, responseOptionList: responseOptionList, token: "creative-token"),
             layoutVariant: layoutVariant == nil ? nil : LayoutVariantModel(
                 layoutVariantSchema: .creativeResponse(layoutVariant!), moduleName: ""
             ),
@@ -816,5 +817,18 @@ final class TestLayoutTransformer: XCTestCase {
             linkedProductId: nil,
             token: "token"
         )
+    }
+
+    func test_getRow_and_getWhenNode_receive_hoisted_slot_offers() throws {
+        let campaignIds = ["test-campaign-1", "test-campaign-2"]
+        let slots = campaignIds.map { get_slot(responseOptionList: nil, campaignId: $0) }
+        let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: slots))
+
+        let row = try layoutTransformer.getRow(nil, children: nil)
+        let whenNode = layoutTransformer.getWhenNode(children: nil, predicates: [], transition: nil)
+
+        let expectedCampaignIds = campaignIds.map { Optional($0) }
+        XCTAssertEqual(row.offers.map(\.?.campaignId), expectedCampaignIds)
+        XCTAssertEqual(whenNode.offers.map(\.?.campaignId), expectedCampaignIds)
     }
 }

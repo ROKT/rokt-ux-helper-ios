@@ -78,6 +78,129 @@ final class SelectResponseTests: XCTestCase {
         XCTAssertNil(response.eventData)
     }
 
+    func test_rejects_only_the_placement_exceeding_max_slot_count() throws {
+        let slots = Array(repeating: [String: Any](), count: SelectDecodeLimits.maxSlotCount)
+        let response = try decodePlacements([
+            placement("over-limit", slots: slots + [[:]]),
+            placement("at-limit", slots: slots)
+        ])
+
+        XCTAssertEqual(response.sessionId, "session-fixture")
+        XCTAssertEqual(response.plugins?.first?.plugin?.config?.slots.count, slots.count)
+        XCTAssertEqual(response.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.map(\.pluginId), ["at-limit"])
+    }
+
+    func test_rejects_only_the_placement_exceeding_max_outer_layout_node_count() throws {
+        let count = SelectDecodeLimits.maxLayoutNodeCount
+        let response = try decodePlacements([
+            placement("over-limit", outerLayout: column(childCount: count)),
+            placement("no-layout", outerLayout: nil),
+            placement("at-limit", outerLayout: column(childCount: count - 1))
+        ])
+
+        XCTAssertEqual(response.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.map(\.pluginId),
+                       ["no-layout", "at-limit"])
+    }
+
+    func test_keeps_first_placement_rule_when_a_later_placement_is_rejected() throws {
+        let response = try decodePlacements([
+            placement("no-layout", outerLayout: nil),
+            placement("over-limit", outerLayout: column(childCount: SelectDecodeLimits.maxLayoutNodeCount)),
+            placement("valid")
+        ])
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["no-layout", "valid"])
+        XCTAssertNil(response.getPageModel(useDiagnosticEvents: false))
+    }
+
+    func test_rejects_only_the_placement_exceeding_max_variant_layout_node_count() throws {
+        let count = SelectDecodeLimits.maxLayoutNodeCount
+        let overLimit = try layoutVariantSlot(column(childCount: count))
+        let atLimit = try layoutVariantSlot(column(childCount: count - 1))
+        let response = try decodePlacements([
+            placement("before"),
+            placement("over-limit", slots: [overLimit]),
+            placement("at-limit", slots: [atLimit])
+        ])
+
+        XCTAssertEqual(response.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.map(\.pluginId),
+                       ["before", "at-limit"])
+        XCTAssertNotNil(response.plugins?.last?.plugin?.config?.slots.first?.layoutVariant?.layoutVariantSchema)
+    }
+
+    func test_counts_accessibility_group_containers() throws {
+        let child: [String: Any] = ["type": "Row", "node": ["children": [] as [String]]]
+        let group: [String: Any] = [
+            "type": "AccessibilityGrouped",
+            "node": ["child": [
+                "type": "Column",
+                "node": ["children": Array(repeating: child, count: SelectDecodeLimits.maxLayoutNodeCount - 1)]
+            ]]
+        ]
+        let response = try decodePlacements([
+            placement("over-limit", outerLayout: group),
+            placement("valid")
+        ])
+
+        XCTAssertEqual(response.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.map(\.pluginId), ["valid"])
+    }
+
+    func test_counts_each_catalog_template_root_and_its_children() throws {
+        let count = SelectDecodeLimits.maxLayoutNodeCount
+        for type in ["CatalogStackedCollection", "CatalogCombinedCollection", "CatalogCarouselCollection"] {
+            let overLimit = try layoutVariantSlot(catalog(type, template: column(childCount: count - 1)))
+            let atLimit = try layoutVariantSlot(catalog(type, template: column(childCount: count - 2)))
+            let response = try decodePlacements([
+                placement("over-limit", slots: [overLimit]),
+                placement("at-limit", slots: [atLimit])
+            ])
+
+            XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["at-limit"], type)
+        }
+    }
+
+    func test_counts_text_inside_inline_actions() throws {
+        let leaf: [String: Any] = ["type": "BasicText", "node": ["value": "Example"]]
+        let link: [String: Any] = [
+            "type": "StaticLink",
+            "node": [
+                "src": "https://example.com/",
+                "open": "externally",
+                "children": Array(repeating: leaf, count: SelectDecodeLimits.maxLayoutNodeCount - 1)
+            ]
+        ]
+        let layout: [String: Any] = ["type": "InlineContainer", "node": ["children": [link]]]
+        let response = try decodePlacements([
+            placement("over-limit", outerLayout: layout),
+            placement("valid")
+        ])
+
+        XCTAssertEqual(response.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.map(\.pluginId), ["valid"])
+    }
+
+    func test_keeps_session_and_event_data_when_all_placements_are_rejected() throws {
+        let slots = Array(repeating: [String: Any](), count: SelectDecodeLimits.maxSlotCount + 1)
+        let response = try decodePlacements([placement("over-limit", slots: slots)])
+
+        XCTAssertEqual(response.sessionId, "session-fixture")
+        XCTAssertEqual(response.sessionToken.token, "fixture")
+        XCTAssertEqual(response.eventData?["entity-fixture"]?.token, "event-fixture")
+        XCTAssertEqual(response.plugins?.count, 0)
+        XCTAssertNil(response.getPageModel(useDiagnosticEvents: false))
+    }
+
+    func test_does_not_swallow_other_placement_decode_errors() throws {
+        XCTAssertThrowsError(try decodePlacements([
+            ["plugin": ["config": ["slots": "not an array"]]],
+            placement("valid")
+        ])) { error in
+            guard case DecodingError.typeMismatch = error else {
+                XCTFail("Expected DecodingError.typeMismatch, got \(error)")
+                return
+            }
+        }
+    }
+
     func test_is_positive_defaults_to_false_when_omitted() throws {
         let json = """
         { "id": "ro-x", "action": "url" }
@@ -119,6 +242,48 @@ final class SelectResponseTests: XCTestCase {
     }
 
     // MARK: - Fixtures
+
+    private func decodePlacements(_ plugins: [[String: Any]]) throws -> SelectResponse {
+        let json: [String: Any] = [
+            "session_id": "session-fixture",
+            "session_token": ["token": "fixture", "expires_at": 0],
+            "event_data": ["entity-fixture": ["token": "event-fixture"]],
+            "plugins": plugins
+        ]
+        return try decoder.decode(SelectResponse.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    private func placement(
+        _ id: String,
+        slots: [[String: Any]] = [],
+        outerLayout: [String: Any]? = ["type": "Column", "node": ["children": [] as [String]]]
+    ) throws -> [String: Any] {
+        var config: [String: Any] = ["slots": slots]
+        if let outerLayout {
+            let layout = try JSONSerialization.data(withJSONObject: ["layout": outerLayout])
+            config["outer_layout_schema"] = String(decoding: layout, as: UTF8.self)
+        }
+        return ["plugin": ["id": id, "config": config]]
+    }
+
+    private func layoutVariantSlot(_ layout: [String: Any]) throws -> [String: Any] {
+        let schema = try JSONSerialization.data(withJSONObject: layout)
+        return ["layout_variant": ["layout_variant_schema": String(decoding: schema, as: UTF8.self)]]
+    }
+
+    private func column(childCount: Int) -> [String: Any] {
+        let leaf: [String: Any] = ["type": "BasicText", "node": ["value": "Example"]]
+        return ["type": "Column", "node": ["children": Array(repeating: leaf, count: childCount)]]
+    }
+
+    private func catalog(_ type: String, template: [String: Any]) -> [String: Any] {
+        var node: [String: Any] = ["template": template]
+        if type == "CatalogCarouselCollection" {
+            node["viewableItems"] = [1]
+            node["peekThroughSize"] = [] as [Int]
+        }
+        return ["type": type, "node": node]
+    }
 
     private static let fullPayload = """
     {
