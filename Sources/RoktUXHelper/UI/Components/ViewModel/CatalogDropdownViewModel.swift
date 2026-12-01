@@ -33,19 +33,21 @@ class CatalogDropdownViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
         layoutState?.imageLoader
     }
 
-    init(ownStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
-         headStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
-         iconStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
-         optionListStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
-         optionStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
-         errorStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
-         placeholderValue: String?,
-         unavailableValue: String?,
-         validatorFieldConfig: ValidatorFieldConfig?,
-         a11yLabel: String?,
-         attributeIndex: Int = 0,
-         layoutState: (any LayoutStateRepresenting)?,
-         eventService: EventServicing?) {
+    init(
+        ownStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
+        headStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
+        iconStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
+        optionListStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
+        optionStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
+        errorStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
+        placeholderValue: String?,
+        unavailableValue: String?,
+        validatorFieldConfig: ValidatorFieldConfig?,
+        a11yLabel: String?,
+        attributeIndex: Int = 0,
+        layoutState: (any LayoutStateRepresenting)?,
+        eventService: EventServicing?
+    ) {
         self.ownStyles = ownStyles
         self.headStyles = headStyles
         self.iconStyles = iconStyles
