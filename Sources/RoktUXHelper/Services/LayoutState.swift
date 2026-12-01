@@ -28,6 +28,8 @@ class LayoutState: LayoutStateRepresenting {
     var nextCatalogDropdownAttributeIndex: Int = 0
 
     private var _items = [String: Any]()
+    private var _cachedBreakPoints: BreakPoint?
+    private var _sortedBreakPointThresholds = [CGFloat]()
     private var _globalCustomStateMap = RoktUXCustomStateMap()
     private(set) var itemsPublisher: CurrentValueSubject<[String: Any], Never> = .init([:])
     private let queue = DispatchQueue(label: kSharedDataItemsQueueLabel, attributes: .concurrent)
@@ -43,6 +45,15 @@ class LayoutState: LayoutStateRepresenting {
         set {
             queue.sync(flags: .barrier) {
                 _items = newValue
+                if let newBreakPoints = newValue[LayoutState.breakPointsSharedKey] as? BreakPoint {
+                    if newBreakPoints != _cachedBreakPoints {
+                        _cachedBreakPoints = newBreakPoints
+                        _sortedBreakPointThresholds = newBreakPoints.values.sorted().map { CGFloat($0) }
+                    }
+                } else if _cachedBreakPoints != nil {
+                    _cachedBreakPoints = nil
+                    _sortedBreakPointThresholds = []
+                }
             }
             itemsPublisher.send(newValue)
         }
@@ -126,21 +137,21 @@ class LayoutState: LayoutStateRepresenting {
     }
 
     func getGlobalBreakpointIndex(_ width: CGFloat?) -> Int {
-        guard let width,
-              let globalBreakPoints = items[LayoutState.breakPointsSharedKey] as? BreakPoint,
-              !globalBreakPoints.isEmpty
-        else { return 0 }
+        guard let width else { return 0 }
+        let thresholds = queue.sync { _sortedBreakPointThresholds }
+        guard !thresholds.isEmpty else { return 0 }
 
-        let sortedGlobalBreakPoints = globalBreakPoints.sorted { $0.1 < $1.1 }
-        var index = 0
-        for breakpoint in sortedGlobalBreakPoints {
-            if CGFloat(breakpoint.value) > width {
-                return index
+        var low = 0
+        var high = thresholds.count
+        while low < high {
+            let mid = low + (high - low) / 2
+            if thresholds[mid] > width {
+                high = mid
+            } else {
+                low = mid + 1
             }
-            index += 1
         }
-
-        return index
+        return low
     }
 
     func publishStateChange() {

@@ -84,9 +84,30 @@ class TestLayoutState: XCTestCase {
         layoutState.items[LayoutState.breakPointsSharedKey] = ["0": Float(100.0), "1": Float(200.0), "2": Float(300.0)]
         XCTAssertEqual(layoutState.getGlobalBreakpointIndex(50.0), 0)
         XCTAssertEqual(layoutState.getGlobalBreakpointIndex(150.0), 1)
+        XCTAssertEqual(layoutState.getGlobalBreakpointIndex(200.0), 2)
         XCTAssertEqual(layoutState.getGlobalBreakpointIndex(250.0), 2)
         XCTAssertEqual(layoutState.getGlobalBreakpointIndex(350.0), 3)
         XCTAssertEqual(layoutState.getGlobalBreakpointIndex(450.0), 3)
+
+        // Updating breakpoints refreshes the cached thresholds, and removing them resets to 0.
+        layoutState.items[LayoutState.breakPointsSharedKey] = ["sm": Float(120.0), "lg": Float(400.0)]
+        XCTAssertEqual(layoutState.getGlobalBreakpointIndex(150.0), 1)
+        XCTAssertEqual(layoutState.getGlobalBreakpointIndex(450.0), 2)
+
+        layoutState.items.removeValue(forKey: LayoutState.breakPointsSharedKey)
+        XCTAssertEqual(layoutState.getGlobalBreakpointIndex(150.0), 0)
+    }
+
+    func testGlobalBreakpointIndexUsesAllThresholds() {
+        layoutState = LayoutState()
+        var breakpoints = BreakPoint(uniqueKeysWithValues: (0 ..< 64).map { ("bp_\($0)", Float(100)) })
+        breakpoints["wide"] = 200
+        layoutState.items[LayoutState.breakPointsSharedKey] = breakpoints
+
+        XCTAssertEqual(layoutState.getGlobalBreakpointIndex(100), 64)
+        XCTAssertEqual(layoutState.getGlobalBreakpointIndex(199), 64)
+        XCTAssertEqual(layoutState.getGlobalBreakpointIndex(200), 65)
+        XCTAssertEqual(layoutState.getGlobalBreakpointIndex(250), 65)
     }
 
     func testBottomSheetPresentationIsNilWithoutSettings() {
