@@ -59,17 +59,22 @@ struct AsyncImageView: View {
     // string is not one. The prefix must appear at the start of the trimmed URL
     // and the suffix is searched for after the prefix, so the two markers cannot
     // pair up out of order or match inside a remote URL.
-    private var base64Payload: String? {
-        guard let dataImagePrefix = trimmedURL.range(of: "data:image/",
-                                                     options: [.anchored, .caseInsensitive]),
-              let base64Suffix = trimmedURL.range(of: ";base64,",
-                                                  options: .caseInsensitive,
-                                                  range: dataImagePrefix.upperBound..<trimmedURL.endIndex),
+    private static func base64Payload(from urlString: String) -> String? {
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let dataImagePrefix = trimmed.range(of: "data:image/",
+                                                  options: [.anchored, .caseInsensitive]),
+              let base64Suffix = trimmed.range(of: ";base64,",
+                                               options: .caseInsensitive,
+                                               range: dataImagePrefix.upperBound..<trimmed.endIndex),
               dataImagePrefix.upperBound < base64Suffix.lowerBound,
-              !trimmedURL[dataImagePrefix.upperBound..<base64Suffix.lowerBound].contains(",")
+              !trimmed[dataImagePrefix.upperBound..<base64Suffix.lowerBound].contains(",")
         else { return nil }
 
-        return String(trimmedURL[base64Suffix.upperBound...])
+        return String(trimmed[base64Suffix.upperBound...])
+    }
+
+    private var base64Payload: String? {
+        Self.base64Payload(from: trimmedURL)
     }
 
     var stringBase64: String {
@@ -80,17 +85,58 @@ struct AsyncImageView: View {
         base64Payload != nil
     }
 
+    private let lightDecodeResult: Base64Image.DecodeResult?
+    private let darkDecodeResult: Base64Image.DecodeResult?
+
+    private var currentDecodeResult: Base64Image.DecodeResult? {
+        switch colorScheme {
+        case .dark:
+            darkDecodeResult
+        default:
+            lightDecodeResult
+        }
+    }
+
     var decodedBase64Image: UIImage? {
-        guard let payload = base64Payload else { return nil }
-        return Base64Image.decode(base64String: payload)
+        if case .decoded(let image) = currentDecodeResult {
+            return image
+        }
+        return nil
     }
 
     @Binding var isImageValid: Bool
 
+    init(imageUrl: ThemeUrl?,
+         scale: ImageRenderScale?,
+         alt: String? = nil,
+         imageLoader: RoktUXImageLoader? = nil,
+         isImageValid: Binding<Bool>) {
+        self.imageUrl = imageUrl
+        self.scale = scale
+        self.alt = alt
+        self.imageLoader = imageLoader
+        self._isImageValid = isImageValid
+
+        let lightPayload = Self.base64Payload(from: imageUrl?.light ?? "")
+        let darkPayload = Self.base64Payload(from: imageUrl?.dark ?? "")
+
+        let lightResult = lightPayload.map { Base64Image.decodeResult(base64String: $0) }
+        self.lightDecodeResult = lightResult
+        if let darkPayload {
+            if darkPayload == lightPayload {
+                self.darkDecodeResult = lightResult
+            } else {
+                self.darkDecodeResult = Base64Image.decodeResult(base64String: darkPayload)
+            }
+        } else {
+            self.darkDecodeResult = nil
+        }
+    }
+
     var body: some View {
         if imageUrl != nil {
-            if let payload = base64Payload {
-                switch Base64Image.decodeResult(base64String: payload) {
+            if let decodeResult = currentDecodeResult {
+                switch decodeResult {
                 case .decoded(let base64Image):
                     Base64Image(scale: scale,
                                 altString: altString,

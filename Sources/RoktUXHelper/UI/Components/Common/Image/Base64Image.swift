@@ -11,6 +11,25 @@ struct Base64Image: View {
         case rejected
     }
 
+    private final class CachedDecodeResult {
+        let result: DecodeResult
+
+        init(_ result: DecodeResult) {
+            self.result = result
+        }
+    }
+
+    private static let decodeCache: NSCache<NSString, CachedDecodeResult> = {
+        let cache = NSCache<NSString, CachedDecodeResult>()
+        cache.countLimit = 64
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
+
+    static func clearDecodeCache() {
+        decodeCache.removeAllObjects()
+    }
+
     /// Maximum encoded base64 payload size accepted for an inline `data:image/` URI (1 MiB).
     static let maxBase64PayloadBytes = 1_048_576
     /// Maximum width or height in pixels accepted for an inline base64 image.
@@ -51,18 +70,37 @@ struct Base64Image: View {
             return .rejected
         }
 
-        let normalizedPayload = (trimmedPayload.removingPercentEncoding ?? trimmedPayload)
-            .filter { !$0.isWhitespace }
-        guard let data = Data(base64Encoded: normalizedPayload) else {
-            return .unsupportedFormat
-        }
-        guard !data.isEmpty,
-              data.count <= maxBase64PayloadBytes
-        else {
-            return .rejected
+        let cacheKey = trimmedPayload as NSString
+        if let cached = decodeCache.object(forKey: cacheKey) {
+            return cached.result
         }
 
-        return decodeResult(data: data)
+        let normalizedPayload = (trimmedPayload.removingPercentEncoding ?? trimmedPayload)
+            .filter { !$0.isWhitespace }
+        let result: DecodeResult
+        if let data = Data(base64Encoded: normalizedPayload) {
+            if !data.isEmpty && data.count <= maxBase64PayloadBytes {
+                result = decodeResult(data: data)
+            } else {
+                result = .rejected
+            }
+        } else {
+            result = .unsupportedFormat
+        }
+
+        let cost: Int
+        switch result {
+        case .decoded(let image):
+            if let cgImage = image.cgImage {
+                cost = (cgImage.bytesPerRow * cgImage.height) + trimmedPayload.utf8.count
+            } else {
+                cost = trimmedPayload.utf8.count
+            }
+        case .unsupportedFormat, .rejected:
+            cost = trimmedPayload.utf8.count
+        }
+        decodeCache.setObject(CachedDecodeResult(result), forKey: cacheKey, cost: cost)
+        return result
     }
 
     static func decodeResult(data: Data) -> DecodeResult {
