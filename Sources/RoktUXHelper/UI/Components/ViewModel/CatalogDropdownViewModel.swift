@@ -33,19 +33,21 @@ class CatalogDropdownViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
         layoutState?.imageLoader
     }
 
-    init(ownStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
-         headStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
-         iconStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
-         optionListStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
-         optionStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
-         errorStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
-         placeholderValue: String?,
-         unavailableValue: String?,
-         validatorFieldConfig: ValidatorFieldConfig?,
-         a11yLabel: String?,
-         attributeIndex: Int = 0,
-         layoutState: (any LayoutStateRepresenting)?,
-         eventService: EventServicing?) {
+    init(
+        ownStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
+        headStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
+        iconStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
+        optionListStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
+        optionStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
+        errorStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?,
+        placeholderValue: String?,
+        unavailableValue: String?,
+        validatorFieldConfig: ValidatorFieldConfig?,
+        a11yLabel: String?,
+        attributeIndex: Int = 0,
+        layoutState: (any LayoutStateRepresenting)?,
+        eventService: EventServicing?
+    ) {
         self.ownStyles = ownStyles
         self.headStyles = headStyles
         self.iconStyles = iconStyles
@@ -123,21 +125,51 @@ class CatalogDropdownViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
     /// the current cross-attribute selection, or if all its items are out of stock.
     func isOptionDisabled(at index: Int) -> Bool {
         guard index < options.count else { return false }
-        let option = options[index]
+        return isOptionDisabled(
+            options[index],
+            eligibleItemIds: eligibleCatalogItemIds,
+            inStockItemIds: inStockCatalogItemIds()
+        )
+    }
+
+    /// Computes the set of disabled option indices in a single O(M + K) pass over
+    /// catalog items and options, avoiding per-option scans of `catalogItems`.
+    func disabledOptionIndices() -> Set<Int> {
+        let eligible = eligibleCatalogItemIds
+        let inStockIds = inStockCatalogItemIds()
+        var disabled: Set<Int> = []
+        for (index, option) in options.enumerated() where isOptionDisabled(
+            option,
+            eligibleItemIds: eligible,
+            inStockItemIds: inStockIds
+        ) {
+            disabled.insert(index)
+        }
+        return disabled
+    }
+
+    private func inStockCatalogItemIds() -> Set<String>? {
+        guard let items = catalogItems else { return nil }
+        var inStockIds: Set<String> = []
+        inStockIds.reserveCapacity(items.count)
+        for item in items where item.inventoryStatus?.caseInsensitiveCompare("OutOfStock") != .orderedSame {
+            inStockIds.insert(item.catalogItemId)
+        }
+        return inStockIds
+    }
+
+    private func isOptionDisabled(
+        _ option: CatalogItemGroupOption,
+        eligibleItemIds: Set<String>,
+        inStockItemIds: Set<String>?
+    ) -> Bool {
         guard let optionItemIds = option.catalogItemIds else { return false }
 
-        let eligible = eligibleCatalogItemIds
-        let intersected = eligible.intersection(optionItemIds)
+        let hasEligibleMatch = optionItemIds.contains { eligibleItemIds.contains($0) }
+        if !hasEligibleMatch { return true }
 
-        // No items remain after cross-attribute filtering
-        if intersected.isEmpty { return true }
-
-        // All remaining items are out of stock
-        guard let items = catalogItems else { return false }
-        let matchingItems = items.filter { intersected.contains($0.catalogItemId) }
-        return matchingItems.allSatisfy {
-            $0.inventoryStatus?.caseInsensitiveCompare("OutOfStock") == .orderedSame
-        }
+        guard let inStockItemIds else { return false }
+        return !optionItemIds.contains { eligibleItemIds.contains($0) && inStockItemIds.contains($0) }
     }
 
     // MARK: - Selection State
