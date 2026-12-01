@@ -20,8 +20,18 @@ public struct SelectResponse: Decodable {
     public let sessionToken: SessionToken
     public let pageInstanceGuid: String
     let pageContext: SelectPageContext?
-    let plugins: [SelectPlugin]?
+    private let decodedPlugins: SelectPlugins?
     public let eventData: [String: SelectEventDataEntry]?
+
+    var plugins: [SelectPlugin]? { decodedPlugins?.values }
+
+    var hasRenderablePlacement: Bool {
+        guard let decodedPlugins else { return false }
+        if decodedPlugins.rejectedFirstPlacement {
+            return decodedPlugins.values.contains(where: \.hasOuterLayout)
+        }
+        return decodedPlugins.values.first?.hasOuterLayout == true
+    }
 
     enum CodingKeys: String, CodingKey {
         case sessionId = "session_id"
@@ -39,7 +49,7 @@ public struct SelectResponse: Decodable {
         // Defaults to an empty string when the key is absent.
         pageInstanceGuid = try container.decodeIfPresent(String.self, forKey: .pageInstanceGuid) ?? ""
         pageContext = try container.decodeIfPresent(SelectPageContext.self, forKey: .pageContext)
-        plugins = try container.decodeIfPresent([SelectPlugin].self, forKey: .plugins)
+        decodedPlugins = try container.decodeIfPresent(SelectPlugins.self, forKey: .plugins)
         eventData = try container.decodeIfPresent([String: SelectEventDataEntry].self, forKey: .eventData)
     }
 }
@@ -83,6 +93,8 @@ struct SelectPageContext: Decodable {
 /// Each plugin object has a single key, `plugin`, whose value is the layout.
 struct SelectPlugin: Decodable {
     let plugin: SelectPluginLayout?
+
+    fileprivate var hasOuterLayout: Bool { plugin?.config?.outerLayoutSchema?.layout != nil }
 }
 
 struct SelectPluginLayout: Decodable {
@@ -96,6 +108,45 @@ struct SelectPluginLayout: Decodable {
         case name
         case targetElementSelector = "target_element_selector"
         case config
+    }
+}
+
+/// Reject only placements that exceed a size limit, not the entire selection.
+private struct SelectPlugins: Decodable {
+    let values: [SelectPlugin]
+    let rejectedFirstPlacement: Bool
+
+    init(from decoder: Decoder) throws {
+        var container = try decoder.unkeyedContainer()
+        var plugins: [SelectPlugin] = []
+        var rejectedOversizedPlacement = false
+        var rejectedFirst = false
+        while !container.isAtEnd {
+            let isFirst = container.currentIndex == 0
+            // Advance before decoding so a rejected placement does not prevent reading the next one.
+            let pluginDecoder = try container.superDecoder()
+            do {
+                plugins.append(try SelectPlugin(from: pluginDecoder))
+            } catch is SelectDecodeLimits.Exceeded {
+                rejectedOversizedPlacement = true
+                if isFirst { rejectedFirst = true }
+            }
+        }
+        if rejectedOversizedPlacement {
+            RoktUXLogger.shared.warning("Skipped oversized placements in the selection response.")
+        }
+        values = plugins
+        rejectedFirstPlacement = rejectedFirst
+    }
+}
+
+enum SelectDecodeLimits {
+    static let maxSlotCount = 128
+    static let maxLayoutNodeCount = 4_096
+
+    enum Exceeded: Error {
+        case slots
+        case layoutNodes
     }
 }
 
@@ -117,8 +168,20 @@ struct SelectPluginConfig: Decodable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        // Defaults `slots` to an empty list when the key is absent.
-        slots = try container.decodeIfPresent([SelectSlot].self, forKey: .slots) ?? []
+        // Defaults `slots` to an empty list when the key is absent or null.
+        if container.contains(.slots), !(try container.decodeNil(forKey: .slots)) {
+            var slotsContainer = try container.nestedUnkeyedContainer(forKey: .slots)
+            var decodedSlots: [SelectSlot] = []
+            while !slotsContainer.isAtEnd {
+                guard decodedSlots.count < SelectDecodeLimits.maxSlotCount else {
+                    throw SelectDecodeLimits.Exceeded.slots
+                }
+                decodedSlots.append(try slotsContainer.decode(SelectSlot.self))
+            }
+            slots = decodedSlots
+        } else {
+            slots = []
+        }
         instanceGuid = try container.decodeIfPresent(String.self, forKey: .instanceGuid)
         token = try container.decodeIfPresent(String.self, forKey: .token)
         outerLayoutSchema = try SelectSchemaParsing.decodeOuterLayoutSchema(from: container,

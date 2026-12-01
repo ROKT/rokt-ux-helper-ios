@@ -14,16 +14,14 @@ import DcuiSchema
 @available(iOS 13, *)
 extension SelectResponse {
 
-    /// Builds the page model, or returns `nil` when the response has no renderable
-    /// layout (no first-plugin outer layout schema, or that schema has no layout).
+    /// Builds the page model when the first placement has an outer layout. If the
+    /// size limits rejected that placement, a surviving outer layout is enough.
     ///
     /// - Parameter useDiagnosticEvents: whether diagnostic events are enabled for
     ///   this integration. Preserves the historical SDK (on) vs S2S (off) difference —
     ///   the v2 response carries no `options`, so callers pass it explicitly.
     func getPageModel(useDiagnosticEvents: Bool) -> RoktUXPageModel? {
-        guard let outerLayoutSchema = plugins?.first?.plugin?.config?.outerLayoutSchema,
-              outerLayoutSchema.layout != nil
-        else { return nil }
+        guard hasRenderablePlacement else { return nil }
 
         return RoktUXPageModel(
             pageId: pageContext?.pageId,

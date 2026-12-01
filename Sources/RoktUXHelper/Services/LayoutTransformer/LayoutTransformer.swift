@@ -83,6 +83,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
     let transactionDataMapper: TransactionMapper
     let extractor: Extractor
     let depthCounter: LayoutDepthCounter
+    private let slotOffers: [OfferModel?]
 
     var moduleName: String? {
         layoutPlugin.slots.first?.layoutVariant?.moduleName
@@ -106,6 +107,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         self.extractor = extractor
         self.layoutState = layoutState
         self.eventService = eventService
+        slotOffers = layoutPlugin.slots.map(\.offer)
     }
 
     /// Pulls `transactionData` off the active offer (if any) so text mappers can resolve
@@ -127,7 +129,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         let transformedUIModels = try WideStack.run(named: "com.rokt.layout-transform") {
             try transform(
                 layout,
-                context: .outer(layoutPlugin.slots.map(\.offer))
+                context: .outer(slotOffers)
             )
         }
 
@@ -694,7 +696,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
             layoutState: layoutState,
             predicates: styles?.conditionalTransitions?.predicates,
             globalBreakPoints: layoutPlugin.breakpoints,
-            offers: layoutPlugin.slots.map(\.offer),
+            offers: slotOffers,
             catalogItemContext: catalogItemContext
         )
     }
@@ -717,7 +719,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
             layoutState: layoutState,
             predicates: styles?.conditionalTransitions?.predicates,
             globalBreakPoints: layoutPlugin.breakpoints,
-            offers: layoutPlugin.slots.map(\.offer),
+            offers: slotOffers,
             catalogItemContext: catalogItemContext
         )
     }
@@ -961,7 +963,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         return WhenViewModel(children: children,
                              predicates: predicates,
                              transition: transition,
-                             offers: layoutPlugin.slots.map(\.offer),
+                             offers: slotOffers,
                              globalBreakPoints: layoutPlugin.breakpoints,
                              layoutState: layoutState,
                              catalogItemContext: catalogItemContext,
