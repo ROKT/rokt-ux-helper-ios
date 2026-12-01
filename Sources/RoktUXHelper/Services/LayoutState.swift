@@ -144,7 +144,7 @@ class LayoutState: LayoutStateRepresenting {
         var low = 0
         var high = thresholds.count
         while low < high {
-            let mid = low + (high - low) / 2
+            let mid = low + (high - low)/2
             if thresholds[mid] > width {
                 high = mid
             } else {

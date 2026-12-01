@@ -100,7 +100,7 @@ class TestLayoutState: XCTestCase {
 
     func testGlobalBreakpointIndexUsesAllThresholds() {
         layoutState = LayoutState()
-        var breakpoints = BreakPoint(uniqueKeysWithValues: (0 ..< 64).map { ("bp_\($0)", Float(100)) })
+        var breakpoints = BreakPoint(uniqueKeysWithValues: (0..<64).map { ("bp_\($0)", Float(100)) })
         breakpoints["wide"] = 200
         layoutState.items[LayoutState.breakPointsSharedKey] = breakpoints
 
