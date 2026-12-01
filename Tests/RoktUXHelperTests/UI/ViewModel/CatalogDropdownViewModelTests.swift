@@ -190,4 +190,13 @@ final class CatalogDropdownViewModelTests: XCTestCase {
             eventService: eventService
         )
     }
+
+    func test_disabledOptionIndices_matchesPerIndexDisabledCheck() {
+        let (layoutState, _) = makeLayoutStateWithGroup()
+        let viewModel = makeViewModel(layoutState: layoutState)
+
+        XCTAssertEqual(viewModel.disabledOptionIndices(), [1])
+        XCTAssertFalse(viewModel.isOptionDisabled(at: 0))
+        XCTAssertTrue(viewModel.isOptionDisabled(at: 1))
+    }
 }

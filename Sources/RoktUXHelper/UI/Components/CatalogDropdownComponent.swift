@@ -296,11 +296,16 @@ struct CatalogDropdownComponent: View {
             .map { FrameAlignmentProperty.getNonNegativeFrameAlignment($0).top } ?? 1
         let maxHeight: CGFloat = 220
         let contentHeight = min(optionListEstimatedHeight, maxHeight)
+        let disabledIndices = model.disabledOptionIndices()
 
         return ScrollView {
-            VStack(spacing: 0) {
+            LazyVStack(spacing: 0) {
                 ForEach(Array(model.options.enumerated()), id: \.offset) { index, option in
-                    optionRow(index: index, option: option)
+                    optionRow(
+                        index: index,
+                        option: option,
+                        isDisabled: disabledIndices.contains(index)
+                    )
                 }
             }
         }
@@ -314,9 +319,12 @@ struct CatalogDropdownComponent: View {
         .shadow(radius: 4)
     }
 
-    private func optionRow(index: Int, option: CatalogItemGroupOption) -> some View {
+    private func optionRow(
+        index: Int,
+        option: CatalogItemGroupOption,
+        isDisabled: Bool
+    ) -> some View {
         let isSelected = model.persistedSelectedIndex == index
-        let isDisabled = model.isOptionDisabled(at: index)
         let style = optionStyle(isSelected: isSelected, isDisabled: isDisabled)
         let bgColor = style?.background?.backgroundColor?.getAdaptiveColor(colorScheme)
         let textColor = style?.text?.textColor?.getAdaptiveColor(colorScheme)
