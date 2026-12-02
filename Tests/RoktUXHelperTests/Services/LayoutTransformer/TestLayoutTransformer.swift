@@ -482,7 +482,7 @@ final class TestLayoutTransformer: XCTestCase {
         // Arrange
         let image = CreativeImage(light: "https://rokt.com/image.png", dark: nil, alt: "alt", title: nil)
         let offer = get_offer_with_images(["creativeImage": image])
-        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "creativeImage")
+        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "creativeImage", accessibilityHidden: nil)
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
 
         // Act
@@ -496,7 +496,7 @@ final class TestLayoutTransformer: XCTestCase {
         // Arrange
         let image = CreativeImage(light: "https://rokt.com/image.png", dark: nil, alt: "alt", title: nil)
         let catalogItem = get_catalog_item(image: image)
-        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "creativeImage")
+        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "creativeImage", accessibilityHidden: nil)
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
 
         // Act
@@ -511,7 +511,7 @@ final class TestLayoutTransformer: XCTestCase {
         let image1 = CreativeImage(light: "https://rokt.com/image1.png", dark: nil, alt: "alt1", title: nil)
         let image2 = CreativeImage(light: "https://rokt.com/image2.png", dark: nil, alt: "alt2", title: nil)
         let offer = get_offer_with_images(["image1": image1, "image2": image2])
-        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "image1|image2")
+        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "image1|image2", accessibilityHidden: nil)
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
 
         // Act
@@ -525,7 +525,7 @@ final class TestLayoutTransformer: XCTestCase {
         // Arrange
         let image2 = CreativeImage(light: "https://rokt.com/image2.png", dark: nil, alt: "alt2", title: nil)
         let offer = get_offer_with_images(["image2": image2])
-        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "invalidKey|image2")
+        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "invalidKey|image2", accessibilityHidden: nil)
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
 
         // Act
@@ -539,7 +539,7 @@ final class TestLayoutTransformer: XCTestCase {
         // Arrange
         let image2 = CreativeImage(light: "https://rokt.com/image2.png", dark: nil, alt: "alt2", title: nil)
         let offer = get_offer_with_images(["image2": image2])
-        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "invalidKey | image2")
+        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "invalidKey | image2", accessibilityHidden: nil)
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
 
         // Act
@@ -552,7 +552,7 @@ final class TestLayoutTransformer: XCTestCase {
     func test_getDataImage_withNoValidKeys_returnsNil() throws {
         // Arrange
         let offer = get_offer_with_images([:])
-        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "invalidKey|anotherInvalidKey")
+        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "invalidKey|anotherInvalidKey", accessibilityHidden: nil)
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
 
         // Act
@@ -688,6 +688,7 @@ final class TestLayoutTransformer: XCTestCase {
         let model = CatalogImageGalleryModel<WhenPredicate>(
             styles: nil,
             showIndicators: true,
+            indicatorType: nil,
             backwardImage: nil,
             forwardImage: nil,
             a11yLabel: nil

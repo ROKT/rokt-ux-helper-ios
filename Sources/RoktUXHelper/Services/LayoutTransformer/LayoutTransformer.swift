@@ -145,6 +145,8 @@ where CreativeSyntaxMapper.Context == CreativeContext,
             return try transform(layout, context: context)
         } else if let layout = layout as? AccessibilityGroupedLayoutChildren {
             return try transform(layout, context: context)
+        } else if let layout = layout as? AccessibilityGroupedContentChildren {
+            return try transform(layout, context: context)
         } else if let layout = layout as? any CatalogCardSchemaNode {
             return try withSchemaValidation { try transform(layout.commonLayout(), context: context) }
         } else {
@@ -224,6 +226,32 @@ where CreativeSyntaxMapper.Context == CreativeContext,
                     children: transformChildren(zStackModel.children, context: context)
                 )
             )
+        }
+    }
+
+    /// Content inside an accessibility group. Nested rows, columns and stacks combine their own
+    /// children too: a nested container that only contained them would keep its text out of the
+    /// group's combined label. Other nodes render as they do anywhere else.
+    func transform(
+        _ layout: AccessibilityGroupedContentChildren,
+        context: Context
+    ) throws -> LayoutSchemaViewModel {
+        switch layout {
+        case .row(let rowModel):
+            .row(try getRow(rowModel.styles,
+                            children: transformChildren(rowModel.children, context: context),
+                            accessibilityGrouped: true,
+                            catalogItemContext: context.catalogItemContext))
+        case .column(let columnModel):
+            .column(try getColumn(columnModel.styles,
+                                  children: transformChildren(columnModel.children, context: context),
+                                  accessibilityGrouped: true))
+        case .zStack(let zStackModel):
+            .zStack(try getZStack(zStackModel.styles,
+                                  children: transformChildren(zStackModel.children, context: context),
+                                  accessibilityGrouped: true))
+        case .staticImage, .dataImage, .basicText, .when:
+            try transform(layout.layoutSchemaModel, context: context)
         }
     }
 
@@ -313,8 +341,9 @@ where CreativeSyntaxMapper.Context == CreativeContext,
 
     func getStaticImage(_ imageModel: StaticImageModel<WhenPredicate>) throws -> StaticImageViewModel {
         let updatedStyles = try StyleTransformer.updatedStyles(imageModel.styles?.elements?.own, transform: BaseStyles.init)
+        // A layout can mark the image as decorative; without alt text it is hidden from screen readers.
         return StaticImageViewModel(url: imageModel.url,
-                                    alt: imageModel.alt,
+                                    alt: imageModel.accessibilityHidden == true ? nil : imageModel.alt,
                                     stylingProperties: updatedStyles,
                                     layoutState: layoutState)
     }
@@ -586,6 +615,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
                                   pressedStyle: updateStyles.compactMap {$0.pressed},
                                   hoveredStyle: updateStyles.compactMap {$0.hovered},
                                   disabledStyle: updateStyles.compactMap {$0.disabled},
+                                  accessibilityHidden: imageModel.accessibilityHidden ?? false,
                                   layoutState: layoutState)
     }
 

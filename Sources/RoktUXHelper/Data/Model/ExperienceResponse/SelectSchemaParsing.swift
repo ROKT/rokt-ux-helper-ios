@@ -54,6 +54,7 @@ private struct LayoutNodeCounter {
     private enum Node {
         case layout(LayoutSchemaModel)
         case accessibility(AccessibilityGroupedLayoutChildren)
+        case accessibilityContent(AccessibilityGroupedContentChildren)
         case catalogCard(CatalogCarouselCollectionTemplateNodeChildren)
         case catalogAction(CatalogCarouselCollectionNonInteractableChildren)
     }
@@ -67,6 +68,7 @@ private struct LayoutNodeCounter {
             switch node {
             case .layout(let model): try visitLayout(model)
             case .accessibility(let model): try visitAccessibility(model)
+            case .accessibilityContent(let model): try visitAccessibilityContent(model)
             case .catalogCard(let model): try visitCatalogCard(model)
             case .catalogAction(let model): try visitCatalogAction(model)
             }
@@ -140,9 +142,19 @@ private struct LayoutNodeCounter {
 
     private mutating func visitAccessibility(_ node: AccessibilityGroupedLayoutChildren) throws {
         switch node {
-        case .row(let model): try enqueue(model.children, as: Node.accessibility)
-        case .column(let model): try enqueue(model.children, as: Node.accessibility)
-        case .zStack(let model): try enqueue(model.children, as: Node.accessibility)
+        case .row(let model): try enqueue(model.children, as: Node.accessibilityContent)
+        case .column(let model): try enqueue(model.children, as: Node.accessibilityContent)
+        case .zStack(let model): try enqueue(model.children, as: Node.accessibilityContent)
+        }
+    }
+
+    private mutating func visitAccessibilityContent(_ node: AccessibilityGroupedContentChildren) throws {
+        switch node {
+        case .row(let model): try enqueue(model.children, as: Node.accessibilityContent)
+        case .column(let model): try enqueue(model.children, as: Node.accessibilityContent)
+        case .zStack(let model): try enqueue(model.children, as: Node.accessibilityContent)
+        case .when(let model): try enqueue(model.children, as: Node.accessibilityContent)
+        case .staticImage, .dataImage, .basicText: break
         }
     }
 
