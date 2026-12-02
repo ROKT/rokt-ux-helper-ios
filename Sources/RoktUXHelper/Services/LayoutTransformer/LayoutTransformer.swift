@@ -236,7 +236,16 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         _ layout: AccessibilityGroupedContentChildren,
         context: Context
     ) throws -> LayoutSchemaViewModel {
-        switch layout {
+        // Grouped containers recurse here rather than through `transform(_: LayoutSchemaModel)`,
+        // so they count toward the nesting-depth guard themselves. Leaves are counted there.
+        let isContainer = switch layout {
+        case .row, .column, .zStack, .when: true
+        case .staticImage, .dataImage, .basicText: false
+        }
+        if isContainer { try depthCounter.enter() }
+        defer { if isContainer { depthCounter.exit() } }
+
+        return switch layout {
         case .row(let rowModel):
             .row(try getRow(rowModel.styles,
                             children: transformChildren(rowModel.children, context: context),
