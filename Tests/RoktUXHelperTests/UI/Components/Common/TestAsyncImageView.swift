@@ -374,4 +374,68 @@ final class TestAsyncImageView: XCTestCase {
         XCTAssertNil(view.decodedBase64Image)
         XCTAssertNil(Base64Image.decode(data: pngData))
     }
+
+    // MARK: - Pre-decoding and caching
+
+    func test_repeatedBodyEvaluation_reusesPreDecodedBase64ImageWithoutReparsing() throws {
+        Base64Image.clearDecodeCache()
+        let oneByOnePNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+        let view = sut(oneByOnePNG)
+
+        let firstRenderedImage = try view.inspect().find(Base64Image.self).actualView().base64Image
+        let secondRenderedImage = try view.inspect().find(Base64Image.self).actualView().base64Image
+        let propertyImage = try XCTUnwrap(view.decodedBase64Image)
+
+        XCTAssertTrue(firstRenderedImage === secondRenderedImage)
+        XCTAssertTrue(firstRenderedImage === propertyImage)
+    }
+
+    func test_newAsyncImageViewWithSameBase64Payload_reusesCachedImage() throws {
+        Base64Image.clearDecodeCache()
+        let oneByOnePNG = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+        let firstView = sut(oneByOnePNG)
+        let secondView = sut(oneByOnePNG)
+
+        let firstImage = try firstView.inspect().find(Base64Image.self).actualView().base64Image
+        let secondImage = try secondView.inspect().find(Base64Image.self).actualView().base64Image
+
+        XCTAssertTrue(firstImage === secondImage)
+    }
+
+    func test_distinctLightAndDarkBase64Payloads_decodeIndependently() throws {
+        Base64Image.clearDecodeCache()
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        let lightPNG = try XCTUnwrap(
+            UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2), format: format).image { ctx in
+                UIColor.white.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
+            }.pngData()
+        ).base64EncodedString()
+        let darkPNG = try XCTUnwrap(
+            UIGraphicsImageRenderer(size: CGSize(width: 3, height: 3), format: format).image { ctx in
+                UIColor.black.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 3, height: 3))
+            }.pngData()
+        ).base64EncodedString()
+
+        let view = AsyncImageView(
+            imageUrl: ThemeUrl(light: "data:image/png;base64,\(lightPNG)",
+                               dark: "data:image/png;base64,\(darkPNG)"),
+            scale: nil,
+            alt: nil,
+            imageLoader: nil,
+            isImageValid: .constant(true)
+        )
+
+        let rendered = try view.inspect().find(Base64Image.self).actualView().base64Image
+        XCTAssertEqual(rendered.size, CGSize(width: 2, height: 2))
+
+        let darkRendered = try view.environment(\.colorScheme, .dark)
+            .inspect()
+            .find(Base64Image.self)
+            .actualView()
+            .base64Image
+        XCTAssertEqual(darkRendered.size, CGSize(width: 3, height: 3))
+    }
 }
