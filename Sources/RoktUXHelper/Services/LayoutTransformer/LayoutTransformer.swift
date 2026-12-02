@@ -250,7 +250,14 @@ where CreativeSyntaxMapper.Context == CreativeContext,
             .zStack(try getZStack(zStackModel.styles,
                                   children: transformChildren(zStackModel.children, context: context),
                                   accessibilityGrouped: true))
-        case .staticImage, .dataImage, .basicText, .when:
+        case .when(let whenModel):
+            // Children stay grouped content, so containers under a condition combine too.
+            .when(getWhenNode(children: try transformChildren(whenModel.children, context: context),
+                              predicates: whenModel.predicates,
+                              transition: whenModel.transition,
+                              catalogItemContext: context.catalogItemContext,
+                              predicateOfferIndex: context.offerIndex))
+        case .staticImage, .dataImage, .basicText:
             try transform(layout.layoutSchemaModel, context: context)
         }
     }

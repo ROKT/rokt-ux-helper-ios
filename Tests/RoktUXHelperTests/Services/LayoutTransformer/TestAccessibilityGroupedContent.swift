@@ -64,6 +64,45 @@ extension TestLayoutTransformer {
         XCTAssertTrue(column.accessibilityGrouped)
     }
 
+    func test_container_under_a_condition_in_a_group_is_grouped() throws {
+        let json = """
+        {
+            "type": "AccessibilityGrouped",
+            "node": {
+                "child": {
+                    "type": "Row",
+                    "node": {
+                        "children": [
+                            {
+                                "type": "When",
+                                "node": {
+                                    "predicates": [],
+                                    "children": [
+                                        {
+                                            "type": "Column",
+                                            "node": { "children": [ { "type": "BasicText", "node": { "value": "Title" } } ] }
+                                        }
+                                    ]
+                                }
+                            }
+                        ]
+                    }
+                }
+            }
+        }
+        """
+        let layout = try JSONDecoder().decode(LayoutSchemaModel.self, from: Data(json.utf8))
+        let transformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
+
+        let viewModel = try transformer.transform(layout, context: .inner(.generic(get_offer_with_images([:]))))
+
+        guard case .row(let row) = viewModel, case .when(let condition) = row.children?.first else {
+            return XCTFail("Expected a grouped row holding a condition")
+        }
+        guard case .column(let column) = condition.children?.first else { return XCTFail("Expected a column") }
+        XCTAssertTrue(column.accessibilityGrouped)
+    }
+
     func test_hidden_data_image_is_skipped_by_screen_readers() throws {
         let image = CreativeImage(light: "https://example.com/logo.png", dark: nil, alt: "Acme logo", title: nil)
         let offer = get_offer_with_images(["creativeImage": image])
