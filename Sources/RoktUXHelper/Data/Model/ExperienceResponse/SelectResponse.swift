@@ -142,14 +142,17 @@ private struct SelectPlugins: Decodable {
 
 enum SelectDecodeLimits {
     static let maxSlotCount = 128
+    static let maxCatalogItemCount = 128
     static let maxLayoutNodeCount = 4_096
     /// Every distribution node renders a copy of every slot's layout variant, so this bounds the outer
-    /// layout's nodes plus, for each distribution node, the nodes of all slot layout variants. Kept at one
-    /// schema's cap because the synchronous transform's cost grows faster than its node count.
+    /// layout's nodes plus, for each distribution node, the nodes of all slot layout variants. A slot's
+    /// nodes count its catalog templates once per catalog item and one node per gallery or carousel image.
+    /// Kept at one schema's cap because the synchronous transform's cost grows faster than its node count.
     static let maxExpandedLayoutNodeCount = 4_096
 
     enum Exceeded: Error {
         case slots
+        case catalogItems
         case layoutNodes
     }
 }
@@ -210,16 +213,29 @@ struct SelectSlot: Decodable {
         case offer
         case token
     }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        instanceGuid = try container.decodeIfPresent(String.self, forKey: .instanceGuid)
+        // Decode the offer first: its catalog items and images decide how far the layout variant expands.
+        offer = try container.decodeIfPresent(SelectOffer.self, forKey: .offer)
+        if container.contains(.layoutVariant), !(try container.decodeNil(forKey: .layoutVariant)) {
+            layoutVariant = try SelectLayoutVariant(from: container.superDecoder(forKey: .layoutVariant), offer: offer)
+        } else {
+            layoutVariant = nil
+        }
+        token = try container.decodeIfPresent(String.self, forKey: .token)
+    }
 }
 
 @available(iOS 13, *)
-struct SelectLayoutVariant: Decodable {
+struct SelectLayoutVariant {
     let layoutVariantId: String?
     let moduleName: String?
     /// Parsed from the `layout_variant_schema` JSON string into the renderer's
     /// typed `LayoutSchemaModel`. Nullable.
     let layoutVariantSchema: LayoutSchemaModel?
-    /// Nodes in `layoutVariantSchema`, or 0 when it is absent.
+    /// Nodes the transform builds from `layoutVariantSchema` for the slot's offer, or 0 when it is absent.
     let layoutVariantNodeCount: Int
 
     enum CodingKeys: String, CodingKey {
@@ -228,12 +244,13 @@ struct SelectLayoutVariant: Decodable {
         case layoutVariantSchema = "layout_variant_schema"
     }
 
-    init(from decoder: Decoder) throws {
+    init(from decoder: Decoder, offer: SelectOffer?) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         layoutVariantId = try container.decodeIfPresent(String.self, forKey: .layoutVariantId)
         moduleName = try container.decodeIfPresent(String.self, forKey: .moduleName)
         let variant = try SelectSchemaParsing.decodeLayoutVariantSchema(from: container,
-                                                                        forKey: .layoutVariantSchema)
+                                                                        forKey: .layoutVariantSchema,
+                                                                        offer: offer)
         layoutVariantSchema = variant?.schema
         layoutVariantNodeCount = variant?.nodeCount ?? 0
     }
@@ -256,6 +273,30 @@ struct SelectOffer: Decodable {
         case transactionData = "transaction_data"
         case accountId = "account_id"
         case catalogItemResponseAction = "catalog_item_response_action"
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        campaignId = try container.decodeIfPresent(String.self, forKey: .campaignId)
+        creative = try container.decodeIfPresent(SelectCreative.self, forKey: .creative)
+        // Stop at the cap before decoding the rest: an empty object is a valid catalog item.
+        if container.contains(.catalogItems), !(try container.decodeNil(forKey: .catalogItems)) {
+            var itemsContainer = try container.nestedUnkeyedContainer(forKey: .catalogItems)
+            var items: [SelectCatalogItem] = []
+            while !itemsContainer.isAtEnd {
+                guard items.count < SelectDecodeLimits.maxCatalogItemCount else {
+                    throw SelectDecodeLimits.Exceeded.catalogItems
+                }
+                items.append(try itemsContainer.decode(SelectCatalogItem.self))
+            }
+            catalogItems = items
+        } else {
+            catalogItems = nil
+        }
+        catalogItemGroup = try container.decodeIfPresent(SelectCatalogItemGroup.self, forKey: .catalogItemGroup)
+        transactionData = try container.decodeIfPresent(SelectTransactionData.self, forKey: .transactionData)
+        accountId = try container.decodeIfPresent(String.self, forKey: .accountId)
+        catalogItemResponseAction = try container.decodeIfPresent(String.self, forKey: .catalogItemResponseAction)
     }
 }
 

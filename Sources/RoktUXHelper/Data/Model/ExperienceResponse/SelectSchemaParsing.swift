@@ -26,7 +26,7 @@ enum SelectSchemaParsing {
             var counter = LayoutNodeCounter()
             try counter.validate(layout)
             // Both factors are capped (4,096 nodes and 128 x 4,096 slot nodes), so the product fits in Int.
-            let expandedNodeCount = counter.nodeCount + counter.distributionCount * slotNodeCount
+            let expandedNodeCount = counter.expandedNodeCount + counter.distributionCount * slotNodeCount
             guard expandedNodeCount <= SelectDecodeLimits.maxExpandedLayoutNodeCount else {
                 throw SelectDecodeLimits.Exceeded.layoutNodes
             }
@@ -35,20 +35,21 @@ enum SelectSchemaParsing {
     }
 
     /// Decodes the `layout_variant_schema` field — a JSON string — into the typed
-    /// `LayoutSchemaModel` and its node count. Returns `nil` when the field is
-    /// absent or an empty string.
+    /// `LayoutSchemaModel` and the node count it expands to for the slot's `offer`.
+    /// Returns `nil` when the field is absent or an empty string.
     static func decodeLayoutVariantSchema<Key: CodingKey>(
         from container: KeyedDecodingContainer<Key>,
-        forKey key: Key
+        forKey key: Key,
+        offer: SelectOffer?
     ) throws -> (schema: LayoutSchemaModel, nodeCount: Int)? {
         guard let schemaString = try container.decodeIfPresent(String.self, forKey: key),
               !schemaString.isEmpty,
               let schemaData = schemaString.data(using: .utf8)
         else { return nil }
         let model = try JSONDecoder().decode(LayoutSchemaModel.self, from: schemaData)
-        var counter = LayoutNodeCounter()
+        var counter = LayoutNodeCounter(offer: offer)
         try counter.validate(model)
-        return (model, counter.nodeCount)
+        return (model, counter.expandedNodeCount)
     }
 }
 
@@ -63,15 +64,30 @@ private struct LayoutNodeCounter {
     }
 
     private var remaining = SelectDecodeLimits.maxLayoutNodeCount
-    private var pending: [Node] = []
+    private var pending: [(node: Node, weight: Int)] = []
+    /// How many times the transform builds the node being visited: once per catalog item of each
+    /// enclosing catalog template, and 0 inside a template whose offer has no catalog items.
+    private var weight = 1
+    private let catalogItemCount: Int
+    /// The most images on one catalog item; a gallery builds one view per image of its item.
+    private let catalogItemImageCount: Int
+    private let creativeImageCount: Int
     /// Distribution nodes are counted as one node here; the caller charges their slot expansion.
     private(set) var distributionCount = 0
+    private(set) var expandedNodeCount = 0
 
-    var nodeCount: Int { SelectDecodeLimits.maxLayoutNodeCount - remaining }
+    /// `offer` is the slot's offer; nil for an outer layout, where catalog templates and images do not expand.
+    init(offer: SelectOffer? = nil) {
+        let items = offer?.catalogItems ?? []
+        catalogItemCount = items.count
+        catalogItemImageCount = items.map { $0.images?.count ?? 0 }.max() ?? 0
+        creativeImageCount = offer?.creative?.images?.count ?? 0
+    }
 
     mutating func validate(_ root: LayoutSchemaModel) throws {
         try enqueue([root], as: Node.layout)
-        while let node = pending.popLast() {
+        while let (node, nodeWeight) = pending.popLast() {
+            weight = nodeWeight
             switch node {
             case .layout(let model): try visitLayout(model)
             case .accessibility(let model): try visitAccessibility(model)
@@ -84,13 +100,22 @@ private struct LayoutNodeCounter {
     private mutating func charge(_ count: Int) throws {
         guard remaining >= count else { throw SelectDecodeLimits.Exceeded.layoutNodes }
         remaining -= count
+        try chargeExpanded(count)
+    }
+
+    private mutating func chargeExpanded(_ count: Int) throws {
+        // A template root is charged at its own weight first, so a weight above the budget never reaches a child.
+        expandedNodeCount += count * weight
+        guard expandedNodeCount <= SelectDecodeLimits.maxExpandedLayoutNodeCount else {
+            throw SelectDecodeLimits.Exceeded.layoutNodes
+        }
     }
 
     private mutating func enqueue<Child>(_ children: [Child], as wrap: (Child) -> Node) throws {
         // Charge the batch before appending so a wide tree cannot grow the stack past the limit.
         try charge(children.count)
         for child in children {
-            pending.append(wrap(child))
+            pending.append((wrap(child), weight))
         }
     }
 
@@ -113,6 +138,7 @@ private struct LayoutNodeCounter {
         case .catalogDevicePayButton(let model): try enqueue(model.children, as: Node.layout)
         case .accessibilityGrouped(let model): try enqueue([model.child], as: Node.accessibility)
         case .catalogStackedCollection(let model):
+            weight *= catalogItemCount // The transform builds the template once per catalog item.
             try charge(1) // The template's row or column.
             switch model.template {
             case .row(let row): try enqueue(row.children, as: Node.layout)
@@ -125,6 +151,7 @@ private struct LayoutNodeCounter {
             case .column(let column): try enqueue(column.children, as: Node.layout)
             }
         case .catalogCarouselCollection(let model):
+            weight *= catalogItemCount
             try charge(1)
             switch model.template {
             case .row(let row): try enqueue(row.children, as: Node.catalogCard)
@@ -141,8 +168,9 @@ private struct LayoutNodeCounter {
             }
         case .oneByOneDistribution, .carouselDistribution, .groupedDistribution:
             distributionCount += 1
-        case .staticImage, .dataImage, .dataImageCarousel, .richText, .basicText, .progressIndicator,
-             .catalogDropdown, .catalogImageGallery:
+        case .catalogImageGallery: try chargeExpanded(catalogItemImageCount)
+        case .dataImageCarousel: try chargeExpanded(creativeImageCount)
+        case .staticImage, .dataImage, .richText, .basicText, .progressIndicator, .catalogDropdown:
             break
         }
     }
