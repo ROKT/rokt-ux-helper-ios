@@ -65,8 +65,8 @@ private struct LayoutNodeCounter {
 
     private var remaining = SelectDecodeLimits.maxLayoutNodeCount
     private var pending: [(node: Node, weight: Int)] = []
-    /// How many times the transform builds the node being visited: once per catalog item of each
-    /// enclosing catalog template, and 0 inside a template whose offer has no catalog items.
+    /// How many times the transform builds or walks the node being visited: at least once, and once per
+    /// catalog item of each enclosing catalog template (plus one for a carousel's template check).
     private var weight = 1
     private let catalogItemCount: Int
     /// The most images on one catalog item; a gallery builds one view per image of its item.
@@ -138,7 +138,8 @@ private struct LayoutNodeCounter {
         case .catalogDevicePayButton(let model): try enqueue(model.children, as: Node.layout)
         case .accessibilityGrouped(let model): try enqueue([model.child], as: Node.accessibility)
         case .catalogStackedCollection(let model):
-            weight *= catalogItemCount // The transform builds the template once per catalog item.
+            // Built once per catalog item; charged at least once because validation still walks an empty template.
+            weight *= max(catalogItemCount, 1)
             try charge(1) // The template's row or column.
             switch model.template {
             case .row(let row): try enqueue(row.children, as: Node.layout)
@@ -151,7 +152,8 @@ private struct LayoutNodeCounter {
             case .column(let column): try enqueue(column.children, as: Node.layout)
             }
         case .catalogCarouselCollection(let model):
-            weight *= catalogItemCount
+            // Adapted once before any card is built, then built once per catalog item.
+            weight *= catalogItemCount + 1
             try charge(1)
             switch model.template {
             case .row(let row): try enqueue(row.children, as: Node.catalogCard)

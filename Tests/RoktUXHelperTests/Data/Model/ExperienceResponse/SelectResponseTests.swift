@@ -195,9 +195,10 @@ final class SelectResponseTests: XCTestCase {
     }
 
     func test_charges_catalog_templates_once_per_catalog_item() throws {
-        // The variant is 1 collection node plus a 512-node template built once per item.
-        let itemsWithinBudget = (SelectDecodeLimits.maxExpandedLayoutNodeCount - 1)/512
-        for type in ["CatalogStackedCollection", "CatalogCarouselCollection"] {
+        // The variant is 1 collection node plus a 512-node template built once per item; a carousel
+        // also adapts its template once before building any card.
+        for (type, extraBuilds) in [("CatalogStackedCollection", 0), ("CatalogCarouselCollection", 1)] {
+            let itemsWithinBudget = (SelectDecodeLimits.maxExpandedLayoutNodeCount - 1)/512 - extraBuilds
             let layout = catalog(type, template: column(childCount: 511))
             var overBudget = try layoutVariantSlot(layout)
             overBudget["offer"] = catalogOffer(itemCount: itemsWithinBudget + 1)
@@ -206,6 +207,30 @@ final class SelectResponseTests: XCTestCase {
             let response = try decodePlacements([
                 placement("over-budget", slots: [overBudget]),
                 placement("within-budget", slots: [withinBudget])
+            ])
+
+            XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["within-budget"], type)
+        }
+    }
+
+    func test_charges_catalog_templates_without_items_once() throws {
+        // 15 divides the budget minus the outer layout's 16 nodes, so within-budget lands exactly on the budget.
+        let distributions = 15
+        // Each distribution renders the slot: 1 collection node plus a template charged once, though no item builds it.
+        let fittingSlotNodeCount = (SelectDecodeLimits.maxExpandedLayoutNodeCount - distributions - 1)/distributions
+        let outer: [String: Any] = [
+            "type": "Column",
+            "node": ["children": Array(repeating: distribution("OneByOneDistribution"), count: distributions)]
+        ]
+        for type in ["CatalogStackedCollection", "CatalogCarouselCollection"] {
+            // column(childCount: n) has n + 1 nodes, so childCount fittingSlotNodeCount - 1 is one node over.
+            var overBudget = try layoutVariantSlot(catalog(type, template: column(childCount: fittingSlotNodeCount - 1)))
+            overBudget["offer"] = catalogOffer(itemCount: 0)
+            var withinBudget = try layoutVariantSlot(catalog(type, template: column(childCount: fittingSlotNodeCount - 2)))
+            withinBudget["offer"] = catalogOffer(itemCount: 0)
+            let response = try decodePlacements([
+                placement("over-budget", slots: [overBudget], outerLayout: outer),
+                placement("within-budget", slots: [withinBudget], outerLayout: outer)
             ])
 
             XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["within-budget"], type)

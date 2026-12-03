@@ -146,7 +146,8 @@ enum SelectDecodeLimits {
     static let maxLayoutNodeCount = 4_096
     /// Every distribution node renders a copy of every slot's layout variant, so this bounds the outer
     /// layout's nodes plus, for each distribution node, the nodes of all slot layout variants. A slot's
-    /// nodes count its catalog templates once per catalog item and one node per gallery or carousel image.
+    /// nodes count its catalog templates at least once and once per catalog item, and one node per gallery or
+    /// carousel image.
     /// Kept at one schema's cap because the synchronous transform's cost grows faster than its node count.
     static let maxExpandedLayoutNodeCount = 4_096
 
