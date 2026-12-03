@@ -28,7 +28,8 @@ enum SelectSchemaParsing {
             // Both factors are capped (4,096 nodes and 128 x 4,096 slot nodes), so the product fits in Int.
             let expandedNodeCount = counter.expandedNodeCount + counter.distributionCount * slotNodeCount
             guard expandedNodeCount <= SelectDecodeLimits.maxExpandedLayoutNodeCount else {
-                throw SelectDecodeLimits.Exceeded.layoutNodes
+                throw SelectDecodeLimits.Exceeded.expandedLayoutNodes(count: expandedNodeCount,
+                                                                      distributions: counter.distributionCount)
             }
         }
         return model
