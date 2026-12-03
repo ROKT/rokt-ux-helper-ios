@@ -238,6 +238,9 @@ final class SelectResponseTests: XCTestCase {
         ])
 
         XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["at-limit"])
+        // The first placement was rejected, so the page model comes from the first placement that remains.
+        XCTAssertEqual(response.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.map(\.pluginId), ["at-limit"])
+        XCTAssertEqual(response.rejectedPlacements, [.catalogItems])
     }
 
     func test_charges_catalog_templates_once_per_catalog_item() throws {
@@ -298,6 +301,28 @@ final class SelectResponseTests: XCTestCase {
         ])
 
         XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["within-budget"])
+    }
+
+    func test_charges_gallery_images_once_per_catalog_item_in_a_stacked_collection() throws {
+        // The variant is 1 collection node plus, once per item, the template's column, its gallery and
+        // one view per image of the item with the most images.
+        let items = 8
+        let imagesWithinBudget = (SelectDecodeLimits.maxExpandedLayoutNodeCount - 1)/items - 2
+        let gallery: [String: Any] = ["type": "CatalogImageGallery", "node": [String: Any]()]
+        let layout = catalog("CatalogStackedCollection", template: ["type": "Column", "node": ["children": [gallery]]])
+        var overBudget = try layoutVariantSlot(layout)
+        overBudget["offer"] = catalogOffer(itemCount: items, imageCount: imagesWithinBudget + 1)
+        var withinBudget = try layoutVariantSlot(layout)
+        withinBudget["offer"] = catalogOffer(itemCount: items, imageCount: imagesWithinBudget)
+        let response = try decodePlacements([
+            placement("over-budget", slots: [overBudget]),
+            placement("within-budget", slots: [withinBudget])
+        ])
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["within-budget"])
+        XCTAssertEqual(response.rejectedPlacements, [
+            .expandedLayoutNodes(count: 1 + items * (2 + imagesWithinBudget + 1), distributions: 0)
+        ])
     }
 
     func test_charges_each_creative_image_carousel_image() throws {

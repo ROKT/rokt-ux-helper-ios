@@ -108,7 +108,8 @@ private struct LayoutNodeCounter {
         // A template root is charged at its own weight first, so a weight above the budget never reaches a child.
         expandedNodeCount += count * weight
         guard expandedNodeCount <= SelectDecodeLimits.maxExpandedLayoutNodeCount else {
-            throw SelectDecodeLimits.Exceeded.layoutNodes
+            throw SelectDecodeLimits.Exceeded.expandedLayoutNodes(count: expandedNodeCount,
+                                                                  distributions: distributionCount)
         }
     }
 

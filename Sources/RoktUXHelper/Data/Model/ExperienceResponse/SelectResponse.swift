@@ -170,8 +170,8 @@ enum SelectDecodeLimits {
             case .layoutNodes:
                 return "a layout schema over \(SelectDecodeLimits.maxLayoutNodeCount) nodes"
             case let .expandedLayoutNodes(count, distributions):
-                return "\(count) expanded layout nodes over \(distributions) distribution nodes, "
-                    + "above \(SelectDecodeLimits.maxExpandedLayoutNodeCount)"
+                let source = distributions > 0 ? " over \(distributions) distribution nodes" : ""
+                return "\(count) expanded layout nodes\(source), above \(SelectDecodeLimits.maxExpandedLayoutNodeCount)"
             }
         }
     }
