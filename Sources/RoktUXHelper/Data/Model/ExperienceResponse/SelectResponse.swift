@@ -24,6 +24,8 @@ public struct SelectResponse: Decodable {
     public let eventData: [String: SelectEventDataEntry]?
 
     var plugins: [SelectPlugin]? { decodedPlugins?.values }
+    /// Why each skipped placement exceeded a size limit, in response order.
+    var rejectedPlacements: [SelectDecodeLimits.Exceeded] { decodedPlugins?.rejections ?? [] }
 
     var hasRenderablePlacement: Bool {
         guard let decodedPlugins else { return false }
@@ -115,11 +117,12 @@ struct SelectPluginLayout: Decodable {
 private struct SelectPlugins: Decodable {
     let values: [SelectPlugin]
     let rejectedFirstPlacement: Bool
+    let rejections: [SelectDecodeLimits.Exceeded]
 
     init(from decoder: Decoder) throws {
         var container = try decoder.unkeyedContainer()
         var plugins: [SelectPlugin] = []
-        var rejectedOversizedPlacement = false
+        var rejections: [SelectDecodeLimits.Exceeded] = []
         var rejectedFirst = false
         while !container.isAtEnd {
             let isFirst = container.currentIndex == 0
@@ -127,16 +130,17 @@ private struct SelectPlugins: Decodable {
             let pluginDecoder = try container.superDecoder()
             do {
                 plugins.append(try SelectPlugin(from: pluginDecoder))
-            } catch is SelectDecodeLimits.Exceeded {
-                rejectedOversizedPlacement = true
+            } catch let rejection as SelectDecodeLimits.Exceeded {
+                rejections.append(rejection)
                 if isFirst { rejectedFirst = true }
             }
         }
-        if rejectedOversizedPlacement {
+        if !rejections.isEmpty {
             RoktUXLogger.shared.warning("Skipped oversized placements in the selection response.")
         }
         values = plugins
         rejectedFirstPlacement = rejectedFirst
+        self.rejections = rejections
     }
 }
 
@@ -148,9 +152,22 @@ enum SelectDecodeLimits {
     /// schema's cap because the synchronous transform's cost grows faster than its node count.
     static let maxExpandedLayoutNodeCount = 4_096
 
-    enum Exceeded: Error {
+    enum Exceeded: Error, Equatable, CustomStringConvertible {
         case slots
         case layoutNodes
+        case expandedLayoutNodes(count: Int, distributions: Int)
+
+        var description: String {
+            switch self {
+            case .slots:
+                return "more than \(SelectDecodeLimits.maxSlotCount) slots"
+            case .layoutNodes:
+                return "a layout schema over \(SelectDecodeLimits.maxLayoutNodeCount) nodes"
+            case let .expandedLayoutNodes(count, distributions):
+                return "\(count) expanded layout nodes over \(distributions) distribution nodes, "
+                    + "above \(SelectDecodeLimits.maxExpandedLayoutNodeCount)"
+            }
+        }
     }
 }
 

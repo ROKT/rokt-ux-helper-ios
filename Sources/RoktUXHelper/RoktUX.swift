@@ -385,6 +385,7 @@ public class RoktUX: UXEventsDelegate {
         let response = try RoktDecoder()
             .decode(SelectResponse.self, experienceResponse)
         sessionId = response.sessionId
+        reportRejectedPlacements(response, processor: processor)
         guard let layoutPage = response.getPageModel(useDiagnosticEvents: integrationType == .sdk) else {
             throw RoktUXError.loadLayoutEmpty(sessionId: response.sessionId)
         }
@@ -844,6 +845,18 @@ public class RoktUX: UXEventsDelegate {
                 jwtToken: pageModel.token
             )
         )
+    }
+
+    /// Reports each placement the decoder skipped for exceeding a size limit, so a skip shows up in
+    /// diagnostics instead of looking like no placement was returned.
+    func reportRejectedPlacements(_ response: SelectResponse, processor: EventProcessing) {
+        for rejection in response.rejectedPlacements {
+            sendDiagnostics(sessionId: response.sessionId,
+                            code: kValidationErrorCode,
+                            callStack: "Skipped oversized placement: \(rejection)",
+                            severity: .warning,
+                            processor: processor)
+        }
     }
 
     private func sendDiagnostics(sessionId: String? = nil,

@@ -153,6 +153,52 @@ final class SelectResponseTests: XCTestCase {
         }
     }
 
+    func test_charges_each_distribution_in_separate_when_branches() throws {
+        // A layout often puts a different distribution in each responsive branch. The transform builds every
+        // branch, so each distribution is charged for every slot's nodes.
+        let branches = ["OneByOneDistribution", "CarouselDistribution"].map { type -> [String: Any] in
+            let predicate: [String: Any] = ["type": "StaticBoolean", "predicate": ["condition": "is-true", "value": true]]
+            return ["type": "When", "node": ["predicates": [predicate], "children": [distribution(type)]]]
+        }
+        let text: [String: Any] = ["type": "BasicText", "node": ["value": "Example"]]
+        // The column, two branches, two distributions and the text are 6 nodes, so the slot lands exactly on the budget.
+        let outer: [String: Any] = ["type": "Column", "node": ["children": branches + [text]]]
+        let fittingSlotNodeCount = (SelectDecodeLimits.maxExpandedLayoutNodeCount - 6)/2
+        // column(childCount: n) has n + 1 nodes.
+        let overSlot = try layoutVariantSlot(column(childCount: fittingSlotNodeCount))
+        let fittingSlot = try layoutVariantSlot(column(childCount: fittingSlotNodeCount - 1))
+        let response = try decodePlacements([
+            placement("over-budget", slots: [overSlot], outerLayout: outer),
+            placement("within-budget", slots: [fittingSlot], outerLayout: outer)
+        ])
+
+        XCTAssertEqual(response.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.map(\.pluginId),
+                       ["within-budget"])
+        XCTAssertEqual(response.rejectedPlacements, [
+            .expandedLayoutNodes(count: 6 + 2 * (fittingSlotNodeCount + 1), distributions: 2)
+        ])
+    }
+
+    func test_reports_each_rejected_placement_as_a_warning_diagnostic() throws {
+        let response = try decodePlacements([
+            placement("over-limit", slots: Array(repeating: [String: Any](), count: SelectDecodeLimits.maxSlotCount + 1)),
+            placement("valid")
+        ])
+        var diagnostics: [RoktEventRequest] = []
+        let processor = MockEventProcessor { event in
+            if event.eventType == .SignalSdkDiagnostic { diagnostics.append(event) }
+        }
+
+        RoktUX().reportRejectedPlacements(response, processor: processor)
+
+        XCTAssertEqual(diagnostics.count, 1)
+        let values = Dictionary(uniqueKeysWithValues: (diagnostics.first?.eventData ?? []).map { ($0.name, $0.value) })
+        XCTAssertEqual(diagnostics.first?.sessionId, "session-fixture")
+        XCTAssertEqual(values[kErrorCode], kValidationErrorCode)
+        XCTAssertEqual(values[kErrorStackTrace], "Skipped oversized placement: more than 128 slots")
+        XCTAssertEqual(values[kErrorSeverity], Severity.warning.rawValue)
+    }
+
     func test_counts_accessibility_group_containers() throws {
         let child: [String: Any] = ["type": "Row", "node": ["children": [] as [String]]]
         let group: [String: Any] = [
