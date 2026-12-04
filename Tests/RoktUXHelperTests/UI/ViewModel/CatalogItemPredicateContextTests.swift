@@ -74,6 +74,68 @@ final class CatalogItemPredicateContextTests: XCTestCase {
         XCTAssertNil(state.items[LayoutState.activeCatalogItemKey])
     }
 
+    func test_galleryCounterStylePredicatesUseTheGallerysCard() throws {
+        let slots = try CatalogProductFixture.slots()
+        let card = try XCTUnwrap(CatalogItemContext(slots: slots, offerIndex: 1, itemIndex: 0))
+        let transition = CatalogImageGalleryCounterTransition(
+            duration: 0,
+            style: CatalogImageGalleryCounterIndicatorStyles(
+                container: nil, background: nil, border: nil, dimension: nil, spacing: nil, text: nil
+            ),
+            predicates: [.creativeCopy(.init(condition: .exists, value: "firstCardOnly"))]
+        )
+        func counter(_ context: CatalogItemContext?) -> GalleryCounterTransitionViewModel {
+            GalleryCounterTransitionViewModel(transition: transition, layoutState: LayoutState(),
+                                              globalBreakPoints: nil, offers: slots.map(\.offer),
+                                              catalogItemContext: context, predicateOfferIndex: context?.offerIndex)
+        }
+
+        XCTAssertTrue(counter(card).animate)
+        XCTAssertFalse(counter(nil).animate)
+    }
+
+    // A gallery made for one catalog item reads that item for its counter's style predicates, even
+    // while another item is the layout's active one.
+    func test_transformedGalleryCounterReadsTheItemItShows() throws {
+        let slots = try CatalogProductFixture.slots()
+        let first = try XCTUnwrap(CatalogItemContext(slots: slots, offerIndex: 1, itemIndex: 0))
+        let second = try XCTUnwrap(CatalogItemContext(slots: slots, offerIndex: 1, itemIndex: 1))
+        let state = LayoutState()
+        state.items[LayoutState.activeCatalogItemKey] = second.catalogItem
+        let transformer = LayoutTransformer(
+            layoutPlugin: get_mock_layout_plugin(slots: slots),
+            layoutState: state,
+            eventService: get_mock_event_processor()
+        )
+        let transition = ConditionalStyleTransition<CatalogImageGalleryTransitions, WhenPredicate>(
+            predicates: [.creativeCopy(.init(condition: .exists, value: "firstCardOnly"))],
+            duration: 0,
+            value: CatalogImageGalleryTransitions(
+                own: nil, mainImage: nil, controlButton: nil, indicator: nil, activeIndicator: nil,
+                seenIndicator: nil, progressIndicatorContainer: nil,
+                counterIndicator: CatalogImageGalleryCounterIndicatorStyles(
+                    container: nil, background: nil, border: nil, dimension: nil, spacing: nil, text: nil
+                )
+            )
+        )
+        let model = CatalogImageGalleryModel<WhenPredicate>(
+            styles: LayoutStyle(elements: nil, conditionalTransitions: transition),
+            showIndicators: true,
+            indicatorType: .counter,
+            backwardImage: nil,
+            forwardImage: nil,
+            a11yLabel: nil
+        )
+        func counter(for item: CatalogItem) throws -> GalleryCounterTransitionViewModel {
+            try transformer.getCatalogImageGallery(model: model, context: .inner(.addToCart(item))).counterTransition
+        }
+
+        XCTAssertTrue(try counter(for: first.catalogItem).animate)
+        XCTAssertFalse(try counter(for: second.catalogItem).animate)
+        state.items[LayoutState.activeCatalogItemKey] = first.catalogItem
+        XCTAssertFalse(try counter(for: second.catalogItem).animate)
+    }
+
     private func makeModel(predicates: [WhenPredicate], slots: [SlotModel], state: LayoutState,
                            context: CatalogItemContext? = nil) -> WhenViewModel {
         WhenViewModel(predicates: predicates, transition: nil, offers: slots.map(\.offer),

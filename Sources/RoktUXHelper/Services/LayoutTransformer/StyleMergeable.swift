@@ -105,6 +105,12 @@ extension IndicatorStyles: StyleMergeable {
     }
 }
 
+extension CatalogImageGalleryCounterIndicatorStyles: StyleMergeable {
+    static func merging(_ base: Self, _ override: Self?) throws -> Self {
+        try StyleTransformer.getUpdatedStyle(base, newStyle: override)
+    }
+}
+
 extension ProgressIndicatorStyles: StyleMergeable {
     static func merging(_ base: Self, _ override: Self?) throws -> Self {
         try StyleTransformer.getUpdatedStyle(base, newStyle: override)

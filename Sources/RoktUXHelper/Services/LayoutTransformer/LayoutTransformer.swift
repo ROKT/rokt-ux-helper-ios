@@ -461,6 +461,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         let activeIndicatorStyles = try StyleTransformer.updatedStyles(elements?.activeIndicator)
         let seenIndicatorStyles = try StyleTransformer.updatedStyles(elements?.seenIndicator)
         let progressIndicatorContainer = try StyleTransformer.updatedStyles(elements?.progressIndicatorContainer)
+        let counterIndicatorStyles = try StyleTransformer.updatedStyles(elements?.counterIndicator)
 
         let imageDefaultStyle = mainImageStyles.compactMap { $0.default.asDataImageStyles }
         let imagePressedStyle = mainImageStyles.compactMap { $0.pressed?.asDataImageStyles }
@@ -469,8 +470,10 @@ where CreativeSyntaxMapper.Context == CreativeContext,
 
         // Extract images from the catalog item in context
         var images: [DataImageViewModel] = []
+        var galleryItemContext: CatalogItemContext?
         switch context {
         case let .inner(.addToCart(catalogItem)):
+            galleryItemContext = catalogItemContext(for: catalogItem, offerIndex: nil)
             images = catalogItem.images
                 .sorted { $0.key < $1.key }
                 .compactMap { DataImageViewModel(
@@ -485,6 +488,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
                 .inner(.negative(let offer, _)),
                 .inner(.positive(let offer, _)):
             if let catalogItem = offer.catalogItems?.first {
+                galleryItemContext = catalogItemContext(for: catalogItem, offerIndex: context.offerIndex)
                 images = catalogItem.images
                     .sorted { $0.key < $1.key }
                     .compactMap { DataImageViewModel(
@@ -510,12 +514,34 @@ where CreativeSyntaxMapper.Context == CreativeContext,
             seenIndicatorStyle: seenIndicatorStyles.isEmpty ? nil : seenIndicatorStyles,
             progressIndicatorContainer: progressIndicatorContainer.isEmpty ? nil : progressIndicatorContainer,
             showIndicators: model.showIndicators ?? true,
+            indicatorType: model.indicatorType ?? .dots,
+            counterIndicatorStyles: counterIndicatorStyles.isEmpty ? nil : counterIndicatorStyles,
+            counterTransition: CatalogImageGalleryCounterTransition(model.styles?.conditionalTransitions),
             backwardImage: model.backwardImage,
             forwardImage: model.forwardImage,
             a11yLabel: model.a11yLabel,
             layoutState: layoutState,
-            eventService: eventService
+            eventService: eventService,
+            globalBreakPoints: layoutPlugin.breakpoints,
+            offers: slotOffers,
+            catalogItemContext: galleryItemContext,
+            predicateOfferIndex: context.offerIndex ?? galleryItemContext?.offerIndex
         )
+    }
+
+    /// The card of the catalog item a gallery shows, so the counter's style predicates read that
+    /// item rather than whichever item is active elsewhere in the layout.
+    private func catalogItemContext(for catalogItem: CatalogItem, offerIndex: Int?) -> CatalogItemContext? {
+        let slots = layoutPlugin.slots
+        let candidates = offerIndex.map { [$0] } ?? Array(slots.indices)
+        for index in candidates where slots.indices.contains(index) {
+            if let itemIndex = slots[index].offer?.catalogItems?.firstIndex(where: {
+                $0.catalogItemId == catalogItem.catalogItemId
+            }) {
+                return CatalogItemContext(slots: slots, offerIndex: index, itemIndex: itemIndex)
+            }
+        }
+        return nil
     }
 
     func getCatalogCombinedCollection(

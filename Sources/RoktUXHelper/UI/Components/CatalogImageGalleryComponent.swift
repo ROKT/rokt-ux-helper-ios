@@ -292,6 +292,7 @@ struct CatalogImageGalleryComponent: View {
     @State private var isUpdatingFromSwipe = false
     @State private var availableWidth: CGFloat?
     @State private var availableHeight: CGFloat?
+    @State private var counterTransitionApplied = false
 
     private var style: CatalogImageGalleryStyles? {
         model.defaultStyle?[safe: breakpointIndex]
@@ -360,10 +361,19 @@ struct CatalogImageGalleryComponent: View {
             availableHeight = size.height
         }
         .onChange(of: globalScreenSize.width) { newSize in
+            model.counterTransition.width = newSize ?? 0
             DispatchQueue.main.async {
                 breakpointIndex = model.updateBreakpointIndex(for: newSize)
                 frameChangeIndex += 1
             }
+        }
+        .onLoad {
+            model.counterTransition.componentConfig = config
+            model.counterTransition.width = globalScreenSize.width ?? 0
+            model.counterTransition.refresh()
+        }
+        .onReceive(model.counterTransition.$animate) { applies in
+            updateCounterTransition(applies)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(model.a11yLabel ?? "")
@@ -416,6 +426,7 @@ struct CatalogImageGalleryComponent: View {
                 .overlay(alignment: overlayAlignment) {
                     indicatorOverlay(alignment: overlayAlignment)
                 }
+                .overlay(alignment: .bottomLeading) { counterOverlay }
                 .readSize(spacing: nil) { size in
                     availableWidth = size.width
                     availableHeight = size.height
@@ -530,6 +541,7 @@ struct CatalogImageGalleryComponent: View {
     @ViewBuilder
     private func indicatorOverlay(alignment: Alignment) -> some View {
         if model.showIndicators,
+           model.indicatorType != .counter,
            let containerViewModel = model.indicatorContainerViewModel(for: breakpointIndex) {
             RowComponent(
                 config: config,
@@ -547,6 +559,75 @@ struct CatalogImageGalleryComponent: View {
             .overlay {
                 indicatorTapTargets
             }
+        }
+    }
+
+    // MARK: - Counter Indicator
+
+    /// The counter's own breakpoint, since its styles need not line up with the gallery's.
+    private var counterBreakpointIndex: Int {
+        model.counterBreakpointIndex(for: globalScreenSize.width)
+    }
+
+    /// Applies or removes the counter's conditional style, animating it in over the transition's
+    /// duration the way `RowComponent` does.
+    private func updateCounterTransition(_ applies: Bool) {
+        guard applies != counterTransitionApplied else { return }
+        if applies {
+            withAnimation(.linear(duration: model.counterTransition.transition?.duration ?? 0)) {
+                counterTransitionApplied = true
+            }
+        } else {
+            counterTransitionApplied = false
+        }
+    }
+
+    @ViewBuilder
+    private var counterOverlay: some View {
+        if model.showsCounter {
+            let style = model.resolvedCounterStyle(
+                for: counterBreakpointIndex,
+                applyingTransition: counterTransitionApplied
+            )
+            let container = style.container
+
+            // The pill is laid out like a one-child row, so it goes through the same style pipeline
+            // as other components: dimension, border, background image, shadow and opacity included.
+            // Its text takes the same styling as BasicText.
+            Text(model.counterText)
+                .styledText(style.text)
+                .foregroundColor(hex: style.text?.textColor?.getAdaptiveColor(colorScheme))
+                .applyLayoutModifier(
+                    verticalAlignmentProperty: container?.alignItems?.asVerticalAlignmentProperty ?? .center,
+                    // The text's own alignment wins over the pill's justification, as in BasicText.
+                    horizontalAlignmentProperty: style.text?.horizontalTextAlign?.asHorizontalAlignmentProperty
+                        ?? container?.justifyContent?.asHorizontalAlignmentProperty ?? .center,
+                    spacing: style.spacing,
+                    dimension: style.dimension,
+                    flex: nil,
+                    border: style.border,
+                    background: style.background,
+                    container: container,
+                    parent: .row,
+                    parentWidth: $availableWidth,
+                    parentHeight: $availableHeight,
+                    parentOverride: nil,
+                    horizontalAlignmentOverride: style.text?.horizontalTextAlign?.asAlignment.horizontal,
+                    defaultHeight: .wrapContent,
+                    defaultWidth: .wrapContent,
+                    applyAlignSelf: false,
+                    imageLoader: model.imageLoader
+                )
+                // The pill only shows the position: taps and swipes on it go through to the pager.
+                // VoiceOver still reaches it, since that doesn't depend on hit testing.
+                .allowsHitTesting(false)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel(model.counterAccessibilityLabel)
+                .onChange(of: model.selectedIndex) { _ in
+                    // Screen readers hear the new position when the image changes, as a live region would.
+                    guard UIAccessibility.isVoiceOverRunning else { return }
+                    UIAccessibility.post(notification: .announcement, argument: model.counterAccessibilityLabel)
+                }
         }
     }
 
