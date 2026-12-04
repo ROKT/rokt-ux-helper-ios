@@ -653,6 +653,19 @@ struct StyleTransformer {
                                                                         newStyle: newStyle?.spacing))
     }
 
+    static func getUpdatedStyle(
+        _ defaultStyle: CatalogImageGalleryCounterIndicatorStyles?,
+        newStyle: CatalogImageGalleryCounterIndicatorStyles?
+    ) throws -> CatalogImageGalleryCounterIndicatorStyles {
+        CatalogImageGalleryCounterIndicatorStyles(
+            container: try updatedContainer(defaultStyle?.container, newStyle: newStyle?.container),
+            background: try updatedBackground(defaultStyle?.background, newStyle: newStyle?.background),
+            border: try updatedBorder(defaultStyle?.border, newStyle: newStyle?.border),
+            dimension: updatedDimension(defaultStyle?.dimension, newStyle: newStyle?.dimension),
+            spacing: updatedSpacing(defaultStyle?.spacing, newStyle: newStyle?.spacing),
+            text: try updatedText(defaultStyle?.text, newStyle: newStyle?.text))
+    }
+
     static func getUpdatedStyle(_ defaultStyle: CatalogDevicePayButtonStyles?,
                                 newStyle: CatalogDevicePayButtonStyles?) throws -> CatalogDevicePayButtonStyles {
         return CatalogDevicePayButtonStyles(container: try updatedContainer(defaultStyle?.container,

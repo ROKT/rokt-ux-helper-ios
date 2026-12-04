@@ -133,17 +133,7 @@ struct BasicTextComponent: View {
 
     func build() -> some View {
         Text(stateReplacedValue)
-            .baselineOffset(style?.text?.baselineOffset ?? 0)
-            .underline(style?.text?.textDecoration == .underline)
-            .strikethrough(style?.text?.textDecoration == .strikeThrough)
-            .tracking(CGFloat(style?.text?.letterSpacing ?? 0))
-            .lineSpacing(lineHeight)
-            .padding(.vertical, lineHeightPadding)
-            .multilineTextAlignment(style?.text?.horizontalTextAlign?.asTextAlignment ?? .leading)
-            .lineLimit(lineLimit)
-            // fixedSize required for consistent lineLimit behaviour
-            .fixedSize(horizontal: false, vertical: true)
-            .scaledFont(textStyle: style?.text)
+            .styledText(style?.text)
             .foregroundColor(hex: style?.text?.textColor?.getAdaptiveColor(colorScheme))
     }
 }

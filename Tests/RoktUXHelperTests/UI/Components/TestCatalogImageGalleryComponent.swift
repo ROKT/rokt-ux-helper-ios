@@ -226,6 +226,394 @@ final class TestCatalogImageGalleryComponent: XCTestCase {
         XCTAssertEqual(rowComponents.count, 0)
     }
 
+    // MARK: - Counter Indicator
+
+    func test_counter_showsPositionAndReadsItForScreenReaders() throws {
+        let vm = try makeCatalogImageGalleryViewModel(imageCount: 3, indicatorType: .counter)
+
+        XCTAssertTrue(vm.showsCounter)
+        XCTAssertEqual(vm.counterText, "1/3")
+        XCTAssertEqual(vm.counterAccessibilityLabel, "Image 1 of 3")
+
+        vm.goForward()
+
+        XCTAssertEqual(vm.counterText, "2/3")
+        XCTAssertEqual(vm.counterAccessibilityLabel, "Image 2 of 3")
+    }
+
+    func test_counter_hiddenForASingleImage() throws {
+        let vm = try makeCatalogImageGalleryViewModel(imageCount: 1, indicatorType: .counter)
+        XCTAssertFalse(vm.showsCounter)
+    }
+
+    func test_counter_hiddenWhenIndicatorsAreOff() throws {
+        let vm = try makeCatalogImageGalleryViewModel(showIndicators: false, indicatorType: .counter)
+        XCTAssertFalse(vm.showsCounter)
+    }
+
+    func test_dotsAreTheDefaultIndicator() throws {
+        let vm = try makeCatalogImageGalleryViewModel()
+        XCTAssertEqual(vm.indicatorType, .dots)
+        XCTAssertFalse(vm.showsCounter)
+    }
+
+    func test_counter_readsItsStyleFromTheLayout() throws {
+        let vm = try makeCatalogImageGalleryViewModel(
+            indicatorType: .counter,
+            counterIndicator: [Self.counterStyleBlock(fontSize: 14)]
+        )
+        XCTAssertEqual(vm.counterStyle(for: 0)?.text?.fontSize, 14)
+    }
+
+    // The counter is text, so it has to follow the user's text size (WCAG 1.4.4) the way BasicText does.
+    @MainActor
+    func test_counter_textScalesWithDynamicType() throws {
+        let counter = try counterText(try makeCatalogImageGalleryViewModel(imageCount: 3, indicatorType: .counter))
+
+        let textStyle = try counter.modifier(ScaledFont.self).actualView().textStyle
+        XCTAssertEqual(textStyle?.fontSize, 12)
+        let pointSize = try XCTUnwrap(textStyle?.styledUIFont?.pointSize)
+        XCTAssertEqual(pointSize, Float(12).getAsScaledFontSize(), accuracy: 0.01)
+        XCTAssertGreaterThan(Float(12).getAsScaledFontSize(contentSize: .accessibilityExtraExtraExtraLarge), 12)
+    }
+
+    // With no style the counter is white text on a translucent black pill. Over a white image the
+    // pill must still give the text 4.5:1 (WCAG 1.4.3).
+    func test_counter_defaultBackgroundGivesTextEnoughContrastOverAWhiteImage() throws {
+        let vm = try makeCatalogImageGalleryViewModel(imageCount: 3, indicatorType: .counter)
+        let style = vm.resolvedCounterStyle(for: 0)
+
+        let text = UIColor(hexString: try XCTUnwrap(style.text?.textColor?.light))
+        let pill = UIColor(hexString: try XCTUnwrap(style.background?.backgroundColor?.light))
+
+        XCTAssertGreaterThanOrEqual(Self.contrastRatio(text, over: pill, over: .white), 4.5)
+    }
+
+    // Everything in `counterIndicator` renders, through the same style pipeline other components use.
+    @MainActor
+    func test_counter_appliesEveryCounterIndicatorStyle() throws {
+        let block = BasicStateStylingBlock(
+            default: CatalogImageGalleryCounterIndicatorStyles(
+                container: ContainerStylingProperties(
+                    justifyContent: nil, alignItems: nil, shadow: nil, overflow: nil, gap: nil, blur: nil, opacity: 0.9
+                ),
+                background: BackgroundStylingProperties(
+                    backgroundColor: ThemeColor(light: "#112233", dark: nil),
+                    backgroundImage: BackgroundImage(
+                        url: ThemeUrl(light: "https://example.com/pill.png", dark: nil), position: nil, scale: nil
+                    )
+                ),
+                border: BorderStylingProperties(
+                    borderRadius: 10, borderColor: ThemeColor(light: "#FF0000", dark: nil), borderWidth: "2", borderStyle: nil
+                ),
+                dimension: DimensionStylingProperties(
+                    minWidth: nil, maxWidth: nil, width: .fixed(60), minHeight: nil, maxHeight: nil, height: .fixed(30),
+                    rotateZ: nil
+                ),
+                spacing: SpacingStylingProperties(padding: "2 6", margin: "12", offset: nil),
+                text: nil
+            ),
+            pressed: nil, hovered: nil, focussed: nil, disabled: nil
+        )
+        let counter = try counterText(
+            try makeCatalogImageGalleryViewModel(imageCount: 3, indicatorType: .counter, counterIndicator: [block])
+        )
+
+        let border = try counter.modifier(BorderModifier.self).actualView()
+        XCTAssertEqual(border.borderRadius, 10)
+        XCTAssertEqual(border.borderColor, ThemeColor(light: "#FF0000", dark: nil))
+        XCTAssertEqual(border.borderWidth, FrameAlignmentProperty(top: 2, right: 2, bottom: 2, left: 2))
+
+        let background = try counter.modifier(BackgroundModifier.self).actualView().backgroundStyle
+        XCTAssertEqual(background?.backgroundColor, ThemeColor(light: "#112233", dark: nil))
+        XCTAssertEqual(background?.backgroundImage?.url.light, "https://example.com/pill.png")
+
+        let frame = try counter.flexFrame()
+        XCTAssertEqual(frame.minWidth, 60)
+        XCTAssertEqual(frame.maxWidth, 60)
+        XCTAssertEqual(frame.minHeight, 30)
+        XCTAssertEqual(frame.maxHeight, 30)
+
+        XCTAssertEqual(try counter.opacity(), 0.9, accuracy: 0.001)
+        XCTAssertEqual(try counter.modifier(PaddingModifier.self).actualView().padding,
+                       FrameAlignmentProperty(top: 2, right: 6, bottom: 2, left: 6))
+    }
+
+    // The pill only shows the position, so taps and swipes that start on it reach the pager.
+    @MainActor
+    func test_counter_letsTouchesThroughToThePager() throws {
+        let counter = try counterText(try makeCatalogImageGalleryViewModel(imageCount: 3, indicatorType: .counter))
+        XCTAssertFalse(try counter.allowsHitTesting())
+    }
+
+    // Two screen breakpoints and one counter style: the counter keeps that style on the wider screen.
+    func test_counter_keepsItsLastStyleOnWiderBreakpoints() throws {
+        let layoutState = Self.layoutStateWithTwoBreakpoints()
+        let vm = try makeCatalogImageGalleryViewModel(
+            indicatorType: .counter,
+            counterIndicator: [Self.counterStyleBlock(fontSize: 14)],
+            layoutState: layoutState
+        )
+
+        XCTAssertEqual(vm.counterBreakpointIndex(for: 250), 0)
+        XCTAssertEqual(vm.resolvedCounterStyle(for: vm.counterBreakpointIndex(for: 250)).text?.fontSize, 14)
+    }
+
+    // The gallery has one style of its own and the counter has two: the counter's second style
+    // still applies on the wider screen.
+    func test_counter_usesItsOwnBreakpointsBeyondTheGallerysStyles() throws {
+        let layoutState = Self.layoutStateWithTwoBreakpoints()
+        let vm = try makeCatalogImageGalleryViewModel(
+            indicatorType: .counter,
+            counterIndicator: [Self.counterStyleBlock(fontSize: 14), Self.counterStyleBlock(fontSize: 18)],
+            layoutState: layoutState
+        )
+
+        XCTAssertEqual(vm.updateBreakpointIndex(for: 150), 0)
+        XCTAssertEqual(vm.resolvedCounterStyle(for: vm.counterBreakpointIndex(for: 50)).text?.fontSize, 14)
+        XCTAssertEqual(vm.resolvedCounterStyle(for: vm.counterBreakpointIndex(for: 150)).text?.fontSize, 18)
+    }
+
+    // A wider breakpoint that changes only the font size keeps the colour, background and padding
+    // the first breakpoint set, as every other element's styles do.
+    func test_counter_widerBreakpointInheritsWhatItDoesNotOverride() throws {
+        let first = BasicStateStylingBlock(
+            default: CatalogImageGalleryCounterIndicatorStyles(
+                container: nil,
+                background: BackgroundStylingProperties(
+                    backgroundColor: ThemeColor(light: "#112233", dark: nil), backgroundImage: nil
+                ),
+                border: nil,
+                dimension: nil,
+                spacing: SpacingStylingProperties(padding: "4 8", margin: nil, offset: nil),
+                text: Self.counterStyleBlock(fontSize: 12).default.text
+            ),
+            pressed: nil, hovered: nil, focussed: nil, disabled: nil
+        )
+        let second = BasicStateStylingBlock(
+            default: CatalogImageGalleryCounterIndicatorStyles(
+                container: nil, background: nil, border: nil, dimension: nil, spacing: nil,
+                text: TextStylingProperties(
+                    textColor: nil, fontSize: 18, fontFamily: nil, fontWeight: nil, lineHeight: nil,
+                    horizontalTextAlign: nil, baselineTextAlign: nil, fontStyle: nil, textTransform: nil,
+                    letterSpacing: nil, textDecoration: nil, lineLimit: nil
+                )
+            ),
+            pressed: nil, hovered: nil, focussed: nil, disabled: nil
+        )
+        let vm = try makeCatalogImageGalleryViewModel(
+            indicatorType: .counter,
+            counterIndicator: [first, second],
+            layoutState: Self.layoutStateWithTwoBreakpoints()
+        )
+
+        let wide = vm.resolvedCounterStyle(for: 1)
+        XCTAssertEqual(wide.text?.fontSize, 18)
+        XCTAssertEqual(wide.text?.textColor?.light, "#FFFFFF")
+        XCTAssertEqual(wide.background?.backgroundColor?.light, "#112233")
+        XCTAssertEqual(wide.spacing?.padding, "4 8")
+    }
+
+    // Decoration, letter spacing, line height and line limit reach the counter text, as they do BasicText.
+    @MainActor
+    func test_counter_appliesTheLayoutsTextProperties() throws {
+        let text = TextStylingProperties(
+            textColor: ThemeColor(light: "#FFFFFF", dark: nil),
+            fontSize: 12,
+            fontFamily: nil,
+            fontWeight: nil,
+            lineHeight: 30,
+            horizontalTextAlign: nil,
+            baselineTextAlign: nil,
+            fontStyle: nil,
+            textTransform: nil,
+            letterSpacing: 1.5,
+            textDecoration: .underline,
+            lineLimit: 1
+        )
+        let block = BasicStateStylingBlock(
+            default: CatalogImageGalleryCounterIndicatorStyles(
+                container: nil, background: nil, border: nil, dimension: nil, spacing: nil, text: text
+            ),
+            pressed: nil, hovered: nil, focussed: nil, disabled: nil
+        )
+        let counter = try counterText(
+            try makeCatalogImageGalleryViewModel(imageCount: 3, indicatorType: .counter, counterIndicator: [block])
+        )
+
+        XCTAssertTrue(try counter.attributes().isUnderline())
+        XCTAssertEqual(try counter.attributes().tracking(), 1.5, accuracy: 0.001)
+        XCTAssertEqual(try counter.lineLimit(), 1)
+        XCTAssertGreaterThan(text.lineSpacing(), 0)
+        XCTAssertEqual(try counter.lineSpacing(), text.lineSpacing(), accuracy: 0.001)
+    }
+
+    // In a counter wider than its text, the text's own alignment places the label, ahead of the
+    // pill's justification and the centred default.
+    @MainActor
+    func test_counter_placesItsLabelByTheTextAlignment() throws {
+        func alignment(text: FontJustification?, justify: FlexJustification?) throws -> HorizontalAlignment {
+            let block = BasicStateStylingBlock(
+                default: CatalogImageGalleryCounterIndicatorStyles(
+                    container: ContainerStylingProperties(
+                        justifyContent: justify, alignItems: nil, shadow: nil, overflow: nil, gap: nil, blur: nil,
+                        opacity: nil
+                    ),
+                    background: nil,
+                    border: nil,
+                    dimension: DimensionStylingProperties(
+                        minWidth: nil, maxWidth: nil, width: .fixed(120), minHeight: nil, maxHeight: nil, height: nil,
+                        rotateZ: nil
+                    ),
+                    spacing: nil,
+                    text: TextStylingProperties(
+                        textColor: nil, fontSize: nil, fontFamily: nil, fontWeight: nil, lineHeight: nil,
+                        horizontalTextAlign: text, baselineTextAlign: nil, fontStyle: nil, textTransform: nil,
+                        letterSpacing: nil, textDecoration: nil, lineLimit: nil
+                    )
+                ),
+                pressed: nil, hovered: nil, focussed: nil, disabled: nil
+            )
+            let counter = try counterText(
+                try makeCatalogImageGalleryViewModel(imageCount: 3, indicatorType: .counter, counterIndicator: [block])
+            )
+            return try counter.flexFrame().alignment.horizontal
+        }
+
+        XCTAssertEqual(try alignment(text: .right, justify: nil), .trailing)
+        XCTAssertEqual(try alignment(text: .left, justify: nil), .leading)
+        XCTAssertEqual(try alignment(text: .right, justify: .flexStart), .trailing)
+        XCTAssertEqual(try alignment(text: nil, justify: .flexEnd), .trailing)
+        XCTAssertEqual(try alignment(text: nil, justify: nil), .center)
+    }
+
+    // A conditional counter style applies while its predicate holds, and goes when it stops holding.
+    func test_counter_appliesItsConditionalStyleWhileThePredicateHolds() throws {
+        let layoutState = LayoutState()
+        let transitionStyle = CatalogImageGalleryCounterIndicatorStyles(
+            container: nil,
+            background: BackgroundStylingProperties(
+                backgroundColor: ThemeColor(light: "#00FF00", dark: nil), backgroundImage: nil
+            ),
+            border: nil, dimension: nil, spacing: nil, text: nil
+        )
+        let transition = ConditionalStyleTransition<CatalogImageGalleryTransitions, WhenPredicate>(
+            predicates: [.customState(CustomStatePredicate(key: "highlight", condition: .is, value: 1))],
+            duration: 200,
+            value: CatalogImageGalleryTransitions(
+                own: nil, mainImage: nil, controlButton: nil, indicator: nil, activeIndicator: nil,
+                seenIndicator: nil, progressIndicatorContainer: nil, counterIndicator: transitionStyle
+            )
+        )
+        let vm = try makeCatalogImageGalleryViewModel(
+            indicatorType: .counter,
+            counterIndicator: [Self.counterStyleBlock(fontSize: 14)],
+            counterTransition: transition,
+            layoutState: layoutState
+        )
+
+        XCTAssertEqual(vm.counterTransition.transition?.duration ?? 0, 0.2, accuracy: 0.001)
+        XCTAssertFalse(vm.counterTransition.animate)
+
+        layoutState.setGlobalCustomState(key: "highlight", value: 1)
+        waitUntil { vm.counterTransition.animate }
+
+        let applied = vm.resolvedCounterStyle(for: 0, applyingTransition: vm.counterTransition.animate)
+        XCTAssertEqual(applied.background?.backgroundColor?.light, "#00FF00")
+        // The rest of the authored style stays.
+        XCTAssertEqual(applied.text?.fontSize, 14)
+
+        layoutState.resetGlobalCustomState(key: "highlight")
+        waitUntil { !vm.counterTransition.animate }
+
+        let restored = vm.resolvedCounterStyle(for: 0, applyingTransition: vm.counterTransition.animate)
+        XCTAssertEqual(restored.background?.backgroundColor?.light,
+                       CatalogImageGalleryViewModel.defaultCounterBackgroundColor)
+    }
+
+    private func waitUntil(timeout: TimeInterval = 2, _ condition: @escaping () -> Bool) {
+        let done = expectation(description: "condition")
+        func poll() {
+            if condition() {
+                done.fulfill()
+            } else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.01, execute: poll)
+            }
+        }
+        poll()
+        wait(for: [done], timeout: timeout)
+    }
+
+    /// Breakpoints at 100 and 200 points: under 100 is index 0, 100 to 199 is 1, 200 and up is 2.
+    static func layoutStateWithTwoBreakpoints() -> LayoutState {
+        let layoutState = LayoutState()
+        layoutState.items[LayoutState.breakPointsSharedKey] = ["0": Float(100), "1": Float(200)]
+        return layoutState
+    }
+
+    @MainActor
+    private func counterText(_ vm: CatalogImageGalleryViewModel) throws -> InspectableView<ViewType.Text> {
+        let component = CatalogImageGalleryComponent(
+            model: vm,
+            config: .init(parent: .column, position: 1),
+            parentWidth: .constant(240),
+            parentHeight: .constant(nil),
+            styleState: .constant(.default),
+            parentOverride: nil
+        ).environmentObject(GlobalScreenSize())
+        return try component.inspect().find(text: vm.counterText)
+    }
+
+    /// WCAG contrast of `text` drawn on `pill`, with the pill composited over `backdrop`.
+    static func contrastRatio(_ text: UIColor, over pill: UIColor, over backdrop: UIColor) -> Double {
+        func rgba(_ color: UIColor) -> [Double] {
+            var red: CGFloat = 0, green: CGFloat = 0, blue: CGFloat = 0, alpha: CGFloat = 0
+            color.getRed(&red, green: &green, blue: &blue, alpha: &alpha)
+            return [red, green, blue, alpha].map(Double.init)
+        }
+        func luminance(_ rgb: [Double]) -> Double {
+            let linear = rgb.prefix(3).map { $0 <= 0.04045 ? $0/12.92 : pow(($0 + 0.055)/1.055, 2.4) }
+            return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+        }
+        let top = rgba(pill), bottom = rgba(backdrop)
+        let composite = (0..<3).map { top[$0] * top[3] + bottom[$0] * (1 - top[3]) }
+        let lighter = max(luminance(rgba(text)), luminance(composite))
+        let darker = min(luminance(rgba(text)), luminance(composite))
+        return (lighter + 0.05)/(darker + 0.05)
+    }
+
+    static func counterStyleBlock(
+        fontSize: Float
+    ) -> BasicStateStylingBlock<CatalogImageGalleryCounterIndicatorStyles> {
+        BasicStateStylingBlock(
+            default: CatalogImageGalleryCounterIndicatorStyles(
+                container: nil,
+                background: nil,
+                border: nil,
+                dimension: nil,
+                spacing: nil,
+                text: TextStylingProperties(
+                    textColor: ThemeColor(light: "#FFFFFF", dark: nil),
+                    fontSize: fontSize,
+                    fontFamily: nil,
+                    fontWeight: nil,
+                    lineHeight: nil,
+                    horizontalTextAlign: nil,
+                    baselineTextAlign: nil,
+                    fontStyle: nil,
+                    textTransform: nil,
+                    letterSpacing: nil,
+                    textDecoration: nil,
+                    lineLimit: nil
+                )
+            ),
+            pressed: nil,
+            hovered: nil,
+            focussed: nil,
+            disabled: nil
+        )
+    }
+
     func test_indicatorAlignSelf_readsFromStyles() throws {
         let vm = try makeCatalogImageGalleryViewModel(indicatorAlignSelf: .flexEnd)
         XCTAssertEqual(vm.indicatorAlignSelf(for: 0), .flexEnd)
@@ -519,13 +907,18 @@ private extension TestCatalogImageGalleryComponent {
         includeIndicatorContainer: Bool = true,
         indicatorAlignSelf: FlexAlignment? = nil,
         includeNavImages: Bool = false,
+        indicatorType: CatalogImageGalleryIndicatorType? = nil,
+        counterIndicator: [BasicStateStylingBlock<CatalogImageGalleryCounterIndicatorStyles>]? = nil,
+        counterTransition: ConditionalStyleTransition<CatalogImageGalleryTransitions, WhenPredicate>? = nil,
+        layoutState callerLayoutState: LayoutState? = nil,
         mockEventService: MockEventService? = nil
     ) throws -> CatalogImageGalleryViewModel {
         let catalogItem = CatalogItem.mock(
             images: makeMockImages(count: imageCount)
         )
 
-        let layoutState = LayoutState()
+        // The view model holds the layout state weakly, so a test that needs it later passes its own.
+        let layoutState = callerLayoutState ?? LayoutState()
         layoutState.items[LayoutState.activeCatalogItemKey] = catalogItem
 
         let transformer = LayoutTransformer(
@@ -589,7 +982,7 @@ private extension TestCatalogImageGalleryComponent {
             activeIndicator: nil,
             seenIndicator: nil,
             progressIndicatorContainer: indicatorContainer,
-            counterIndicator: nil
+            counterIndicator: counterIndicator
         )
 
         let backwardImage: CatalogImageGalleryThemedImageUrl? = includeNavImages
@@ -606,9 +999,9 @@ private extension TestCatalogImageGalleryComponent {
             : nil
 
         let galleryModel = CatalogImageGalleryModel<WhenPredicate>(
-            styles: LayoutStyle(elements: elements, conditionalTransitions: nil),
+            styles: LayoutStyle(elements: elements, conditionalTransitions: counterTransition),
             showIndicators: showIndicators,
-            indicatorType: nil,
+            indicatorType: indicatorType,
             backwardImage: backwardImage,
             forwardImage: forwardImage,
             a11yLabel: nil
@@ -693,7 +1086,9 @@ extension LayoutSchemaViewModel {
         layoutState: LayoutState,
         eventService: EventService,
         includeIndicatorContainer: Bool = true,
-        indicatorAlignSelf: FlexAlignment? = nil
+        indicatorAlignSelf: FlexAlignment? = nil,
+        indicatorType: CatalogImageGalleryIndicatorType? = nil,
+        counterIndicator: [BasicStateStylingBlock<CatalogImageGalleryCounterIndicatorStyles>]? = nil
     ) throws -> Self {
         let catalogItem = CatalogItem.mock(
             images: [
@@ -781,13 +1176,13 @@ extension LayoutSchemaViewModel {
             activeIndicator: nil,
             seenIndicator: nil,
             progressIndicatorContainer: indicatorContainer,
-            counterIndicator: nil
+            counterIndicator: counterIndicator
         )
 
         let galleryModel = CatalogImageGalleryModel<WhenPredicate>(
             styles: LayoutStyle(elements: elements, conditionalTransitions: nil),
             showIndicators: true,
-            indicatorType: nil,
+            indicatorType: indicatorType,
             backwardImage: nil,
             forwardImage: nil,
             a11yLabel: nil
@@ -837,7 +1232,9 @@ extension LayoutSchemaViewModel {
         includeNavigationButtons: Bool = false,
         indicatorAlignSelf: FlexAlignment = .flexEnd,
         galleryBorderRadius: Float? = nil,
-        galleryPadding: String? = nil
+        galleryPadding: String? = nil,
+        indicatorType: CatalogImageGalleryIndicatorType? = nil,
+        counterIndicator: [BasicStateStylingBlock<CatalogImageGalleryCounterIndicatorStyles>]? = nil
     ) throws -> Self {
         let catalogItem = CatalogItem.mock(images: snapshotImages(count: imageCount))
         layoutState.items[LayoutState.activeCatalogItemKey] = catalogItem
@@ -967,7 +1364,7 @@ extension LayoutSchemaViewModel {
             activeIndicator: activeDotStyle,
             seenIndicator: nil,
             progressIndicatorContainer: indicatorContainer,
-            counterIndicator: nil
+            counterIndicator: counterIndicator
         )
 
         let backwardImage: CatalogImageGalleryThemedImageUrl? = includeNavigationButtons
@@ -980,7 +1377,7 @@ extension LayoutSchemaViewModel {
         let galleryModel = CatalogImageGalleryModel<WhenPredicate>(
             styles: LayoutStyle(elements: elements, conditionalTransitions: nil),
             showIndicators: showIndicators,
-            indicatorType: nil,
+            indicatorType: indicatorType,
             backwardImage: backwardImage,
             forwardImage: forwardImage,
             a11yLabel: "Product gallery"

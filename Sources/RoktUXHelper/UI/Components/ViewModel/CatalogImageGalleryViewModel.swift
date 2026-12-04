@@ -26,6 +26,10 @@ final class CatalogImageGalleryViewModel: ObservableObject, ScreenSizeAdaptive, 
     private let progressIndicatorContainerBlocks: [BasicStateStylingBlock<BaseStyles>]?
 
     let showIndicators: Bool
+    let indicatorType: CatalogImageGalleryIndicatorType
+    let counterIndicatorStyles: [BasicStateStylingBlock<CatalogImageGalleryCounterIndicatorStyles>]?
+    /// Applies the counter's conditional style while its predicates hold.
+    let counterTransition: GalleryCounterTransitionViewModel
     let backwardImage: CatalogImageGalleryThemedImageUrl?
     let forwardImage: CatalogImageGalleryThemedImageUrl?
     let a11yLabel: String?
@@ -44,11 +48,18 @@ final class CatalogImageGalleryViewModel: ObservableObject, ScreenSizeAdaptive, 
         seenIndicatorStyle: [BasicStateStylingBlock<CatalogImageGalleryIndicatorStyles>]?,
         progressIndicatorContainer: [BasicStateStylingBlock<CatalogImageGalleryIndicatorStyles>]?,
         showIndicators: Bool,
+        indicatorType: CatalogImageGalleryIndicatorType = .dots,
+        counterIndicatorStyles: [BasicStateStylingBlock<CatalogImageGalleryCounterIndicatorStyles>]? = nil,
+        counterTransition: CatalogImageGalleryCounterTransition? = nil,
         backwardImage: CatalogImageGalleryThemedImageUrl?,
         forwardImage: CatalogImageGalleryThemedImageUrl?,
         a11yLabel: String?,
         layoutState: (any LayoutStateRepresenting)?,
-        eventService: EventDiagnosticServicing? = nil
+        eventService: EventDiagnosticServicing? = nil,
+        globalBreakPoints: BreakPoint? = nil,
+        offers: [OfferModel?] = [],
+        catalogItemContext: CatalogItemContext? = nil,
+        predicateOfferIndex: Int? = nil
     ) {
         self.layoutState = layoutState
         self.eventService = eventService
@@ -61,6 +72,16 @@ final class CatalogImageGalleryViewModel: ObservableObject, ScreenSizeAdaptive, 
         self.seenIndicatorStyleBlocks = seenIndicatorStyle?.mapToBaseStyles(BaseStyles.init)
         self.progressIndicatorContainerBlocks = progressIndicatorContainer?.mapToBaseStyles(BaseStyles.init)
         self.showIndicators = showIndicators
+        self.indicatorType = indicatorType
+        self.counterIndicatorStyles = counterIndicatorStyles
+        self.counterTransition = GalleryCounterTransitionViewModel(
+            transition: counterTransition,
+            layoutState: layoutState,
+            globalBreakPoints: globalBreakPoints,
+            offers: offers,
+            catalogItemContext: catalogItemContext,
+            predicateOfferIndex: predicateOfferIndex
+        )
         self.backwardImage = backwardImage
         self.forwardImage = forwardImage
         self.a11yLabel = a11yLabel
@@ -131,6 +152,97 @@ final class CatalogImageGalleryViewModel: ObservableObject, ScreenSizeAdaptive, 
             LayoutSchemaViewModel.row(dotViewModel(for: index, breakpointIndex: breakpointIndex))
         }
         return .build(children: children, stylingProperties: containerBlocks, layoutState: layoutState)
+    }
+
+    // MARK: - Counter Indicator
+
+    /// True when the gallery shows a "{current}/{total}" counter instead of dots. Like the dots, it
+    /// needs more than one image to say anything.
+    var showsCounter: Bool {
+        showIndicators && indicatorType == .counter && images.count > 1
+    }
+
+    /// The visible counter label, for example "2/5".
+    var counterText: String {
+        "\(selectedIndex + 1)/\(images.count)"
+    }
+
+    /// What screen readers say for the counter, for example "Image 2 of 5".
+    var counterAccessibilityLabel: String {
+        String(format: Self.counterAccessibilityFormat, selectedIndex + 1, images.count)
+    }
+
+    static let counterAccessibilityFormat = "Image %d of %d"
+
+    func counterStyle(for breakpointIndex: Int) -> CatalogImageGalleryCounterIndicatorStyles? {
+        counterIndicatorStyles?[safe: breakpointIndex]?.default
+    }
+
+    /// The counter's breakpoint for a screen width. The counter has its own list of styles, which can be
+    /// shorter or longer than the gallery's, so it is not tied to the gallery's breakpoint: the last
+    /// style it defines carries on to wider screens, and styles past the gallery's own count still apply.
+    func counterBreakpointIndex(for width: CGFloat?) -> Int {
+        let index = min(
+            layoutState?.getGlobalBreakpointIndex(width) ?? 0,
+            (counterIndicatorStyles?.count ?? 1) - 1
+        )
+        return max(index, 0)
+    }
+
+    /// Black at 60%. White text on it over a white image is about 5.7:1, above the 4.5:1 that
+    /// WCAG 1.4.3 asks of text; 50% would be about 4:1.
+    static let defaultCounterBackgroundColor = "#99000000"
+    static let defaultCounterTextColor = "#FFFFFF"
+    static let defaultCounterFontSize: Float = 12
+
+    /// The counter's style with defaults filled in for anything the layout leaves out: white 12pt
+    /// text on a translucent black pill with rounded corners, inset from the image's corner.
+    func resolvedCounterStyle(
+        for breakpointIndex: Int,
+        applyingTransition: Bool = false
+    ) -> CatalogImageGalleryCounterIndicatorStyles {
+        let authored = counterStyle(for: breakpointIndex)
+        let style = applyingTransition
+            ? CatalogImageGalleryCounterIndicatorStyles.union(authored, diff: counterTransition.transition?.style)
+            : authored
+        let text = style?.text
+        let background = style?.background
+        let border = style?.border
+        let spacing = style?.spacing
+        return CatalogImageGalleryCounterIndicatorStyles(
+            container: style?.container,
+            background: BackgroundStylingProperties(
+                backgroundColor: background?.backgroundColor
+                    ?? ThemeColor(light: Self.defaultCounterBackgroundColor, dark: nil),
+                backgroundImage: background?.backgroundImage
+            ),
+            border: BorderStylingProperties(
+                borderRadius: border?.borderRadius ?? 4,
+                borderColor: border?.borderColor,
+                borderWidth: border?.borderWidth,
+                borderStyle: border?.borderStyle
+            ),
+            dimension: style?.dimension,
+            spacing: SpacingStylingProperties(
+                padding: spacing?.padding ?? "4 8",
+                margin: spacing?.margin ?? "8",
+                offset: spacing?.offset
+            ),
+            text: TextStylingProperties(
+                textColor: text?.textColor ?? ThemeColor(light: Self.defaultCounterTextColor, dark: nil),
+                fontSize: text?.fontSize ?? Self.defaultCounterFontSize,
+                fontFamily: text?.fontFamily,
+                fontWeight: text?.fontWeight,
+                lineHeight: text?.lineHeight,
+                horizontalTextAlign: text?.horizontalTextAlign,
+                baselineTextAlign: text?.baselineTextAlign,
+                fontStyle: text?.fontStyle,
+                textTransform: text?.textTransform,
+                letterSpacing: text?.letterSpacing,
+                textDecoration: text?.textDecoration,
+                lineLimit: text?.lineLimit
+            )
+        )
     }
 
     func indicatorAlignSelf(for breakpointIndex: Int) -> FlexAlignment? {
