@@ -9,6 +9,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.0] - 2026-12-04
+
+### Added
+
+- Show the image gallery position as a counter ([#446](https://github.com/ROKT/rokt-ux-helper-ios/pull/446))
+- Read grouped text and images as one item, and hide decorative images ([#445](https://github.com/ROKT/rokt-ux-helper-ios/pull/445))
+
+### Fixed
+
+- Bound catalog expansion by catalog item and image count ([#443](https://github.com/ROKT/rokt-ux-helper-ios/pull/443))
+- Bound slot expansion across distribution nodes ([#442](https://github.com/ROKT/rokt-ux-helper-ios/pull/442))
+- Skip HTML comments without copying the remaining text ([#435](https://github.com/ROKT/rokt-ux-helper-ios/pull/435))
+- Bound inline base64 image size and dimensions ([#430](https://github.com/ROKT/rokt-ux-helper-ios/pull/430))
+
+### Changed
+
+- Pre-decode base64 images in AsyncImageView ([#439](https://github.com/ROKT/rokt-ux-helper-ios/pull/439))
+- Hoist slot offers, cap slots and layout nodes ([#440](https://github.com/ROKT/rokt-ux-helper-ios/pull/440))
+- Cache sorted global breakpoints in layout state ([#438](https://github.com/ROKT/rokt-ux-helper-ios/pull/438))
+- Compute catalog dropdown options in linear time ([#437](https://github.com/ROKT/rokt-ux-helper-ios/pull/437))
+- Create the release tag on the released commit ([#433](https://github.com/ROKT/rokt-ux-helper-ios/pull/433))
+- Bump peter-evans/create-pull-request from 8.1.1 to 8.1.3 ([#429](https://github.com/ROKT/rokt-ux-helper-ios/pull/429))
+- Drop the unused App token from Trunk Upgrade ([#432](https://github.com/ROKT/rokt-ux-helper-ios/pull/432))
+- Restrict iOS helper Trunk maintenance permissions and pin plugin ([#431](https://github.com/ROKT/rokt-ux-helper-ios/pull/431))
+
 ## [2.1.6] - 2026-11-05
 
 ### Fixed
@@ -553,7 +578,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial implementation of UX Helper
 
-[unreleased]: https://github.com/ROKT/rokt-ux-helper-ios/compare/2.1.6...HEAD
+[unreleased]: https://github.com/ROKT/rokt-ux-helper-ios/compare/2.2.0...HEAD
+[2.2.0]: https://github.com/ROKT/rokt-ux-helper-ios/compare/2.1.6...2.2.0
 [2.1.6]: https://github.com/ROKT/rokt-ux-helper-ios/compare/2.1.5...2.1.6
 [2.1.5]: https://github.com/ROKT/rokt-ux-helper-ios/compare/2.1.4...2.1.5
 [2.1.4]: https://github.com/ROKT/rokt-ux-helper-ios/compare/2.1.3...2.1.4
