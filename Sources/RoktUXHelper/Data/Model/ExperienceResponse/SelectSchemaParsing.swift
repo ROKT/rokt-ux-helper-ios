@@ -10,10 +10,12 @@ enum SelectSchemaParsing {
 
     /// Decodes the `outer_layout_schema` field — a JSON string — into the typed
     /// ``OuterLayoutSchemaNetworkModel``. Returns `nil` when the field is absent
-    /// or an empty string.
+    /// or an empty string. `slotNodeCount` is the node total of the placement's
+    /// slot layout variants, which every distribution node renders once.
     static func decodeOuterLayoutSchema<Key: CodingKey>(
         from container: KeyedDecodingContainer<Key>,
-        forKey key: Key
+        forKey key: Key,
+        slotNodeCount: Int
     ) throws -> OuterLayoutSchemaNetworkModel? {
         guard let schemaString = try container.decodeIfPresent(String.self, forKey: key),
               !schemaString.isEmpty,
@@ -21,30 +23,33 @@ enum SelectSchemaParsing {
         else { return nil }
         let model = try JSONDecoder().decode(OuterLayoutSchemaNetworkModel.self, from: schemaData)
         if let layout = model.layout {
-            try validateNodeCount(layout)
+            var counter = LayoutNodeCounter()
+            try counter.validate(layout)
+            // Both factors are capped (4,096 nodes and 128 x 4,096 slot nodes), so the product fits in Int.
+            let expandedNodeCount = counter.nodeCount + counter.distributionCount * slotNodeCount
+            guard expandedNodeCount <= SelectDecodeLimits.maxExpandedLayoutNodeCount else {
+                throw SelectDecodeLimits.Exceeded.expandedLayoutNodes(count: expandedNodeCount,
+                                                                      distributions: counter.distributionCount)
+            }
         }
         return model
     }
 
     /// Decodes the `layout_variant_schema` field — a JSON string — into the typed
-    /// `LayoutSchemaModel`. Returns `nil` when the field is absent or an empty
-    /// string.
+    /// `LayoutSchemaModel` and its node count. Returns `nil` when the field is
+    /// absent or an empty string.
     static func decodeLayoutVariantSchema<Key: CodingKey>(
         from container: KeyedDecodingContainer<Key>,
         forKey key: Key
-    ) throws -> LayoutSchemaModel? {
+    ) throws -> (schema: LayoutSchemaModel, nodeCount: Int)? {
         guard let schemaString = try container.decodeIfPresent(String.self, forKey: key),
               !schemaString.isEmpty,
               let schemaData = schemaString.data(using: .utf8)
         else { return nil }
         let model = try JSONDecoder().decode(LayoutSchemaModel.self, from: schemaData)
-        try validateNodeCount(model)
-        return model
-    }
-
-    private static func validateNodeCount(_ root: LayoutSchemaModel) throws {
         var counter = LayoutNodeCounter()
-        try counter.validate(root)
+        try counter.validate(model)
+        return (model, counter.nodeCount)
     }
 }
 
@@ -60,6 +65,10 @@ private struct LayoutNodeCounter {
 
     private var remaining = SelectDecodeLimits.maxLayoutNodeCount
     private var pending: [Node] = []
+    /// Distribution nodes are counted as one node here; the caller charges their slot expansion.
+    private(set) var distributionCount = 0
+
+    var nodeCount: Int { SelectDecodeLimits.maxLayoutNodeCount - remaining }
 
     mutating func validate(_ root: LayoutSchemaModel) throws {
         try enqueue([root], as: Node.layout)
@@ -131,9 +140,10 @@ private struct LayoutNodeCounter {
                 case .toggleButtonStateTrigger(let toggle): try charge(toggle.children.count)
                 }
             }
+        case .oneByOneDistribution, .carouselDistribution, .groupedDistribution:
+            distributionCount += 1
         case .staticImage, .dataImage, .dataImageCarousel, .richText, .basicText, .progressIndicator,
-             .oneByOneDistribution, .carouselDistribution, .groupedDistribution, .catalogDropdown,
-             .catalogImageGallery:
+             .catalogDropdown, .catalogImageGallery:
             break
         }
     }

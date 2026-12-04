@@ -24,6 +24,8 @@ public struct SelectResponse: Decodable {
     public let eventData: [String: SelectEventDataEntry]?
 
     var plugins: [SelectPlugin]? { decodedPlugins?.values }
+    /// Why each skipped placement exceeded a size limit, in response order.
+    var rejectedPlacements: [SelectDecodeLimits.Exceeded] { decodedPlugins?.rejections ?? [] }
 
     var hasRenderablePlacement: Bool {
         guard let decodedPlugins else { return false }
@@ -115,11 +117,12 @@ struct SelectPluginLayout: Decodable {
 private struct SelectPlugins: Decodable {
     let values: [SelectPlugin]
     let rejectedFirstPlacement: Bool
+    let rejections: [SelectDecodeLimits.Exceeded]
 
     init(from decoder: Decoder) throws {
         var container = try decoder.unkeyedContainer()
         var plugins: [SelectPlugin] = []
-        var rejectedOversizedPlacement = false
+        var rejections: [SelectDecodeLimits.Exceeded] = []
         var rejectedFirst = false
         while !container.isAtEnd {
             let isFirst = container.currentIndex == 0
@@ -127,26 +130,44 @@ private struct SelectPlugins: Decodable {
             let pluginDecoder = try container.superDecoder()
             do {
                 plugins.append(try SelectPlugin(from: pluginDecoder))
-            } catch is SelectDecodeLimits.Exceeded {
-                rejectedOversizedPlacement = true
+            } catch let rejection as SelectDecodeLimits.Exceeded {
+                rejections.append(rejection)
                 if isFirst { rejectedFirst = true }
             }
         }
-        if rejectedOversizedPlacement {
+        if !rejections.isEmpty {
             RoktUXLogger.shared.warning("Skipped oversized placements in the selection response.")
         }
         values = plugins
         rejectedFirstPlacement = rejectedFirst
+        self.rejections = rejections
     }
 }
 
 enum SelectDecodeLimits {
     static let maxSlotCount = 128
     static let maxLayoutNodeCount = 4_096
+    /// Every distribution node renders a copy of every slot's layout variant, so this bounds the outer
+    /// layout's nodes plus, for each distribution node, the nodes of all slot layout variants. Kept at one
+    /// schema's cap because the synchronous transform's cost grows faster than its node count.
+    static let maxExpandedLayoutNodeCount = 4_096
 
-    enum Exceeded: Error {
+    enum Exceeded: Error, Equatable, CustomStringConvertible {
         case slots
         case layoutNodes
+        case expandedLayoutNodes(count: Int, distributions: Int)
+
+        var description: String {
+            switch self {
+            case .slots:
+                return "more than \(SelectDecodeLimits.maxSlotCount) slots"
+            case .layoutNodes:
+                return "a layout schema over \(SelectDecodeLimits.maxLayoutNodeCount) nodes"
+            case let .expandedLayoutNodes(count, distributions):
+                return "\(count) expanded layout nodes over \(distributions) distribution nodes, "
+                    + "above \(SelectDecodeLimits.maxExpandedLayoutNodeCount)"
+            }
+        }
     }
 }
 
@@ -168,6 +189,7 @@ struct SelectPluginConfig: Decodable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        var slotNodeCount = 0
         // Defaults `slots` to an empty list when the key is absent or null.
         if container.contains(.slots), !(try container.decodeNil(forKey: .slots)) {
             var slotsContainer = try container.nestedUnkeyedContainer(forKey: .slots)
@@ -176,7 +198,9 @@ struct SelectPluginConfig: Decodable {
                 guard decodedSlots.count < SelectDecodeLimits.maxSlotCount else {
                     throw SelectDecodeLimits.Exceeded.slots
                 }
-                decodedSlots.append(try slotsContainer.decode(SelectSlot.self))
+                let slot = try slotsContainer.decode(SelectSlot.self)
+                slotNodeCount += slot.layoutVariant?.layoutVariantNodeCount ?? 0
+                decodedSlots.append(slot)
             }
             slots = decodedSlots
         } else {
@@ -185,7 +209,8 @@ struct SelectPluginConfig: Decodable {
         instanceGuid = try container.decodeIfPresent(String.self, forKey: .instanceGuid)
         token = try container.decodeIfPresent(String.self, forKey: .token)
         outerLayoutSchema = try SelectSchemaParsing.decodeOuterLayoutSchema(from: container,
-                                                                            forKey: .outerLayoutSchema)
+                                                                            forKey: .outerLayoutSchema,
+                                                                            slotNodeCount: slotNodeCount)
     }
 }
 
@@ -211,6 +236,8 @@ struct SelectLayoutVariant: Decodable {
     /// Parsed from the `layout_variant_schema` JSON string into the renderer's
     /// typed `LayoutSchemaModel`. Nullable.
     let layoutVariantSchema: LayoutSchemaModel?
+    /// Nodes in `layoutVariantSchema`, or 0 when it is absent.
+    let layoutVariantNodeCount: Int
 
     enum CodingKeys: String, CodingKey {
         case layoutVariantId = "layout_variant_id"
@@ -222,8 +249,10 @@ struct SelectLayoutVariant: Decodable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         layoutVariantId = try container.decodeIfPresent(String.self, forKey: .layoutVariantId)
         moduleName = try container.decodeIfPresent(String.self, forKey: .moduleName)
-        layoutVariantSchema = try SelectSchemaParsing.decodeLayoutVariantSchema(from: container,
-                                                                                forKey: .layoutVariantSchema)
+        let variant = try SelectSchemaParsing.decodeLayoutVariantSchema(from: container,
+                                                                        forKey: .layoutVariantSchema)
+        layoutVariantSchema = variant?.schema
+        layoutVariantNodeCount = variant?.nodeCount ?? 0
     }
 }
 

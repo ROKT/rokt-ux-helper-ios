@@ -84,6 +84,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
     let extractor: Extractor
     let depthCounter: LayoutDepthCounter
     private let slotOffers: [OfferModel?]
+    let slotsContainNewAction: Bool
 
     var moduleName: String? {
         layoutPlugin.slots.first?.layoutVariant?.moduleName
@@ -108,6 +109,9 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         self.layoutState = layoutState
         self.eventService = eventService
         slotOffers = layoutPlugin.slots.map(\.offer)
+        slotsContainNewAction = SchemaInteractionValidation.containsNewAction(
+            in: layoutPlugin.slots.compactMap { $0.layoutVariant?.layoutVariantSchema }
+        )
     }
 
     /// Pulls `transactionData` off the active offer (if any) so text mappers can resolve

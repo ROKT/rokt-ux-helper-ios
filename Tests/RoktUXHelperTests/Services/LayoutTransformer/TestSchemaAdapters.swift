@@ -107,8 +107,10 @@ final class TestSchemaAdapters: XCTestCase {
         XCTAssertThrowsError(try decode(LayoutSchemaModel.self, ["type": "AccessibilityGrouped", "node": ["child": column]]))
         let distribution = LayoutSchemaModel.oneByOneDistribution(.init(styles: nil, transition: .fadeInOut(.init(duration: 0))))
         let schema = try decode(LayoutSchemaModel.self, inline)
-        XCTAssertThrowsError(try SchemaInteractionValidation.validate([distribution], slotSchemas: [schema, distribution]))
-        XCTAssertNoThrow(try SchemaInteractionValidation.validate([distribution], slotSchemas: [distribution]))
+        XCTAssertTrue(SchemaInteractionValidation.containsNewAction(in: [schema, distribution]))
+        XCTAssertFalse(SchemaInteractionValidation.containsNewAction(in: [distribution]))
+        XCTAssertThrowsError(try SchemaInteractionValidation.validate([distribution], slotsContainNewAction: true))
+        XCTAssertNoThrow(try SchemaInteractionValidation.validate([distribution], slotsContainNewAction: false))
         let textOnly = try decode(LayoutSchemaModel.self, ["type": "InlineContainer", "node": ["children": [text()]]])
         XCTAssertNoThrow(try SchemaInteractionValidation.validate([textOnly]))
     }
@@ -160,8 +162,11 @@ final class TestSchemaAdapters: XCTestCase {
         for hide in ["functionally", "visually"] {
             let schema = try decode(CatalogCarouselCollectionTemplateNodeChildren.self,
                                     ["type": "When", "node": ["hide": hide, "predicates": [hiddenPredicate()], "children": []]])
-            if hide == "functionally" { XCTAssertNoThrow(try schema.commonLayout()) }
-            else { XCTAssertThrowsError(try schema.commonLayout()) }
+            if hide == "functionally" {
+                XCTAssertNoThrow(try schema.commonLayout())
+            } else {
+                XCTAssertThrowsError(try schema.commonLayout())
+            }
         }
     }
     func testInlineTextPreservesRestrictedTypographyAndSpacing() throws {

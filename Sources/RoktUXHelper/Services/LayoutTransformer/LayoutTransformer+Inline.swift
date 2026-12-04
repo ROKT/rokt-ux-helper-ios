@@ -5,9 +5,7 @@ import DcuiSchema
 extension LayoutTransformer {
     func validateNonInteractiveChildren(_ children: [LayoutSchemaModel]) throws {
         try withSchemaValidation {
-            try SchemaInteractionValidation.validate(children,
-                                                     slotSchemas: layoutPlugin.slots
-                                                     .compactMap { $0.layoutVariant?.layoutVariantSchema })
+            try SchemaInteractionValidation.validate(children, slotsContainNewAction: slotsContainNewAction)
         }
     }
 

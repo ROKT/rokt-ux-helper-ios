@@ -128,6 +128,77 @@ final class SelectResponseTests: XCTestCase {
         XCTAssertNotNil(response.plugins?.last?.plugin?.config?.slots.first?.layoutVariant?.layoutVariantSchema)
     }
 
+    func test_rejects_only_the_placement_whose_distributions_expand_past_the_budget() throws {
+        // 15 divides the budget minus the outer layout's 16 nodes, so within-budget lands exactly on the budget.
+        let distributions = 15
+        // Slot nodes every distribution can render within the budget, split over two slots so the
+        // total depends on every slot. column(childCount: n) has n + 1 nodes.
+        let fittingSlotNodeCount = (SelectDecodeLimits.maxExpandedLayoutNodeCount - distributions - 1)/distributions
+        let firstSlotNodeCount = fittingSlotNodeCount/2
+        let firstSlot = try layoutVariantSlot(column(childCount: firstSlotNodeCount - 1))
+        let overSlot = try layoutVariantSlot(column(childCount: fittingSlotNodeCount - firstSlotNodeCount))
+        let fittingSlot = try layoutVariantSlot(column(childCount: fittingSlotNodeCount - firstSlotNodeCount - 1))
+        for type in ["OneByOneDistribution", "CarouselDistribution", "GroupedDistribution"] {
+            let outer: [String: Any] = [
+                "type": "Column",
+                "node": ["children": Array(repeating: distribution(type), count: distributions)]
+            ]
+            let response = try decodePlacements([
+                placement("over-budget", slots: [firstSlot, overSlot], outerLayout: outer),
+                placement("within-budget", slots: [firstSlot, fittingSlot], outerLayout: outer)
+            ])
+
+            XCTAssertEqual(response.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.map(\.pluginId),
+                           ["within-budget"], type)
+        }
+    }
+
+    func test_charges_each_distribution_in_separate_when_branches() throws {
+        // A layout often puts a different distribution in each responsive branch. The transform builds every
+        // branch, so each distribution is charged for every slot's nodes.
+        let branches = ["OneByOneDistribution", "CarouselDistribution"].map { type -> [String: Any] in
+            let predicate: [String: Any] = ["type": "StaticBoolean", "predicate": ["condition": "is-true", "value": true]]
+            return ["type": "When", "node": ["predicates": [predicate], "children": [distribution(type)]]]
+        }
+        let text: [String: Any] = ["type": "BasicText", "node": ["value": "Example"]]
+        // The column, two branches, two distributions and the text are 6 nodes, so the slot lands exactly on the budget.
+        let outer: [String: Any] = ["type": "Column", "node": ["children": branches + [text]]]
+        let fittingSlotNodeCount = (SelectDecodeLimits.maxExpandedLayoutNodeCount - 6)/2
+        // column(childCount: n) has n + 1 nodes.
+        let overSlot = try layoutVariantSlot(column(childCount: fittingSlotNodeCount))
+        let fittingSlot = try layoutVariantSlot(column(childCount: fittingSlotNodeCount - 1))
+        let response = try decodePlacements([
+            placement("over-budget", slots: [overSlot], outerLayout: outer),
+            placement("within-budget", slots: [fittingSlot], outerLayout: outer)
+        ])
+
+        XCTAssertEqual(response.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.map(\.pluginId),
+                       ["within-budget"])
+        XCTAssertEqual(response.rejectedPlacements, [
+            .expandedLayoutNodes(count: 6 + 2 * (fittingSlotNodeCount + 1), distributions: 2)
+        ])
+    }
+
+    func test_reports_each_rejected_placement_as_a_warning_diagnostic() throws {
+        let response = try decodePlacements([
+            placement("over-limit", slots: Array(repeating: [String: Any](), count: SelectDecodeLimits.maxSlotCount + 1)),
+            placement("valid")
+        ])
+        var diagnostics: [RoktEventRequest] = []
+        let processor = MockEventProcessor { event in
+            if event.eventType == .SignalSdkDiagnostic { diagnostics.append(event) }
+        }
+
+        RoktUX().reportRejectedPlacements(response, processor: processor)
+
+        XCTAssertEqual(diagnostics.count, 1)
+        let values = Dictionary(uniqueKeysWithValues: (diagnostics.first?.eventData ?? []).map { ($0.name, $0.value) })
+        XCTAssertEqual(diagnostics.first?.sessionId, "session-fixture")
+        XCTAssertEqual(values[kErrorCode], kValidationErrorCode)
+        XCTAssertEqual(values[kErrorStackTrace], "Skipped oversized placement: more than 128 slots")
+        XCTAssertEqual(values[kErrorSeverity], Severity.warning.rawValue)
+    }
+
     func test_counts_accessibility_group_containers() throws {
         let child: [String: Any] = ["type": "Row", "node": ["children": [] as [String]]]
         let group: [String: Any] = [
@@ -202,9 +273,9 @@ final class SelectResponseTests: XCTestCase {
     }
 
     func test_is_positive_defaults_to_false_when_omitted() throws {
-        let json = """
+        let json = Data("""
         { "id": "ro-x", "action": "url" }
-        """.data(using: .utf8)!
+        """.utf8)
 
         let responseOption = try decoder.decode(SelectResponseOption.self, from: json)
 
@@ -215,9 +286,9 @@ final class SelectResponseTests: XCTestCase {
     func test_catalog_item_decodes_when_guaranteed_fields_are_absent() throws {
         // Every catalog field is optional, so decoding succeeds (with nil values)
         // when they are absent and any unmodelled fields in the payload are ignored.
-        let json = """
+        let json = Data("""
         { "campaign_only_field": 7, "nested": { "k": "v" } }
-        """.data(using: .utf8)!
+        """.utf8)
 
         let catalogItem = try decoder.decode(SelectCatalogItem.self, from: json)
 
@@ -226,12 +297,12 @@ final class SelectResponseTests: XCTestCase {
     }
 
     func test_offer_distinguishes_empty_catalog_items_array_from_absent_field() throws {
-        let absent = """
+        let absent = Data("""
         { "campaign_id": "campaign-absent" }
-        """.data(using: .utf8)!
-        let empty = """
+        """.utf8)
+        let empty = Data("""
         { "campaign_id": "campaign-empty", "catalog_items": [] }
-        """.data(using: .utf8)!
+        """.utf8)
 
         let absentOffer = try decoder.decode(SelectOffer.self, from: absent)
         let emptyOffer = try decoder.decode(SelectOffer.self, from: empty)
@@ -261,19 +332,28 @@ final class SelectResponseTests: XCTestCase {
         var config: [String: Any] = ["slots": slots]
         if let outerLayout {
             let layout = try JSONSerialization.data(withJSONObject: ["layout": outerLayout])
-            config["outer_layout_schema"] = String(decoding: layout, as: UTF8.self)
+            config["outer_layout_schema"] = try XCTUnwrap(String(bytes: layout, encoding: .utf8))
         }
         return ["plugin": ["id": id, "config": config]]
     }
 
     private func layoutVariantSlot(_ layout: [String: Any]) throws -> [String: Any] {
         let schema = try JSONSerialization.data(withJSONObject: layout)
-        return ["layout_variant": ["layout_variant_schema": String(decoding: schema, as: UTF8.self)]]
+        return ["layout_variant": ["layout_variant_schema": try XCTUnwrap(String(bytes: schema, encoding: .utf8))]]
     }
 
     private func column(childCount: Int) -> [String: Any] {
         let leaf: [String: Any] = ["type": "BasicText", "node": ["value": "Example"]]
         return ["type": "Column", "node": ["children": Array(repeating: leaf, count: childCount)]]
+    }
+
+    private func distribution(_ type: String) -> [String: Any] {
+        let transition: [String: Any] = ["type": "FadeInOut", "settings": ["duration": 0]]
+        switch type {
+        case "CarouselDistribution": return ["type": type, "node": ["viewableItems": [1], "peekThroughSize": [] as [Int]]]
+        case "GroupedDistribution": return ["type": type, "node": ["viewableItems": [1], "transition": transition]]
+        default: return ["type": type, "node": ["transition": transition]]
+        }
     }
 
     private func catalog(_ type: String, template: [String: Any]) -> [String: Any] {
@@ -285,12 +365,16 @@ final class SelectResponseTests: XCTestCase {
         return ["type": type, "node": node]
     }
 
-    private static let fullPayload = """
+    private static let fullPayload = Data("""
     {
       "session_id": "session-1",
       "session_token": { "token": "token-1", "expires_at": 1711038600000 },
       "page_instance_guid": "page-instance-1",
-      "page_context": { "rokt_tag_id": "tag-1", "page_instance_guid": "page-instance-1", "page_id": "page-1", "page_type": "checkout", "language": "en", "is_page_detected": true, "page_variant_name": "variant-a", "partner_content_template": "template-1", "token": "ctx-token" },
+      "page_context": {
+        "rokt_tag_id": "tag-1", "page_instance_guid": "page-instance-1", "page_id": "page-1", "page_type": "checkout",
+        "language": "en", "is_page_detected": true, "page_variant_name": "variant-a",
+        "partner_content_template": "template-1", "token": "ctx-token"
+      },
       "plugins": [
         {
           "plugin": {
@@ -307,7 +391,12 @@ final class SelectResponseTests: XCTestCase {
                   "layout_variant": { "layout_variant_id": "variant-1", "module_name": "module-1" },
                   "offer": {
                     "campaign_id": "campaign-1",
-                    "catalog_items": [ { "instance_guid": "catalog-instance-1", "title": "Catalog title", "price": 9.99, "custom_field": "varies-by-campaign" } ],
+                    "catalog_items": [
+                      {
+                        "instance_guid": "catalog-instance-1", "title": "Catalog title", "price": 9.99,
+                        "custom_field": "varies-by-campaign"
+                      }
+                    ],
                     "creative": {
                       "referral_creative_id": "creative-1",
                       "instance_guid": "creative-instance-1",
@@ -341,9 +430,9 @@ final class SelectResponseTests: XCTestCase {
       ],
       "event_data": { "entity-1": { "token": "event-token", "events": { "impression": {} } } }
     }
-    """.data(using: .utf8)!
+    """.utf8)
 
-    private static let minimalPayload = """
+    private static let minimalPayload = Data("""
     { "session_id": "session-2", "session_token": { "token": "token-2", "expires_at": 0 } }
-    """.data(using: .utf8)!
+    """.utf8)
 }

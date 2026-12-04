@@ -2,23 +2,31 @@ import DcuiSchema
 
 /// Checks raw children so hidden branches and unexpanded templates cannot introduce nested actions.
 enum SchemaInteractionValidation {
-    static func validate(_ children: [LayoutSchemaModel], slotSchemas: [LayoutSchemaModel] = []) throws {
-        if children.contains(where: { containsNewAction($0, slotSchemas: slotSchemas) }) {
+    /// `slotsContainNewAction` is `containsNewAction(in:)` over the slot layout variants, computed once by the
+    /// caller so a distribution node does not re-walk every slot for each interactive ancestor.
+    static func validate(_ children: [LayoutSchemaModel], slotsContainNewAction: Bool = false) throws {
+        if containsNewAction(in: children, slotsContainNewAction: slotsContainNewAction) {
             throw LayoutTransformerError
                 .unsupportedFeature("interactive ancestor contains an inline action or CatalogCarouselCollection")
         }
     }
 
-    private static func containsNewAction(_ node: LayoutSchemaModel, slotSchemas: [LayoutSchemaModel]) -> Bool {
-        switch node {
-        case .catalogCarouselCollection: return true
-        case .inlineContainer(let model):
-            return model.children.contains { if case .basicText = $0 { return false }; return true }
-        case .oneByOneDistribution, .carouselDistribution, .groupedDistribution:
-            return slotSchemas.contains { containsNewAction($0, slotSchemas: []) }
-        default:
-            return children(of: node).contains { containsNewAction($0, slotSchemas: slotSchemas) }
+    static func containsNewAction(in nodes: [LayoutSchemaModel], slotsContainNewAction: Bool = false) -> Bool {
+        var pending = nodes
+        while let node = pending.popLast() {
+            switch node {
+            case .catalogCarouselCollection: return true
+            case .inlineContainer(let model):
+                if model.children.contains(where: { if case .basicText = $0 { return false }; return true }) {
+                    return true
+                }
+            case .oneByOneDistribution, .carouselDistribution, .groupedDistribution:
+                if slotsContainNewAction { return true }
+            default:
+                pending.append(contentsOf: children(of: node))
+            }
         }
+        return false
     }
 
     private static func children(of node: LayoutSchemaModel) -> [LayoutSchemaModel] {
