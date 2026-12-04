@@ -16,6 +16,7 @@ import pathlib
 import sys
 import tempfile
 import unittest
+from typing import Optional
 from unittest.mock import patch
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
@@ -292,7 +293,13 @@ class MainTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def _mock_transform_entry_points(
-        self, *, dispatch_bytes: int, builder_bytes: int, children_bytes: int
+        self,
+        *,
+        dispatch_bytes: int,
+        builder_bytes: int,
+        children_bytes: int,
+        grouped_dispatch_bytes: Optional[int] = 16,
+        grouped_children_bytes: Optional[int] = 16,
     ) -> None:
         disassembly = (
             "_dispatch:\n"
@@ -307,6 +314,12 @@ class MainTests(unittest.TestCase):
             "_builder": "LayoutTransformer.transformRow(_ node: RowModel) throws -> UIModel",
             "_children": frame_budget.CHILDREN_SYMBOL,
         }
+        if grouped_dispatch_bytes is not None:
+            disassembly += f"_gdispatch:\n0000000100004000\tsub\tsp, sp, #{grouped_dispatch_bytes}\n"
+            demangled["_gdispatch"] = frame_budget.GROUPED_DISPATCH_SYMBOL
+        if grouped_children_bytes is not None:
+            disassembly += f"_gchildren:\n0000000100004000\tsub\tsp, sp, #{grouped_children_bytes}\n"
+            demangled["_gchildren"] = frame_budget.GROUPED_CHILDREN_SYMBOL
         self._patch("disassemble", return_value=disassembly)
         self._patch("demangle", return_value=demangled)
         self._patch("recursive_builders", return_value={"transformRow"})
@@ -341,6 +354,39 @@ class MainTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("over the", stderr)
         self.assertIn("250 B budget", stderr)
+
+    def test_grouped_path_sets_the_level_cost_when_it_is_larger(self):
+        # Main path 300 B per level, grouped path 400 B: 10 levels need 4,000 B, over a 2,500 B budget.
+        self._mock_transform_entry_points(
+            dispatch_bytes=100,
+            builder_bytes=100,
+            children_bytes=100,
+            grouped_dispatch_bytes=200,
+            grouped_children_bytes=200,
+        )
+        self._patch("depth_cap", return_value=10)
+        self._patch("stack_size", return_value=10_000)
+
+        code, stdout, stderr = self._run_main()
+
+        self.assertEqual(code, 1)
+        self.assertIn("400  per level (the larger)", stdout)
+        self.assertIn("4,000 B", stderr)
+
+    def test_missing_grouped_descent_returns_2(self):
+        self._mock_transform_entry_points(
+            dispatch_bytes=100,
+            builder_bytes=100,
+            children_bytes=100,
+            grouped_children_bytes=None,
+        )
+        self._patch("depth_cap", return_value=10)
+        self._patch("stack_size", return_value=100_000)
+
+        code, _, stderr = self._run_main()
+
+        self.assertEqual(code, 2)
+        self.assertIn("accessibility-grouped descent", stderr)
 
     def test_missing_transform_entry_points_returns_2(self):
         disassembly = "_unrelated:\n0000000100004000\tsub\tsp, sp, #0x10\n"

@@ -1,13 +1,13 @@
 {
-  "originHash" : "44d75a102cd8d6c7799f413430b520322b76eadaf9ae55c299ed5b75b946c1f0",
+  "originHash" : "d22564019f13cf59bf00e6deab2c1cc88912cca4a72439d3971831a132cbeb89",
   "pins" : [
     {
       "identity" : "dcui-swift-schema",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/ROKT/dcui-swift-schema.git",
       "state" : {
-        "revision" : "7dc24008bfd9730042f6a237552eaba42913ae61",
-        "version" : "2.10.0"
+        "revision" : "e4a5f8218d0b95f9941108bb3fca17d51c90153e",
+        "version" : "2.12.0"
       }
     }
   ],

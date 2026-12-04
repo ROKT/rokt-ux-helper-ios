@@ -203,13 +203,14 @@ enum SchemaNodeAdapter {
         guard model.title == nil else { throw LayoutTransformerError.unsupportedFeature("catalogCard.StaticImage.title") }
         return .staticImage(StaticImageModel(
             styles: try cardStyle(model.styles, blocks: model.styles?.elements?.own, node: "StaticImage"),
-            alt: model.alt, title: nil, url: model.url
+            alt: model.alt, title: nil, url: model.url, accessibilityHidden: model.accessibilityHidden
         ))
     }
 
     static func dataImage(_ model: DataImageModel<LayoutVariantWhenPredicate>) throws -> LayoutSchemaModel {
         .dataImage(DataImageModel(styles: try cardStyle(model.styles, blocks: model.styles?.elements?.own, node: "DataImage"),
-                                  imageKey: model.imageKey))
+                                  imageKey: model.imageKey,
+                                  accessibilityHidden: model.accessibilityHidden))
     }
 
     static func basicText(_ model: BasicTextModel<LayoutVariantWhenPredicate>) throws -> LayoutSchemaModel {

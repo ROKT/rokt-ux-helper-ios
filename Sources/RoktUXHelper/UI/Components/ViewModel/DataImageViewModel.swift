@@ -10,6 +10,8 @@ class DataImageViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAd
     let pressedStyle: [DataImageStyles]?
     let hoveredStyle: [DataImageStyles]?
     let disabledStyle: [DataImageStyles]?
+    /// Set by the layout for a decorative image, which screen readers then skip.
+    let accessibilityHidden: Bool
     weak var layoutState: (any LayoutStateRepresenting)?
     var imageLoader: RoktUXImageLoader? {
         layoutState?.imageLoader
@@ -20,12 +22,14 @@ class DataImageViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAd
          pressedStyle: [DataImageStyles]?,
          hoveredStyle: [DataImageStyles]?,
          disabledStyle: [DataImageStyles]?,
+         accessibilityHidden: Bool = false,
          layoutState: (any LayoutStateRepresenting)?) {
         self.image = image
         self.defaultStyle = defaultStyle
         self.pressedStyle = pressedStyle
         self.hoveredStyle = hoveredStyle
         self.disabledStyle = disabledStyle
+        self.accessibilityHidden = accessibilityHidden
         self.layoutState = layoutState
     }
 }

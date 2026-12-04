@@ -86,7 +86,7 @@ struct StaticImageViewComponent: View {
         AsyncImageView(
             imageUrl: toThemeUrl(model.url),
             scale: imageScale,
-            alt: model.alt,
+            alt: model.accessibilityHidden ? nil : model.alt,
             imageLoader: model.imageLoader,
             isImageValid: $isImageValid
         )

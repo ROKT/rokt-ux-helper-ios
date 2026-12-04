@@ -88,7 +88,7 @@ struct DataImageViewComponent: View {
         AsyncImageView(imageUrl: ThemeUrl(light: model.image?.light ?? "",
                                           dark: model.image?.dark ?? ""),
                        scale: imageScale,
-                       alt: model.image?.accessibilityAltText,
+                       alt: model.accessibilityHidden ? nil : model.image?.accessibilityAltText,
                        imageLoader: model.imageLoader,
                        isImageValid: $isImageValid)
     }

@@ -9,7 +9,7 @@ final class TestDataImageComponent: XCTestCase {
 
     func test_data_image() throws {
         let view = TestPlaceHolder(layout: LayoutSchemaViewModel.dataImage(try get_model()))
-        
+
         let image = try view.inspect().view(TestPlaceHolder.self)
             .view(EmbeddedComponent.self)
             .vStack()[0]
@@ -18,19 +18,19 @@ final class TestDataImageComponent: XCTestCase {
             .actualView()
             .inspect()
             .find(AsyncImageView.self)
-        
+
         // test custom modifier class
         let paddingModifier = try image.modifier(PaddingModifier.self)
         XCTAssertEqual(try paddingModifier.actualView().padding, FrameAlignmentProperty(top: 18, right: 24, bottom: 0, left: 24))
-        
+
         // test the effect of custom modifier
         let padding = try image.padding()
         XCTAssertEqual(padding, EdgeInsets(top: 18.0, leading: 24.0, bottom: 0.0, trailing: 24.0))
-    }    
-    
+    }
+
     func test_data_image_failed() throws {
         let view = TestPlaceHolder(layout: LayoutSchemaViewModel.dataImage(try get_model(isValid: false)))
-        
+
         let image = try view.inspect().view(TestPlaceHolder.self)
             .view(EmbeddedComponent.self)
             .vStack()[0]
@@ -66,6 +66,21 @@ final class TestDataImageComponent: XCTestCase {
         XCTAssertEqual(try asyncImage.accessibilityHidden(), true)
     }
 
+    func test_data_image_withMeaningfulAlt_isReadByVoiceOver() throws {
+        let asyncImage = try accessibleAsyncImage(alt: "Acme rewards logo", accessibilityHidden: false)
+
+        XCTAssertEqual(try asyncImage.accessibilityLabel().string(), "Acme rewards logo")
+        XCTAssertEqual(try asyncImage.accessibilityHidden(), false)
+    }
+
+    func test_data_image_withMeaningfulAlt_markedHidden_isHiddenFromVoiceOver() throws {
+        // The layout marks the image decorative, so even a real description must not be read.
+        let asyncImage = try accessibleAsyncImage(alt: "Acme rewards logo", accessibilityHidden: true)
+
+        XCTAssertEqual(try asyncImage.accessibilityLabel().string(), "")
+        XCTAssertEqual(try asyncImage.accessibilityHidden(), true)
+    }
+
     func test_data_image_with_fallback() throws {
         let view = TestPlaceHolder(layout: LayoutSchemaViewModel.dataImage(try get_model(isValid: true, isFallback: true)))
 
@@ -81,24 +96,24 @@ final class TestDataImageComponent: XCTestCase {
 
     func test_dataImage_computedProperties_usesModelProperties() throws {
         let view = TestPlaceHolder(layout: LayoutSchemaViewModel.dataImage(try get_model()))
-        
+
         let sut = try view.inspect().view(TestPlaceHolder.self)
             .view(EmbeddedComponent.self)
             .vStack()[0]
             .view(LayoutSchemaComponent.self)
             .view(DataImageViewComponent.self)
             .actualView()
-        
+
         let model = sut.model
-        
+
         XCTAssertEqual(sut.dimensionStyle, model.defaultStyle?.first?.dimension)
         XCTAssertEqual(sut.flexStyle, model.defaultStyle?.first?.flexChild)
         XCTAssertEqual(sut.backgroundStyle, model.defaultStyle?.first?.background)
         XCTAssertEqual(sut.spacingStyle, model.defaultStyle?.first?.spacing)
-        
+
         XCTAssertEqual(sut.verticalAlignment, .center)
         XCTAssertEqual(sut.horizontalAlignment, .center)
-        
+
         let asyncImage = try sut.inspect().find(AsyncImageView.self).actualView()
         // nil url is converted to empty string
         XCTAssertEqual(asyncImage.imageUrl,
@@ -200,6 +215,33 @@ final class TestDataImageComponent: XCTestCase {
             .view(LayoutSchemaComponent.self)
             .view(DataImageViewComponent.self)
             .actualView()
+    }
+
+    func accessibleAsyncImage(alt: String, accessibilityHidden: Bool) throws -> InspectableView<ViewType.AsyncImage> {
+        let model = DataImageViewModel(
+            image: CreativeImage(
+                light: "https://docs.rokt.com/assets/images/embedded-placement-1-5ab04a718fe7dda94ac24aa7b89aac92.png",
+                dark: nil,
+                alt: alt,
+                title: nil
+            ),
+            defaultStyle: nil,
+            pressedStyle: nil,
+            hoveredStyle: nil,
+            disabledStyle: nil,
+            accessibilityHidden: accessibilityHidden,
+            layoutState: nil
+        )
+        return try TestPlaceHolder(layout: LayoutSchemaViewModel.dataImage(model))
+            .inspect().view(TestPlaceHolder.self)
+            .view(EmbeddedComponent.self)
+            .vStack()[0]
+            .view(LayoutSchemaComponent.self)
+            .view(DataImageViewComponent.self)
+            .actualView()
+            .inspect()
+            .find(AsyncImageView.self)
+            .asyncImage()
     }
 
     func get_model(scale: DcuiSchema.ImageScale?, borderRadius: Float? = nil) -> DataImageViewModel {
