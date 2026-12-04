@@ -13,6 +13,11 @@ for the node being descended through, and `transformChildren`. Builders that do 
 everything they call, are reached at one level and return before the descent continues, so they are
 reported but not multiplied.
 
+Content inside an accessibility group descends on a second path: grouped rows, columns and stacks
+recurse through `transform(_: AccessibilityGroupedContentChildren, context:)` and its own
+`transformChildren`, down to the same depth cap. A level costs whichever path is larger, so both are
+measured and the larger one is multiplied.
+
 The budget is a quarter of the stack rather than all of it. The remaining three quarters hold the
 deepest level's leaf work, the decode that shares the same stack, and headroom for a compiler that
 lays frames out differently. Keeping the gate well below the fatal number is the point: the depth
@@ -73,6 +78,8 @@ DISPATCH_SYMBOL = (
 CHILDREN_SYMBOL = (
     "LayoutTransformer.transformChildren(_: [DcuiSchema.LayoutSchemaModel]?, context:"
 )
+GROUPED_DISPATCH_SYMBOL = "LayoutTransformer.transform(_: DcuiSchema.AccessibilityGroupedContentChildren, context:"
+GROUPED_CHILDREN_SYMBOL = "LayoutTransformer.transformChildren(_: [DcuiSchema.AccessibilityGroupedContentChildren]?, context:"
 
 
 def disassemble(object_path: str) -> str:
@@ -331,13 +338,27 @@ def main() -> int:
         return 2
     builder_name = next(b for b in builders if f"LayoutTransformer.{b}(" in builder[0])
 
+    grouped_dispatch = largest(frames, lambda name: GROUPED_DISPATCH_SYMBOL in name)
+    grouped_children = largest(frames, lambda name: GROUPED_CHILDREN_SYMBOL in name)
+    if not grouped_dispatch[0] or not grouped_children[0]:
+        # Missing means the grouped descent was renamed or rerouted, not that it went away: stop
+        # rather than gate on the main path alone and miss a regression on the other.
+        print(
+            f"error: the accessibility-grouped descent is not in {args.object}. "
+            "If it was renamed, update GROUPED_DISPATCH_SYMBOL and GROUPED_CHILDREN_SYMBOL.",
+            file=sys.stderr,
+        )
+        return 2
+
     depth = depth_cap()
-    per_level = dispatch[1] + builder[1] + children[1]
+    main_level = dispatch[1] + builder[1] + children[1]
+    grouped_level = grouped_dispatch[1] + grouped_children[1]
+    per_level = max(main_level, grouped_level)
     total = per_level * depth
 
     # A zero total means no prologue was recognised, not a descent that costs nothing. Without
     # this the check would pass silently on any build it cannot actually read.
-    if per_level == 0:
+    if main_level == 0 or grouped_level == 0:
         print(
             f"error: recognised no stack allocation in {args.object}. Expected arm64 with debug "
             "symbols; an optimised or stripped build cannot be measured.",
@@ -352,14 +373,28 @@ def main() -> int:
         f"(largest of the {len(builders)} builders that descend)"
     )
     print(f"{children[1]:>9,}  transformChildren(_:context:)")
-    print(f"{per_level:>9,}  per level")
+    print(f"{main_level:>9,}  per level, layout nodes")
+    print(
+        f"{grouped_dispatch[1]:>9,}  transform(_: AccessibilityGroupedContentChildren, context:)"
+    )
+    print(
+        f"{grouped_children[1]:>9,}  transformChildren(_: [AccessibilityGroupedContentChildren]?, context:)"
+    )
+    print(f"{grouped_level:>9,}  per level, inside an accessibility group")
+    print(f"{per_level:>9,}  per level (the larger)")
     print(
         f"\n{per_level:,} x {depth} levels = {total:,} B, against a {budget:,} B budget "
         f"({total / budget:.0%}) — {DEFAULT_BUDGET_SHARE:.0%} of the {available:,} B "
         "stack the transform runs on"
     )
 
-    on_path = {dispatch[0], builder[0], children[0]}
+    on_path = {
+        dispatch[0],
+        builder[0],
+        children[0],
+        grouped_dispatch[0],
+        grouped_children[0],
+    }
     off_path = sorted(
         (
             (size, name)

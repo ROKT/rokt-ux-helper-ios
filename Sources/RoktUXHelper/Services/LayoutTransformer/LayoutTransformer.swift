@@ -149,6 +149,8 @@ where CreativeSyntaxMapper.Context == CreativeContext,
             return try transform(layout, context: context)
         } else if let layout = layout as? AccessibilityGroupedLayoutChildren {
             return try transform(layout, context: context)
+        } else if let layout = layout as? AccessibilityGroupedContentChildren {
+            return try transform(layout, context: context)
         } else if let layout = layout as? any CatalogCardSchemaNode {
             return try withSchemaValidation { try transform(layout.commonLayout(), context: context) }
         } else {
@@ -231,6 +233,48 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         }
     }
 
+    /// Content inside an accessibility group. Nested rows, columns and stacks combine their own
+    /// children too: a nested container that only contained them would keep its text out of the
+    /// group's combined label. Other nodes render as they do anywhere else.
+    func transform(
+        _ layout: AccessibilityGroupedContentChildren,
+        context: Context
+    ) throws -> LayoutSchemaViewModel {
+        // Grouped containers recurse here rather than through `transform(_: LayoutSchemaModel)`,
+        // so they count toward the nesting-depth guard themselves. Leaves are counted there.
+        let isContainer = switch layout {
+        case .row, .column, .zStack, .when: true
+        case .staticImage, .dataImage, .basicText: false
+        }
+        if isContainer { try depthCounter.enter() }
+        defer { if isContainer { depthCounter.exit() } }
+
+        return switch layout {
+        case .row(let rowModel):
+            .row(try getRow(rowModel.styles,
+                            children: transformChildren(rowModel.children, context: context),
+                            accessibilityGrouped: true,
+                            catalogItemContext: context.catalogItemContext))
+        case .column(let columnModel):
+            .column(try getColumn(columnModel.styles,
+                                  children: transformChildren(columnModel.children, context: context),
+                                  accessibilityGrouped: true))
+        case .zStack(let zStackModel):
+            .zStack(try getZStack(zStackModel.styles,
+                                  children: transformChildren(zStackModel.children, context: context),
+                                  accessibilityGrouped: true))
+        case .when(let whenModel):
+            // Children stay grouped content, so containers under a condition combine too.
+            .when(getWhenNode(children: try transformChildren(whenModel.children, context: context),
+                              predicates: whenModel.predicates,
+                              transition: whenModel.transition,
+                              catalogItemContext: context.catalogItemContext,
+                              predicateOfferIndex: context.offerIndex))
+        case .staticImage, .dataImage, .basicText:
+            try transform(layout.layoutSchemaModel, context: context)
+        }
+    }
+
     /// The descent's own step, for the case every nested layout takes.
     ///
     /// Almost every child list in the schema is `[LayoutSchemaModel]`, and overload resolution
@@ -249,8 +293,25 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         return children
     }
 
-    /// For the child types that are not `LayoutSchemaModel`: the accessibility-grouped children and
-    /// the catalog card nodes. Off the deep-nesting path, so the extra frames it costs are paid a
+    /// The descent's step inside an accessibility group. Grouped rows, columns and stacks can nest
+    /// down to the depth cap too, so this is a second recursive path, and it gets the same concrete
+    /// loop as the one above: through the type-erased overload below, `transform<T>` would add a
+    /// frame at every level. `tools/frame_budget.py` measures this path alongside the main one.
+    func transformChildren(
+        _ layouts: [AccessibilityGroupedContentChildren]?,
+        context: Context
+    ) throws -> [LayoutSchemaViewModel]? {
+        guard let layouts else { return nil }
+        var children = [LayoutSchemaViewModel]()
+        children.reserveCapacity(layouts.count)
+        for layout in layouts {
+            children.append(try transform(layout, context: context))
+        }
+        return children
+    }
+
+    /// For the remaining child types that are not `LayoutSchemaModel`: the top of an accessibility
+    /// group and the catalog card nodes. Neither nests, so the extra frames it costs are paid a
     /// bounded number of times rather than once per level.
     func transformChildren<T: Decodable>(_ layouts: [T]?, context: Context) throws -> [LayoutSchemaViewModel]? {
         guard let layouts else { return nil }
@@ -320,6 +381,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         return StaticImageViewModel(url: imageModel.url,
                                     alt: imageModel.alt,
                                     stylingProperties: updatedStyles,
+                                    accessibilityHidden: imageModel.accessibilityHidden ?? false,
                                     layoutState: layoutState)
     }
 
@@ -590,6 +652,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
                                   pressedStyle: updateStyles.compactMap {$0.pressed},
                                   hoveredStyle: updateStyles.compactMap {$0.hovered},
                                   disabledStyle: updateStyles.compactMap {$0.disabled},
+                                  accessibilityHidden: imageModel.accessibilityHidden ?? false,
                                   layoutState: layoutState)
     }
 

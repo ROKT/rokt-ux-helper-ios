@@ -4,7 +4,7 @@ import DcuiSchema
 
 @available(iOS 15, *)
 final class TestLayoutTransformer: XCTestCase {
-    
+
     func test_creative_response_includes_positive_response_option() throws {
         // Arrange
         guard let model = ModelTestData.CreativeResponseData.positive() else {
@@ -25,9 +25,9 @@ final class TestLayoutTransformer: XCTestCase {
         )
         let slot = get_slot(responseOptionList: ResponseOptionList(positive: responseOption,
                                                                    negative: nil))
-        
+
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: [slot]))
-        
+
         // Act
         guard case .creativeResponse(let transformedCreativeResponse) = try layoutTransformer.getCreativeResponse(
             model: model,
@@ -36,7 +36,7 @@ final class TestLayoutTransformer: XCTestCase {
             XCTFail("Expected the selected positive response")
             return
         }
-        
+
         // Assert
         XCTAssertEqual(transformedCreativeResponse.responseOptions, responseOption)
         guard case .basicText(let label) = transformedCreativeResponse.children?.first else {
@@ -45,7 +45,7 @@ final class TestLayoutTransformer: XCTestCase {
         }
         XCTAssertEqual(label.boundValue, "Yes please")
     }
-    
+
     func test_creative_response_includes_positive_response_option_with_external_action() throws {
         // Arrange
         guard let model = ModelTestData.CreativeResponseData.positive() else {
@@ -66,9 +66,9 @@ final class TestLayoutTransformer: XCTestCase {
         )
         let slot = get_slot(responseOptionList: ResponseOptionList(positive: responseOption,
                                                                    negative: nil))
-        
+
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: [slot]))
-        
+
         // Act
         let transformedCreativeResponse = try layoutTransformer.getCreativeResponseUIModel(
             responseKey: model.responseKey,
@@ -77,11 +77,11 @@ final class TestLayoutTransformer: XCTestCase {
             children: layoutTransformer.transformChildren(model.children, context: .inner(.positive(slot.offer!))),
             offer: slot.offer!
         )
-        
+
         // Assert
         XCTAssertEqual(transformedCreativeResponse.responseOptions, responseOption)
     }
-    
+
     func test_creative_response_includes_negative_response_option() throws {
         // Arrange
         guard let model = ModelTestData.CreativeResponseData.negative() else {
@@ -102,9 +102,9 @@ final class TestLayoutTransformer: XCTestCase {
         )
         let slot = get_slot(responseOptionList: ResponseOptionList(positive: nil,
                                                                    negative: responseOption))
-        
+
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: [slot]))
-        
+
         // Act
         let transformedCreativeResponse = try layoutTransformer.getCreativeResponseUIModel(
             responseKey: model.responseKey,
@@ -113,11 +113,11 @@ final class TestLayoutTransformer: XCTestCase {
             children: layoutTransformer.transformChildren(model.children, context: .inner(.negative(slot.offer!))),
             offer: slot.offer!
         )
-        
+
         // Assert
         XCTAssertEqual(transformedCreativeResponse.responseOptions, responseOption)
     }
-    
+
     func test_creative_response_includes_negative_response_option_with_external_action() throws {
         // Arrange
         guard let model = ModelTestData.CreativeResponseData.negative() else {
@@ -138,9 +138,9 @@ final class TestLayoutTransformer: XCTestCase {
         )
         let slot = get_slot(responseOptionList: ResponseOptionList(positive: nil,
                                                                    negative: responseOption))
-        
+
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: [slot]))
-        
+
         // Act
         let transformedCreativeResponse = try layoutTransformer.getCreativeResponseUIModel(
             responseKey: model.responseKey,
@@ -149,11 +149,11 @@ final class TestLayoutTransformer: XCTestCase {
             children: layoutTransformer.transformChildren(model.children, context: .inner(.negative(slot.offer!))),
             offer: slot.offer!
         )
-        
+
         // Assert
         XCTAssertEqual(transformedCreativeResponse.responseOptions, responseOption)
     }
-    
+
     func test_creative_response_includes_negative_response_option_with_breakpoint() throws {
         // Arrange
         guard let model = ModelTestData.CreativeResponseData.negative() else {
@@ -174,9 +174,9 @@ final class TestLayoutTransformer: XCTestCase {
         )
         let slot = get_slot(responseOptionList: ResponseOptionList(positive: nil,
                                                                    negative: responseOption))
-        
+
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: [slot]))
-        
+
         // Act
         let transformedCreativeResponse = try layoutTransformer.getCreativeResponseUIModel(
             responseKey: model.responseKey,
@@ -185,9 +185,9 @@ final class TestLayoutTransformer: XCTestCase {
             children: layoutTransformer.transformChildren(model.children, context: .inner(.negative(slot.offer!))),
             offer: slot.offer!
         )
-        
+
         // Assert
-        
+
         // first breakpoint default
         XCTAssertEqual(transformedCreativeResponse.defaultStyle?[0].spacing?.margin, "10 0 0 0")
         XCTAssertEqual(transformedCreativeResponse.defaultStyle?[0].spacing?.padding, "10 10 10 10")
@@ -219,9 +219,9 @@ final class TestLayoutTransformer: XCTestCase {
         XCTAssertEqual(transformedCreativeResponse.pressedStyle?[1].container?.justifyContent, .center)
         XCTAssertEqual(transformedCreativeResponse.pressedStyle?[1].border?.borderRadius, 10)
         XCTAssertEqual(transformedCreativeResponse.pressedStyle?[1].border?.borderWidth, "4")
-        
+
     }
-    
+
     func test_creative_response_negative_not_presented() throws {
         // Arrange
         guard let model = ModelTestData.CreativeResponseData.negative() else {
@@ -229,19 +229,19 @@ final class TestLayoutTransformer: XCTestCase {
             return
         }
         let slot = get_slot(responseOptionList: nil)
-        
+
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: [slot]))
-        
+
         // Act
         let transformedCreativeResponse = try layoutTransformer.getCreativeResponse(
             model: model,
             context: .inner(.generic(slot.offer!))
         )
-        
+
         // Assert
         XCTAssertEqual(transformedCreativeResponse, .empty)
     }
-    
+
     func test_creative_response_neutral_not_presented() throws {
         // Arrange
         guard let model = ModelTestData.CreativeResponseData.neutral() else {
@@ -274,25 +274,25 @@ final class TestLayoutTransformer: XCTestCase {
         )
         let slot = get_slot(responseOptionList: ResponseOptionList(positive: positiveResponseOption,
                                                                    negative: negativeResponseOption))
-        
+
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: [slot]))
-        
+
         // Act
         let transformedCreativeResponse = try layoutTransformer.getCreativeResponse(
             model: model,
             context: .inner(.generic(slot.offer!))
         )
-        
+
         // Assert
         XCTAssertEqual(transformedCreativeResponse, .empty)
     }
-    
+
     // MARK: - ProgressIndicatorTests
 
     func test_progressIndicator_withSingleDataExpansion_parsesUnexpandedData() throws {
         let model = ModelTestData.ProgressIndicatorData.progressIndicator()
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
-        
+
         let layoutSchemaUIModel = try layoutTransformer.getProgressIndicatorUIModel(model, context: .inner(.generic(nil)))
         XCTAssertEqual(layoutSchemaUIModel.indicator, "%^STATE.IndicatorPosition^%")
         guard case let .state(stateLabel) = layoutSchemaUIModel.dataBinding else {
@@ -318,7 +318,7 @@ final class TestLayoutTransformer: XCTestCase {
     func test_progressIndicator_withValidChainOfDataExpansion_parsesUnexpandedData() throws {
         let model = ModelTestData.ProgressIndicatorData.chainOfvaluesDataExpansion()
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
-        
+
         let layoutSchemaUIModel = try layoutTransformer.getProgressIndicatorUIModel(model, context: .inner(.generic(nil)))
         XCTAssertEqual(layoutSchemaUIModel.indicator, "%^STATE.InitialWrongValue | STATE.IndicatorPosition^%")
     }
@@ -332,7 +332,7 @@ final class TestLayoutTransformer: XCTestCase {
         XCTAssertEqual(layoutSchemaUIModel.indicator, "%^STATE.SomeValueThatDoesNotWork^%")
     }
 
-    //MARK: Onebyone
+    // MARK: Onebyone
 
     func test_transform_onebyone() throws {
         // Arrange
@@ -356,17 +356,17 @@ final class TestLayoutTransformer: XCTestCase {
         let slot = get_slot(responseOptionList: ResponseOptionList(positive: nil,
                                                                    negative: responseOption),
                             layoutVariant: response)
-        
+
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(
             layout: .oneByOneDistribution(model),
             slots: [slot]
         ))
-        
+
         // Act
         let transformedOneByOne = try layoutTransformer.getOneByOne(oneByOneModel: model, context: .outer([slot.offer]))
-        
+
         // Assert
-        
+
         // oneByOne loaded with children from slot
         XCTAssertEqual(transformedOneByOne.children?.count, 1)
         // loaded styles in the breakpoint
@@ -381,38 +381,38 @@ final class TestLayoutTransformer: XCTestCase {
         XCTAssertEqual(transformedOneByOne.defaultStyle?[1].dimension?.width, .fit(.fitWidth))
         XCTAssertEqual(transformedOneByOne.defaultStyle?[1].container?.justifyContent, .center)
     }
-    
-    //MARK: Column
+
+    // MARK: Column
 
     func test_column_breakpoint() throws {
         // Arrange
         let model = ModelTestData.ColumnData.columnWithBasicText()
-        
+
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
-        
+
         // Act
         let transformedColumn = try layoutTransformer.getColumn(model.styles, children: nil)
-        
+
         // Assert
         XCTAssertEqual(transformedColumn.defaultStyle?[0].background?.backgroundColor?.light, "#F5C1C4")
         XCTAssertEqual(transformedColumn.defaultStyle?[1].background?.backgroundColor?.light, "#999999")
     }
-    
-    //MARK: ToggleButtonStateTrigger
+
+    // MARK: ToggleButtonStateTrigger
 
     func test_toggleButton_transformed() throws {
         // Arrange
         let model = ModelTestData.ToggleButtonData.basicToggleButton()
-        
+
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
-        
+
         // Act
         let transformedToggleButton = try layoutTransformer.getToggleButton(
             customStateKey: model.customStateKey,
             styles: model.styles,
             children: nil
         )
-        
+
         // Assert
         XCTAssertEqual(transformedToggleButton.customStateKey, "stateKey")
         XCTAssertEqual(transformedToggleButton.defaultStyle?[0].background?.backgroundColor?.light, "#FFFFFF")
@@ -482,7 +482,7 @@ final class TestLayoutTransformer: XCTestCase {
         // Arrange
         let image = CreativeImage(light: "https://rokt.com/image.png", dark: nil, alt: "alt", title: nil)
         let offer = get_offer_with_images(["creativeImage": image])
-        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "creativeImage")
+        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "creativeImage", accessibilityHidden: nil)
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
 
         // Act
@@ -496,7 +496,7 @@ final class TestLayoutTransformer: XCTestCase {
         // Arrange
         let image = CreativeImage(light: "https://rokt.com/image.png", dark: nil, alt: "alt", title: nil)
         let catalogItem = get_catalog_item(image: image)
-        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "creativeImage")
+        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "creativeImage", accessibilityHidden: nil)
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
 
         // Act
@@ -511,7 +511,7 @@ final class TestLayoutTransformer: XCTestCase {
         let image1 = CreativeImage(light: "https://rokt.com/image1.png", dark: nil, alt: "alt1", title: nil)
         let image2 = CreativeImage(light: "https://rokt.com/image2.png", dark: nil, alt: "alt2", title: nil)
         let offer = get_offer_with_images(["image1": image1, "image2": image2])
-        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "image1|image2")
+        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "image1|image2", accessibilityHidden: nil)
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
 
         // Act
@@ -525,7 +525,7 @@ final class TestLayoutTransformer: XCTestCase {
         // Arrange
         let image2 = CreativeImage(light: "https://rokt.com/image2.png", dark: nil, alt: "alt2", title: nil)
         let offer = get_offer_with_images(["image2": image2])
-        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "invalidKey|image2")
+        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "invalidKey|image2", accessibilityHidden: nil)
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
 
         // Act
@@ -539,7 +539,7 @@ final class TestLayoutTransformer: XCTestCase {
         // Arrange
         let image2 = CreativeImage(light: "https://rokt.com/image2.png", dark: nil, alt: "alt2", title: nil)
         let offer = get_offer_with_images(["image2": image2])
-        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "invalidKey | image2")
+        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "invalidKey | image2", accessibilityHidden: nil)
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
 
         // Act
@@ -552,7 +552,7 @@ final class TestLayoutTransformer: XCTestCase {
     func test_getDataImage_withNoValidKeys_returnsNil() throws {
         // Arrange
         let offer = get_offer_with_images([:])
-        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "invalidKey|anotherInvalidKey")
+        let model = DataImageModel<WhenPredicate>(styles: nil, imageKey: "invalidKey|anotherInvalidKey", accessibilityHidden: nil)
         let layoutTransformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
 
         // Act
@@ -688,6 +688,7 @@ final class TestLayoutTransformer: XCTestCase {
         let model = CatalogImageGalleryModel<WhenPredicate>(
             styles: nil,
             showIndicators: true,
+            indicatorType: nil,
             backwardImage: nil,
             forwardImage: nil,
             a11yLabel: nil
@@ -751,12 +752,12 @@ final class TestLayoutTransformer: XCTestCase {
         }
     }
 
-    //MARK: mock objects
+    // MARK: mock objects
 
     func get_layout_plugin(layout: LayoutSchemaModel?, slots: [SlotModel]) -> LayoutPlugin {
         return get_mock_layout_plugin(layout: layout, slots: slots)
     }
-    
+
     func get_slot(responseOptionList: ResponseOptionList?,
                   layoutVariant: CreativeResponseModel<LayoutSchemaModel, WhenPredicate>? = nil,
                   campaignId: String = "") -> SlotModel {

@@ -588,7 +588,8 @@ private extension TestCatalogImageGalleryComponent {
             indicator: nil,
             activeIndicator: nil,
             seenIndicator: nil,
-            progressIndicatorContainer: indicatorContainer
+            progressIndicatorContainer: indicatorContainer,
+            counterIndicator: nil
         )
 
         let backwardImage: CatalogImageGalleryThemedImageUrl? = includeNavImages
@@ -607,6 +608,7 @@ private extension TestCatalogImageGalleryComponent {
         let galleryModel = CatalogImageGalleryModel<WhenPredicate>(
             styles: LayoutStyle(elements: elements, conditionalTransitions: nil),
             showIndicators: showIndicators,
+            indicatorType: nil,
             backwardImage: backwardImage,
             forwardImage: forwardImage,
             a11yLabel: nil
@@ -778,12 +780,14 @@ extension LayoutSchemaViewModel {
             indicator: nil,
             activeIndicator: nil,
             seenIndicator: nil,
-            progressIndicatorContainer: indicatorContainer
+            progressIndicatorContainer: indicatorContainer,
+            counterIndicator: nil
         )
 
         let galleryModel = CatalogImageGalleryModel<WhenPredicate>(
             styles: LayoutStyle(elements: elements, conditionalTransitions: nil),
             showIndicators: true,
+            indicatorType: nil,
             backwardImage: nil,
             forwardImage: nil,
             a11yLabel: nil
@@ -962,7 +966,8 @@ extension LayoutSchemaViewModel {
             indicator: indicatorDotStyle,
             activeIndicator: activeDotStyle,
             seenIndicator: nil,
-            progressIndicatorContainer: indicatorContainer
+            progressIndicatorContainer: indicatorContainer,
+            counterIndicator: nil
         )
 
         let backwardImage: CatalogImageGalleryThemedImageUrl? = includeNavigationButtons
@@ -975,6 +980,7 @@ extension LayoutSchemaViewModel {
         let galleryModel = CatalogImageGalleryModel<WhenPredicate>(
             styles: LayoutStyle(elements: elements, conditionalTransitions: nil),
             showIndicators: showIndicators,
+            indicatorType: nil,
             backwardImage: backwardImage,
             forwardImage: forwardImage,
             a11yLabel: "Product gallery"

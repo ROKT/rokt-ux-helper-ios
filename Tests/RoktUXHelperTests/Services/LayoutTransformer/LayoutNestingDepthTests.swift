@@ -85,6 +85,30 @@ final class LayoutNestingDepthTests: XCTestCase {
         }
     }
 
+    /// Grouped content nests through its own transform, so it must hit the same depth guard.
+    func test_grouped_content_exceeding_max_nesting_depth_throws_layoutTooDeep() throws {
+        var content: [String: Any] = ["type": "BasicText", "node": ["value": "Example"]]
+        for _ in 0..<(LayoutDepthCounter.maxNestingDepth + 6) {
+            content = ["type": "Column", "node": ["children": [content]]]
+        }
+        let group: [String: Any] = [
+            "type": "AccessibilityGrouped",
+            "node": ["child": ["type": "Row", "node": ["children": [content]]]]
+        ]
+        let layout = try JSONDecoder().decode(
+            LayoutSchemaModel.self,
+            from: JSONSerialization.data(withJSONObject: group)
+        )
+        let transformer = LayoutTransformer(layoutPlugin: get_mock_layout_plugin(layout: layout))
+
+        XCTAssertThrowsError(try transformer.transform()) { error in
+            XCTAssertEqual(
+                error as? LayoutTransformerError,
+                .layoutTooDeep(depth: LayoutDepthCounter.maxNestingDepth)
+            )
+        }
+    }
+
     private func nestedCatalogTemplate(depth: Int) throws -> LayoutSchemaModel {
         var template: [String: Any] = ["type": "BasicText", "node": ["value": "Example"]]
         for _ in 0..<depth {
