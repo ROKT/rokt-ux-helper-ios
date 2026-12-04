@@ -230,6 +230,119 @@ final class SelectResponseTests: XCTestCase {
         }
     }
 
+    func test_rejects_only_the_placement_whose_offer_exceeds_max_catalog_item_count() throws {
+        let count = SelectDecodeLimits.maxCatalogItemCount
+        let response = try decodePlacements([
+            placement("over-limit", slots: [["offer": catalogOffer(itemCount: count + 1)]]),
+            placement("at-limit", slots: [["offer": catalogOffer(itemCount: count)]])
+        ])
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["at-limit"])
+        // The first placement was rejected, so the page model comes from the first placement that remains.
+        XCTAssertEqual(response.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.map(\.pluginId), ["at-limit"])
+        XCTAssertEqual(response.rejectedPlacements, [.catalogItems])
+    }
+
+    func test_charges_catalog_templates_once_per_catalog_item() throws {
+        // The variant is 1 collection node plus a 512-node template built once per item; a carousel
+        // also adapts its template once before building any card.
+        for (type, extraBuilds) in [("CatalogStackedCollection", 0), ("CatalogCarouselCollection", 1)] {
+            let itemsWithinBudget = (SelectDecodeLimits.maxExpandedLayoutNodeCount - 1)/512 - extraBuilds
+            let layout = catalog(type, template: column(childCount: 511))
+            var overBudget = try layoutVariantSlot(layout)
+            overBudget["offer"] = catalogOffer(itemCount: itemsWithinBudget + 1)
+            var withinBudget = try layoutVariantSlot(layout)
+            withinBudget["offer"] = catalogOffer(itemCount: itemsWithinBudget)
+            let response = try decodePlacements([
+                placement("over-budget", slots: [overBudget]),
+                placement("within-budget", slots: [withinBudget])
+            ])
+
+            XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["within-budget"], type)
+        }
+    }
+
+    func test_charges_catalog_templates_without_items_once() throws {
+        // 15 divides the budget minus the outer layout's 16 nodes, so within-budget lands exactly on the budget.
+        let distributions = 15
+        // Each distribution renders the slot: 1 collection node plus a template charged once, though no item builds it.
+        let fittingSlotNodeCount = (SelectDecodeLimits.maxExpandedLayoutNodeCount - distributions - 1)/distributions
+        let outer: [String: Any] = [
+            "type": "Column",
+            "node": ["children": Array(repeating: distribution("OneByOneDistribution"), count: distributions)]
+        ]
+        for type in ["CatalogStackedCollection", "CatalogCarouselCollection"] {
+            // column(childCount: n) has n + 1 nodes, so childCount fittingSlotNodeCount - 1 is one node over.
+            var overBudget = try layoutVariantSlot(catalog(type, template: column(childCount: fittingSlotNodeCount - 1)))
+            overBudget["offer"] = catalogOffer(itemCount: 0)
+            var withinBudget = try layoutVariantSlot(catalog(type, template: column(childCount: fittingSlotNodeCount - 2)))
+            withinBudget["offer"] = catalogOffer(itemCount: 0)
+            let response = try decodePlacements([
+                placement("over-budget", slots: [overBudget], outerLayout: outer),
+                placement("within-budget", slots: [withinBudget], outerLayout: outer)
+            ])
+
+            XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["within-budget"], type)
+        }
+    }
+
+    func test_charges_each_catalog_image_gallery_image() throws {
+        let galleries = 16
+        let gallery: [String: Any] = ["type": "CatalogImageGallery", "node": [String: Any]()]
+        let layout: [String: Any] = ["type": "Column", "node": ["children": Array(repeating: gallery, count: galleries)]]
+        let imagesWithinBudget = (SelectDecodeLimits.maxExpandedLayoutNodeCount - galleries - 1)/galleries
+        var overBudget = try layoutVariantSlot(layout)
+        overBudget["offer"] = catalogOffer(itemCount: 1, imageCount: imagesWithinBudget + 1)
+        var withinBudget = try layoutVariantSlot(layout)
+        withinBudget["offer"] = catalogOffer(itemCount: 1, imageCount: imagesWithinBudget)
+        let response = try decodePlacements([
+            placement("over-budget", slots: [overBudget]),
+            placement("within-budget", slots: [withinBudget])
+        ])
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["within-budget"])
+    }
+
+    func test_charges_gallery_images_once_per_catalog_item_in_a_stacked_collection() throws {
+        // The variant is 1 collection node plus, once per item, the template's column, its gallery and
+        // one view per image of the item with the most images.
+        let items = 8
+        let imagesWithinBudget = (SelectDecodeLimits.maxExpandedLayoutNodeCount - 1)/items - 2
+        let gallery: [String: Any] = ["type": "CatalogImageGallery", "node": [String: Any]()]
+        let layout = catalog("CatalogStackedCollection", template: ["type": "Column", "node": ["children": [gallery]]])
+        var overBudget = try layoutVariantSlot(layout)
+        overBudget["offer"] = catalogOffer(itemCount: items, imageCount: imagesWithinBudget + 1)
+        var withinBudget = try layoutVariantSlot(layout)
+        withinBudget["offer"] = catalogOffer(itemCount: items, imageCount: imagesWithinBudget)
+        let response = try decodePlacements([
+            placement("over-budget", slots: [overBudget]),
+            placement("within-budget", slots: [withinBudget])
+        ])
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["within-budget"])
+        XCTAssertEqual(response.rejectedPlacements, [
+            .expandedLayoutNodes(count: 1 + items * (2 + imagesWithinBudget + 1), distributions: 0)
+        ])
+    }
+
+    func test_charges_each_creative_image_carousel_image() throws {
+        // 15 divides the budget minus the layout's 16 nodes, so within-budget lands exactly on the budget.
+        let carousels = 15
+        let carousel: [String: Any] = ["type": "DataImageCarousel", "node": ["imageKey": "image", "duration": 1000]]
+        let layout: [String: Any] = ["type": "Column", "node": ["children": Array(repeating: carousel, count: carousels)]]
+        let imagesWithinBudget = (SelectDecodeLimits.maxExpandedLayoutNodeCount - carousels - 1)/carousels
+        var overBudget = try layoutVariantSlot(layout)
+        overBudget["offer"] = creativeOffer(imageCount: imagesWithinBudget + 1)
+        var withinBudget = try layoutVariantSlot(layout)
+        withinBudget["offer"] = creativeOffer(imageCount: imagesWithinBudget)
+        let response = try decodePlacements([
+            placement("over-budget", slots: [overBudget]),
+            placement("within-budget", slots: [withinBudget])
+        ])
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["within-budget"])
+    }
+
     func test_counts_text_inside_inline_actions() throws {
         let leaf: [String: Any] = ["type": "BasicText", "node": ["value": "Example"]]
         let link: [String: Any] = [
@@ -354,6 +467,16 @@ final class SelectResponseTests: XCTestCase {
         case "GroupedDistribution": return ["type": type, "node": ["viewableItems": [1], "transition": transition]]
         default: return ["type": type, "node": ["transition": transition]]
         }
+    }
+
+    private func catalogOffer(itemCount: Int, imageCount: Int = 0) -> [String: Any] {
+        let images = Dictionary(uniqueKeysWithValues: (0..<imageCount).map { ("image-\($0)", [String: Any]()) })
+        return ["catalog_items": Array(repeating: ["images": images], count: itemCount)]
+    }
+
+    private func creativeOffer(imageCount: Int) -> [String: Any] {
+        let images = Dictionary(uniqueKeysWithValues: (0..<imageCount).map { ("image-\($0)", [String: Any]()) })
+        return ["creative": ["images": images]]
     }
 
     private func catalog(_ type: String, template: [String: Any]) -> [String: Any] {
