@@ -150,16 +150,20 @@ enum SelectDecodeLimits {
     static let maxLayoutNodeCount = 4_096
     /// Every distribution node renders a copy of every slot's layout variant, so this bounds the outer
     /// layout's nodes plus, for each distribution node, the nodes of all slot layout variants. A slot's
-    /// nodes count its catalog templates at least once and once per catalog item, and one node per gallery or
-    /// carousel image.
+    /// nodes count its catalog templates at least once and once per catalog item, one node per gallery image,
+    /// and one node per carousel image for each of the carousel's image key alternatives.
     /// Kept at one schema's cap because the synchronous transform's cost grows faster than its node count.
     static let maxExpandedLayoutNodeCount = 4_096
+    /// UTF-8 bytes in an image carousel's `imageKey` (with its `|`-separated alternatives) or in a creative
+    /// image key, which the carousel compares by substring.
+    static let maxImageKeyLength = 256
 
     enum Exceeded: Error, Equatable, CustomStringConvertible {
         case slots
         case catalogItems
         case layoutNodes
         case expandedLayoutNodes(count: Int, distributions: Int)
+        case imageKey
 
         var description: String {
             switch self {
@@ -172,6 +176,8 @@ enum SelectDecodeLimits {
             case let .expandedLayoutNodes(count, distributions):
                 let source = distributions > 0 ? " over \(distributions) distribution nodes" : ""
                 return "\(count) expanded layout nodes\(source), above \(SelectDecodeLimits.maxExpandedLayoutNodeCount)"
+            case .imageKey:
+                return "an image carousel with an image key over \(SelectDecodeLimits.maxImageKeyLength) bytes"
             }
         }
     }

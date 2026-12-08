@@ -74,6 +74,7 @@ private struct LayoutNodeCounter {
     /// The most images on one catalog item; a gallery builds one view per image of its item.
     private let catalogItemImageCount: Int
     private let creativeImageCount: Int
+    private let longestCreativeImageKey: Int
     /// Distribution nodes are counted as one node here; the caller charges their slot expansion.
     private(set) var distributionCount = 0
     private(set) var expandedNodeCount = 0
@@ -84,6 +85,7 @@ private struct LayoutNodeCounter {
         catalogItemCount = items.count
         catalogItemImageCount = items.map { $0.images?.count ?? 0 }.max() ?? 0
         creativeImageCount = offer?.creative?.images?.count ?? 0
+        longestCreativeImageKey = offer?.creative?.images?.keys.map(\.utf8.count).max() ?? 0
     }
 
     mutating func validate(_ root: LayoutSchemaModel) throws {
@@ -175,7 +177,12 @@ private struct LayoutNodeCounter {
         case .oneByOneDistribution, .carouselDistribution, .groupedDistribution:
             distributionCount += 1
         case .catalogImageGallery: try chargeExpanded(catalogItemImageCount)
-        case .dataImageCarousel: try chargeExpanded(creativeImageCount)
+        case .dataImageCarousel(let model):
+            // The carousel substring-matches every creative image key against every `|`-separated alternative.
+            guard model.imageKey.utf8.count <= SelectDecodeLimits.maxImageKeyLength,
+                  longestCreativeImageKey <= SelectDecodeLimits.maxImageKeyLength
+            else { throw SelectDecodeLimits.Exceeded.imageKey }
+            try chargeExpanded(creativeImageCount * max(model.imageKey.split(separator: "|").count, 1))
         case .staticImage, .dataImage, .richText, .basicText, .progressIndicator, .catalogDropdown:
             break
         }

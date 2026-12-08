@@ -90,19 +90,13 @@ class CreativeDataExtractor<Validator: DataValidating>: DataExtracting where Val
 
     private func processImageCarousel(chain: BNFKeyAndNamespace, data: OfferModel?) throws -> ProcessedData {
         guard let data else { return .empty }
-        guard let creativeImage = data.creative.images?.first(where: { chain.key.contains($0.key) }) else {
-            if chain.isMandatory {
-                throw BNFPlaceholderError.mandatoryKeyEmpty
-            }
-            return .empty
-        }
-        let childNamespaceKey = chain.key.replacingOccurrences(of: creativeImage.key, with: "")
-        let creativeImagesMirror = Mirror(reflecting: creativeImage.value)
-
-        if let mappedValue = dataReflector.getReflectedValue(
-            data: creativeImagesMirror,
-            keys: childNamespaceKey.split(separator: ".").map(String.init)
-        ) as? String {
+        // The key is `<image key>.<property>`, so look the image up by name rather than scanning every image.
+        if let separator = chain.key.lastIndex(of: "."),
+           let creativeImage = data.creative.images?[String(chain.key[..<separator])],
+           let mappedValue = dataReflector.getReflectedValue(
+               data: Mirror(reflecting: creativeImage),
+               keys: [String(chain.key[chain.key.index(after: separator)...])]
+           ) as? String {
             return ProcessedData(mappedValue: mappedValue)
         } else if chain.isMandatory {
             throw BNFPlaceholderError.mandatoryKeyEmpty

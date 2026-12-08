@@ -133,4 +133,29 @@ final class CreativeDataExtractorTests: XCTestCase {
             .value("<a href=\"https://rokt.com\" target=\"_blank\">Privacy Policy Link</a>")
         )
     }
+
+    func test_extractDataRepresentedBy_imageCarouselPropertyChain_resolvesTheImageNamedBeforeTheProperty() throws {
+        // "creativeCarouselImageVertical.1" is also a substring of "creativeCarouselImageVertical.10.title".
+        let indices = 1...30
+        let images = Dictionary(uniqueKeysWithValues: indices.map {
+            ("creativeCarouselImageVertical.\($0)", CreativeImage(light: nil, dark: nil, alt: nil, title: "title \($0)"))
+        })
+        let offer = OfferModel(campaignId: nil,
+                               creative: CreativeModel(referralCreativeId: "creative", instanceGuid: "instance",
+                                                       copy: [:], images: images, links: nil,
+                                                       responseOptionsMap: nil, jwtToken: ""),
+                               catalogItems: nil, catalogItemGroup: nil, transactionData: nil)
+
+        for index in indices {
+            XCTAssertEqual(
+                try sut?.extractDataRepresentedBy(
+                    String.self,
+                    propertyChain: "DATA.creativeImage.creativeCarouselImageVertical.\(index).title",
+                    responseKey: nil,
+                    from: offer
+                ),
+                .value("title \(index)")
+            )
+        }
+    }
 }

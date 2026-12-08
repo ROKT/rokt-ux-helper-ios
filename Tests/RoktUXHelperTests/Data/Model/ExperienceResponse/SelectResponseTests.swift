@@ -343,6 +343,50 @@ final class SelectResponseTests: XCTestCase {
         XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["within-budget"])
     }
 
+    func test_charges_each_carousel_image_key_alternative_against_each_creative_image() throws {
+        // The carousel compares every creative image key with every `|`-separated alternative.
+        let keys = 4
+        let imageKey = (0..<keys).map { "image-\($0)" }.joined(separator: "|")
+        let carousel: [String: Any] = ["type": "DataImageCarousel", "node": ["imageKey": imageKey, "duration": 1000]]
+        let layout: [String: Any] = ["type": "Column", "node": ["children": [carousel]]]
+        let imagesWithinBudget = (SelectDecodeLimits.maxExpandedLayoutNodeCount - 2)/keys
+        var overBudget = try layoutVariantSlot(layout)
+        overBudget["offer"] = creativeOffer(imageCount: imagesWithinBudget + 1)
+        var withinBudget = try layoutVariantSlot(layout)
+        withinBudget["offer"] = creativeOffer(imageCount: imagesWithinBudget)
+        let response = try decodePlacements([
+            placement("over-budget", slots: [overBudget]),
+            placement("within-budget", slots: [withinBudget])
+        ])
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["within-budget"])
+        XCTAssertEqual(response.rejectedPlacements, [
+            .expandedLayoutNodes(count: 2 + (imagesWithinBudget + 1) * keys, distributions: 0)
+        ])
+    }
+
+    func test_rejects_only_the_carousel_placements_with_an_image_key_over_max_length() throws {
+        let longKey = String(repeating: "k", count: SelectDecodeLimits.maxImageKeyLength + 1)
+        let maxKey = String(repeating: "k", count: SelectDecodeLimits.maxImageKeyLength)
+        func slot(carouselKey: String?, creativeImageKey: String) throws -> [String: Any] {
+            let layout: [String: Any] = carouselKey.map {
+                ["type": "DataImageCarousel", "node": ["imageKey": $0, "duration": 1000]]
+            } ?? column(childCount: 1)
+            var slot = try layoutVariantSlot(layout)
+            slot["offer"] = ["creative": ["images": [creativeImageKey: [String: Any]()]]]
+            return slot
+        }
+        let response = try decodePlacements([
+            placement("long-carousel-key", slots: [try slot(carouselKey: "k|" + longKey, creativeImageKey: "k")]),
+            placement("long-creative-image-key", slots: [try slot(carouselKey: "k", creativeImageKey: longKey)]),
+            placement("long-key-without-carousel", slots: [try slot(carouselKey: nil, creativeImageKey: longKey)]),
+            placement("within-limit", slots: [try slot(carouselKey: maxKey, creativeImageKey: maxKey)])
+        ])
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["long-key-without-carousel", "within-limit"])
+        XCTAssertEqual(response.rejectedPlacements, [.imageKey, .imageKey])
+    }
+
     func test_counts_text_inside_inline_actions() throws {
         let leaf: [String: Any] = ["type": "BasicText", "node": ["value": "Example"]]
         let link: [String: Any] = [
