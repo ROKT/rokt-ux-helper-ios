@@ -46,6 +46,44 @@ class TestLayoutState: XCTestCase {
         wait(for: [expectation], timeout: 1)
     }
 
+    func testBatchUpdatesPublishOnceWhenOutermostBatchEnds() {
+        layoutState = LayoutState()
+        var published: [[String: Any]] = []
+        layoutState.itemsPublisher.dropFirst().sink { published.append($0) }.store(in: &cancellables)
+
+        layoutState.performBatchUpdates {
+            layoutState.items["first"] = 1
+            layoutState.performBatchUpdates {
+                layoutState.items["second"] = 2
+                layoutState.publishStateChange()
+            }
+            XCTAssertTrue(published.isEmpty)
+            XCTAssertEqual(layoutState.items["second"] as? Int, 2)
+        }
+
+        XCTAssertEqual(published.count, 1)
+        XCTAssertEqual(published.last?["first"] as? Int, 1)
+        XCTAssertEqual(published.last?["second"] as? Int, 2)
+    }
+
+    func testBatchUpdatesPublishOnlyWhenWrittenAndResumeAfterError() {
+        layoutState = LayoutState()
+        var publishCount = 0
+        layoutState.itemsPublisher.dropFirst().sink { _ in publishCount += 1 }.store(in: &cancellables)
+
+        layoutState.performBatchUpdates {}
+        XCTAssertEqual(publishCount, 0)
+
+        XCTAssertThrowsError(try layoutState.performBatchUpdates {
+            layoutState.items["first"] = 1
+            throw LayoutTransformerError.missingData
+        })
+        XCTAssertEqual(publishCount, 1)
+
+        layoutState.items["second"] = 2
+        XCTAssertEqual(publishCount, 2)
+    }
+
     func testUpdateLayoutType() {
         layoutState = LayoutState()
         let expectation = expectation(description: "Test layout type")

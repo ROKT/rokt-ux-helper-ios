@@ -130,11 +130,15 @@ where CreativeSyntaxMapper.Context == CreativeContext,
 
         // The descent recurses once per nesting level and would otherwise run on the caller's
         // 1 MB main-thread stack. The call still blocks, so ordering is unchanged.
+        // Nodes write layout state as they are built; batching publishes once at the end instead
+        // of re-running every view model built so far on each write.
         let transformedUIModels = try WideStack.run(named: "com.rokt.layout-transform") {
-            try transform(
-                layout,
-                context: .outer(slotOffers)
-            )
+            try layoutState.performBatchUpdates {
+                try transform(
+                    layout,
+                    context: .outer(slotOffers)
+                )
+            }
         }
 
         // Stays on the caller's thread: this pass reaches `UITraitCollection.current`, which is

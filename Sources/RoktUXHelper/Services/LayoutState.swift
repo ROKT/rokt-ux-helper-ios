@@ -31,6 +31,8 @@ class LayoutState: LayoutStateRepresenting {
     private var _cachedBreakPoints: BreakPoint?
     private var _sortedBreakPointThresholds = [CGFloat]()
     private var _globalCustomStateMap = RoktUXCustomStateMap()
+    private var batchDepth = 0
+    private var hasPendingPublish = false
     private(set) var itemsPublisher: CurrentValueSubject<[String: Any], Never> = .init([:])
     private let queue = DispatchQueue(label: kSharedDataItemsQueueLabel, attributes: .concurrent)
     let config: RoktUXConfig?
@@ -43,7 +45,7 @@ class LayoutState: LayoutStateRepresenting {
             }
         }
         set {
-            queue.sync(flags: .barrier) {
+            let isBatching = queue.sync(flags: .barrier) {
                 _items = newValue
                 if let newBreakPoints = newValue[LayoutState.breakPointsSharedKey] as? BreakPoint {
                     if newBreakPoints != _cachedBreakPoints {
@@ -54,9 +56,38 @@ class LayoutState: LayoutStateRepresenting {
                     _cachedBreakPoints = nil
                     _sortedBreakPointThresholds = []
                 }
+                return deferPublishIfBatching()
             }
-            itemsPublisher.send(newValue)
+            if !isBatching {
+                itemsPublisher.send(newValue)
+            }
         }
+    }
+
+    /// Runs `updates` with publishing held back, then publishes once if anything was written.
+    /// Writes are still readable straight away; only subscribers wait. Batches may nest, and only
+    /// the outermost one publishes.
+    func performBatchUpdates<T>(_ updates: () throws -> T) rethrows -> T {
+        queue.sync(flags: .barrier) { batchDepth += 1 }
+        defer {
+            let shouldPublish = queue.sync(flags: .barrier) {
+                batchDepth -= 1
+                guard batchDepth == 0, hasPendingPublish else { return false }
+                hasPendingPublish = false
+                return true
+            }
+            if shouldPublish {
+                publishStateChange()
+            }
+        }
+        return try updates()
+    }
+
+    /// Call on `queue` under a barrier. Returns whether a batch is open, recording that it owes a publish.
+    private func deferPublishIfBatching() -> Bool {
+        guard batchDepth > 0 else { return false }
+        hasPendingPublish = true
+        return true
     }
 
     var actionCollection: ActionCollecting
@@ -155,6 +186,8 @@ class LayoutState: LayoutStateRepresenting {
     }
 
     func publishStateChange() {
+        let isBatching = queue.sync(flags: .barrier) { deferPublishIfBatching() }
+        guard !isBatching else { return }
         itemsPublisher.send(items)
     }
 

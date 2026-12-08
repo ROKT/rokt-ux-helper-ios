@@ -752,6 +752,48 @@ final class TestLayoutTransformer: XCTestCase {
         }
     }
 
+    /// Every catalog collection writes layout state while the tree is built. Publishing each write
+    /// would re-run every view model built so far once per collection, so the transform must
+    /// notify subscribers once, however many collections the layout holds.
+    func test_transform_publishes_layout_state_once_regardless_of_catalog_collection_count() throws {
+        let nodeCount = 50
+        let text: [String: Any] = ["type": "BasicText", "node": ["value": "Example"]]
+        let collection: [String: Any] = [
+            "type": "CatalogCombinedCollection",
+            "node": ["template": ["type": "Column", "node": ["children": [text]]]]
+        ]
+        let slotLayout = try decodeLayout([
+            "type": "Column",
+            "node": ["children": Array(repeating: text, count: nodeCount) + Array(repeating: collection, count: nodeCount)]
+        ])
+        let outerLayout = try decodeLayout([
+            "type": "OneByOneDistribution",
+            "node": ["transition": ["type": "FadeInOut", "settings": ["duration": 0]]]
+        ])
+        let slot = SlotModel(
+            instanceGuid: "",
+            offer: .mock(catalogItems: [.mock()]),
+            layoutVariant: LayoutVariantModel(layoutVariantSchema: slotLayout, moduleName: ""),
+            jwtToken: ""
+        )
+        let layoutState = LayoutState()
+        var published: [[String: Any]] = []
+        let subscription = layoutState.itemsPublisher.dropFirst().sink { published.append($0) }
+        defer { subscription.cancel() }
+
+        _ = try LayoutTransformer(
+            layoutPlugin: get_layout_plugin(layout: outerLayout, slots: [slot]),
+            layoutState: layoutState
+        ).transform()
+
+        XCTAssertEqual(published.count, 1, "layout state published \(published.count) times during one transform")
+        XCTAssertNotNil(published.last?[LayoutState.fullOfferKey] as? OfferModel)
+    }
+
+    private func decodeLayout(_ json: [String: Any]) throws -> LayoutSchemaModel {
+        try JSONDecoder().decode(LayoutSchemaModel.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
     // MARK: mock objects
 
     func get_layout_plugin(layout: LayoutSchemaModel?, slots: [SlotModel]) -> LayoutPlugin {
