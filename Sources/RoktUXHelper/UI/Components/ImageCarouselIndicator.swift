@@ -82,7 +82,7 @@ struct ImageCarouselIndicator: View {
             .readSize(spacing: spacingStyle) { size in
                 model.shouldUpdate(size)
             }
-            .onChange(of: globalScreenSize.width) { newSize in
+            .onGlobalScreenWidthChange(globalScreenSize.width) { newSize in
                 DispatchQueue.main.async {
                     // update breakpoint index
                     model.shouldUpdateBreakpoint(newSize)

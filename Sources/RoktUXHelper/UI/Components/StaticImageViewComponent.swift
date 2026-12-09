@@ -72,7 +72,7 @@ struct StaticImageViewComponent: View {
                     clipsToBounds: clipsToBounds,
                     imageLoader: model.imageLoader
                 )
-                .onChange(of: globalScreenSize.width) { newSize in
+                .onGlobalScreenWidthChange(globalScreenSize.width) { newSize in
                     DispatchQueue.main.async {
                         breakpointIndex = model.updateBreakpointIndex(for: newSize)
                     }

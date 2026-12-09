@@ -360,7 +360,7 @@ struct CatalogImageGalleryComponent: View {
             availableWidth = size.width
             availableHeight = size.height
         }
-        .onChange(of: globalScreenSize.width) { newSize in
+        .onGlobalScreenWidthChange(globalScreenSize.width) { newSize in
             model.counterTransition.width = newSize ?? 0
             DispatchQueue.main.async {
                 breakpointIndex = model.updateBreakpointIndex(for: newSize)

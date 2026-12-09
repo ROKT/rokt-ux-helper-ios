@@ -154,7 +154,7 @@ struct CloseButtonComponent: View {
 
     func build() -> some View {
         createContainer()
-            .onChange(of: globalScreenSize.width) { newSize in
+            .onGlobalScreenWidthChange(globalScreenSize.width) { newSize in
                 DispatchQueue.main.async {
                     breakpointIndex = model.updateBreakpointIndex(for: newSize)
                     frameChangeIndex += 1

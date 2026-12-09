@@ -105,6 +105,8 @@ struct OneByOneDistributionComponent: View {
                                       parentHeight: $parentHeight,
                                       styleState: $styleState,
                                       parentOverride: parentOverride?.updateBackground(passableBackgroundStyle))
+                // Give each offer its own view state, so nothing carries over from the previous offer.
+                .id(safeCurrentOffer)
                 .environment(\.useContentHeightForPercentages, useContentHeightForPercentages)
                 .applyLayoutModifier(verticalAlignmentProperty: verticalAlignment,
                                      horizontalAlignmentProperty: horizontalAlignment,
@@ -141,7 +143,7 @@ struct OneByOneDistributionComponent: View {
                 .onChange(of: customStateMap) { _ in
                     model.layoutState?.capturePluginViewState(offerIndex: nil, dismiss: false)
                 }
-                .onChange(of: globalScreenSize.width) { newSize in
+                .onGlobalScreenWidthChange(globalScreenSize.width) { newSize in
                     DispatchQueue.main.async {
                         breakpointIndex = model.updateBreakpointIndex(for: newSize)
                         frameChangeIndex += 1

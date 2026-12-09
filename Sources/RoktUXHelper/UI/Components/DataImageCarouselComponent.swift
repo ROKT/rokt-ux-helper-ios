@@ -92,7 +92,6 @@ struct DataImageCarouselComponent: View {
     @State private var currentImage = 0
     @State private var page = 0
     @State private var isAutoScrolling = true
-    @State private var opacities: [Double] = []
     @State private var availableWidth: CGFloat?
     @State private var availableHeight: CGFloat?
 
@@ -119,7 +118,6 @@ struct DataImageCarouselComponent: View {
     var body: some View {
 
         if !model.images.isEmpty {
-            // Initialize opacities array if needed
             ZStack(
                 alignment: .init(
                     horizontal: horizontalAlignment.getHorizontalAlignment(),
@@ -157,12 +155,13 @@ struct DataImageCarouselComponent: View {
                 case let .fadeInOut(duration):
                     ForEach(0..<model.images.count, id: \.self) { index in
                         imageView(for: model.images[index])
-                            .opacity(index < opacities.count ? opacities[index] : 0)
+                            .opacity(index == currentImage ? 1 : 0)
                     }
                     .onReceive(model.$currentProgress.dropFirst()) { currentProgress in
                         let newPosition = max(currentProgress - 1, 0)
-                        if currentImage != newPosition {
-                            advanceToNextImage(duration: duration)
+                        guard newPosition != currentImage, model.images.indices.contains(newPosition) else { return }
+                        withAnimation(.easeInOut(duration: duration/1000.0)) {
+                            currentImage = newPosition
                         }
                     }
                 }
@@ -207,7 +206,7 @@ struct DataImageCarouselComponent: View {
                 expandsToContainerOnSelfAlign: false,
                 imageLoader: model.imageLoader
             )
-            .onChange(of: globalScreenSize.width) { newSize in
+            .onGlobalScreenWidthChange(globalScreenSize.width) { newSize in
                 DispatchQueue.main.async {
                     breakpointIndex = model.updateBreakpointIndex(for: newSize)
                 }
@@ -217,11 +216,6 @@ struct DataImageCarouselComponent: View {
                 availableHeight = size.height
             }
             .onLoad {
-                // Initialize opacities array with first image visible
-                if opacities.isEmpty {
-                    opacities = Array(repeating: 0.0, count: model.images.count)
-                    opacities[0] = 1.0
-                }
                 model.onAppear()
             }
             .onDisappear {
@@ -242,22 +236,5 @@ struct DataImageCarouselComponent: View {
         )
         .frame(maxWidth: .infinity)
         .aspectRatio(contentMode: .fit)
-    }
-
-    private func advanceToNextImage(duration: Double) {
-        guard !model.images.isEmpty else { return }
-
-        // Fade out current image
-        withAnimation(.easeInOut(duration: duration/1000.0)) {
-            opacities[currentImage] = 0.0
-        }
-
-        // Advance to next image
-        currentImage = (currentImage + 1) % model.images.count
-
-        // Fade in new image
-        withAnimation(.easeInOut(duration: duration/1000.0)) {
-            opacities[currentImage] = 1.0
-        }
     }
 }

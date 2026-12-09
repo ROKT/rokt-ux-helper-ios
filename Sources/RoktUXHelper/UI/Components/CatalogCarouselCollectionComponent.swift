@@ -60,7 +60,7 @@ struct CatalogCarouselCollectionComponent: View {
                                  containerType: .row,
                                  frameChangeIndex: $frameChangeIndex,
                                  imageLoader: model.imageLoader)
-            .onChange(of: globalScreenSize.width) { _ in frameChangeIndex += 1 }
+            .onGlobalScreenWidthChange(globalScreenSize.width) { _ in frameChangeIndex += 1 }
             .animation(.linear(duration: max(0, model.conditionalStyle?.animation.duration ?? 0)),
                        value: model.conditionalStyle?.applies(position: config.position, width: globalScreenSize.width ?? 0,
                                                               colorScheme: colorScheme) ?? false)

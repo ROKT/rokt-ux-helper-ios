@@ -78,7 +78,7 @@ struct WhenComponent: View {
                 transitionOut()
             }
         }
-        .onChange(of: globalScreenSize.width) { newValue in
+        .onGlobalScreenWidthChange(globalScreenSize.width) { newValue in
             model.width = newValue ?? 0
         }
         .onLoad {

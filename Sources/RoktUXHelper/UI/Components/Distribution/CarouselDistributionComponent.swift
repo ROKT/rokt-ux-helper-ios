@@ -191,7 +191,7 @@ struct CarouselDistributionComponent: View {
                 model.layoutState?.publishStateChange()
                 model.layoutState?.capturePluginViewState(offerIndex: nil, dismiss: false)
             }
-            .onChange(of: globalScreenSize.width) { newSize in
+            .onGlobalScreenWidthChange(globalScreenSize.width) { newSize in
                 DispatchQueue.main.async {
                     model.globalScreenSizeUpdated(newSize)
                 }

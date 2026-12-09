@@ -75,7 +75,7 @@ struct InlineContainerComponent: View {
             imageLoader: model.layoutState?.imageLoader
         )
         .onAppear { updateTextStyles() }
-        .onChange(of: globalScreenSize.width) { _ in updateTextStyles() }
+        .onGlobalScreenWidthChange(globalScreenSize.width) { _ in updateTextStyles() }
         .onChange(of: isEnabled) { _ in updateTextStyles() }
         .onChange(of: styleState) { _ in updateTextStyles() }
         .onHover { hovered = $0 }

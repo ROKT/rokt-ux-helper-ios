@@ -175,6 +175,7 @@ struct LayoutSchemaComponent: View {
                                        parentHeight: $parentHeight,
                                        styleState: $styleState,
                                        parentOverride: parentOverride)
+                .id(dataImageCarouselModel.id)
         case .catalogStackedCollection(let model):
             CatalogStackedCollectionComponent(
                 config: config,

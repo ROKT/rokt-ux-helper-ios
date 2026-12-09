@@ -49,7 +49,15 @@ class DataImageCarouselViewModel: Hashable, Identifiable, ObservableObject, Scre
         self.transition = transition
     }
 
+    deinit {
+        timer?.invalidate()
+    }
+
+    // Counts appearances, so a delayed stop can tell the carousel has come back since it left.
+    private var appearances = 0
+
     func onAppear() {
+        appearances += 1
         guard images.count > 1 && duration > 0 else { return }
         /// currentProgress = 0 is needed to reset the customStateMap image carousel position to 0
         /// so views can render its initial state without animations
@@ -68,9 +76,11 @@ class DataImageCarouselViewModel: Hashable, Identifiable, ObservableObject, Scre
     }
 
     func onDisappear() {
+        let appearancesAtDisappear = appearances
         /// short delay incase appear and disappear are called the same time in landscape
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-            guard let self else { return }
+            // Skip the stop if the carousel appeared again meanwhile; it would cancel the restarted timer.
+            guard let self, appearances == appearancesAtDisappear else { return }
             timer?.invalidate()
         }
     }
@@ -84,6 +94,7 @@ class DataImageCarouselViewModel: Hashable, Identifiable, ObservableObject, Scre
 
     private func incrementStateMap() {
         currentProgress = max((currentProgress + 1) % (images.count + 1), 1)
-        pageIndex = (pageIndex + 1) % images.count
+        // Follow progress so the slide page stays in step after the carousel restarts.
+        pageIndex = currentProgress - 1
     }
 }

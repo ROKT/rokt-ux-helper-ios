@@ -11,7 +11,7 @@ extension View {
             .view(EmbeddedComponent.self)
             .vStack()[0]
             .view(LayoutSchemaComponent.self)
-            .view(type)
+            .find(type)
             .actualView()
             .inspect()
     }
@@ -73,29 +73,44 @@ extension ImageCarouselIndicatorViewModel {
 
 @available(iOS 15.0, *)
 final class TestDataImageCarouselComponent: XCTestCase {
+    func test_slidePage_matchesProgress_afterCarouselReappears() {
+        let model = DataImageCarouselViewModel.mock(images: [.mock(), .mock(), .mock()], duration: 400,
+                                                    transition: .slideInOut(0.3))
+        model.onAppear()
+        waitUntil(model, reaches: [3])
+        model.onDisappear()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+
+        model.onAppear()
+        waitUntil(model, reaches: [2])
+        model.onDisappear()
+
+        XCTAssertEqual(model.pageIndex, model.currentProgress - 1)
+    }
+
     func test_no_images() throws {
         let view = TestPlaceHolder(layout: LayoutSchemaViewModel.dataImageCarousel(
             .mock()
         ))
-        
+
         let emptyView = try view.inspectComponent(DataImageCarouselComponent.self)
             .find(ViewType.EmptyView.self)
-        
+
         XCTAssertNotNil(emptyView)
     }
-    
+
     func test_images_rendersHSPageView() throws {
         let view = TestPlaceHolder(layout: LayoutSchemaViewModel.dataImageCarousel(
             .mock(images: [.mock(), .mock()], transition: .slideInOut(0.3))
         ))
-        
+
         let zStack = try view.inspectComponent(DataImageCarouselComponent.self)
             .zStack()
 
         XCTAssertNotNil(try zStack.find(AsyncImageView.self))
         XCTAssertNotNil(try zStack.find(HSPageView<AnyView>.self))
     }
-    
+
     func test_images_rendersOnlyAsyncImageView() throws {
         let view = TestPlaceHolder(layout: LayoutSchemaViewModel.dataImageCarousel(
             .mock(images: [.mock(), .mock()])
@@ -107,7 +122,7 @@ final class TestDataImageCarouselComponent: XCTestCase {
         XCTAssertNotNil(try? zStack.find(AsyncImageView.self))
         XCTAssertNil(try? zStack.find(HSPageView<AnyView>.self))
     }
-    
+
     func test_images_indicatorViewModel_rendersOnlyAsyncImageView() throws {
         let view = TestPlaceHolder(layout: LayoutSchemaViewModel.dataImageCarousel(
             .mock(images: [.mock(), .mock()], indicatorViewModel: .mock())
@@ -119,5 +134,21 @@ final class TestDataImageCarouselComponent: XCTestCase {
         let vStack = try zStack.find(ViewType.VStack.self)
         XCTAssertNotNil(try? vStack[0].find(ViewType.Spacer.self))
         XCTAssertNotNil(try? vStack[1].find(ImageCarouselIndicator.self))
+    }
+}
+
+@available(iOS 15.0, *)
+extension XCTestCase {
+    /// Waits until the carousel's progress has passed through `values` in order.
+    func waitUntil(_ carousel: DataImageCarouselViewModel, reaches values: [Int]) {
+        var remaining = values[...]
+        let reached = expectation(description: "Carousel progress passes through \(values)")
+        let subscription = carousel.$currentProgress.sink { progress in
+            guard progress == remaining.first else { return }
+            remaining.removeFirst()
+            if remaining.isEmpty { reached.fulfill() }
+        }
+        wait(for: [reached], timeout: 3)
+        subscription.cancel()
     }
 }

@@ -263,6 +263,12 @@ internal extension View {
         modifier(ViewDidLoadModifier(perform: action))
     }
 
+    /// Runs `action` with the global screen width when it changes, and when the view appears after the
+    /// width is known, so a view created later (such as the next offer) starts on the right breakpoint.
+    func onGlobalScreenWidthChange(_ width: CGFloat?, perform action: @escaping (CGFloat?) -> Void) -> some View {
+        modifier(GlobalScreenWidthModifier(width: width, action: action))
+    }
+
     func onFirstTouch(perform action: (() -> Void)? = nil) -> some View {
         modifier(FirstTouchModifier(perform: action))
     }
@@ -653,6 +659,29 @@ struct ViewDidLoadModifier: ViewModifier {
                 action?()
             }
         }
+    }
+}
+
+@available(iOS 15, *)
+struct GlobalScreenWidthModifier: ViewModifier {
+
+    let width: CGFloat?
+    let action: (CGFloat?) -> Void
+    // The width `action` last ran with, so appearing again or a change after appearing does not repeat it.
+    @State private var handledWidth: CGFloat?
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear {
+                if width != nil { handle(width) }
+            }
+            .onChange(of: width) { handle($0) }
+    }
+
+    private func handle(_ newWidth: CGFloat?) {
+        guard newWidth != handledWidth else { return }
+        handledWidth = newWidth
+        action(newWidth)
     }
 }
 

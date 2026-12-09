@@ -146,7 +146,7 @@ struct ProgressIndicatorComponent: View {
                     availableWidth = size.width
                     availableHeight = size.height
                 }
-                .onChange(of: globalScreenSize.width) { newSize in
+                .onGlobalScreenWidthChange(globalScreenSize.width) { newSize in
                     DispatchQueue.main.async {
                         // update breakpoint index
                         let index = min(model.layoutState?.getGlobalBreakpointIndex(newSize) ?? 0,

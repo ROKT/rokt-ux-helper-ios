@@ -120,7 +120,7 @@ struct BasicTextComponent: View {
                 .onAppear {
                     model.validateFont(textStyle: style?.text)
                 }
-                .onChange(of: globalScreenSize.width) { newSize in
+                .onGlobalScreenWidthChange(globalScreenSize.width) { newSize in
                     DispatchQueue.main.async {
                         // update breakpoint index
                         let index = min(model.layoutState?.getGlobalBreakpointIndex(newSize) ?? 0,
