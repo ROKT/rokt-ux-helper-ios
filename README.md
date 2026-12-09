@@ -38,7 +38,10 @@ dependencies: [
 
 ### CocoaPods
 
-Add the following to your `Podfile`:
+CocoaPods is a legacy install option for versions already published to CocoaPods trunk.
+Use [Swift Package Manager](#swift-package-manager) for new versions.
+
+For an existing CocoaPods integration, add the following to your `Podfile`:
 
 ```ruby
 pod 'RoktUXHelper', '~> 0.8'
@@ -146,10 +149,10 @@ For a detailed guide on adding new snapshots, see [TESTING.md](./TESTING.md).
 
 ### How to Update the Layouts Schema File
 
-1. Confirm the intended version is available from both the [Swift schema package](https://github.com/ROKT/dcui-swift-schema) and CocoaPods. A Swift tag alone does not establish that the matching pod was published.
-2. Update the exact schema dependency in `Package.swift` and `RoktUXHelper.podspec` together. Change the pod's dependency, not the helper version field owned by the release workflow.
-3. Update `Constants.layoutSchemaVersion` in `Sources/RoktUXHelper/Data/Model/RoktIntegrationInfoDetails.swift` to match. `SchemaVersionConsistencyTests` guards the SPM pin and reported version; it does not replace checking the podspec.
-4. Resolve the package and Example dependencies, review their lockfiles, and verify the intended generated types. Run schema/transformer tests, the native suite, Example builds, and the normal `pod lib lint RoktUXHelper.podspec --allow-warnings --verbose` check.
+1. Confirm the intended version is tagged in the [Swift schema package](https://github.com/ROKT/dcui-swift-schema).
+2. Update the exact schema dependency in `Package.swift`. New versions are not published to CocoaPods trunk, so leave `RoktUXHelper.podspec` as it is.
+3. Update `Constants.layoutSchemaVersion` in `Sources/RoktUXHelper/Data/Model/RoktIntegrationInfoDetails.swift` to match. `SchemaVersionConsistencyTests` guards the SPM pin and reported version.
+4. Resolve the package and Example dependencies, review their lockfiles, and verify the intended generated types. Run schema/transformer tests, the native suite and Example builds.
 5. If local overrides were used while developing, repeat acceptance with the intended published versions. Do not ship local package paths or treat a local override as proof of registry availability. Report the dependency combination to consuming SDK/app maintainers; their validation is separate.
 
 ## Example App
