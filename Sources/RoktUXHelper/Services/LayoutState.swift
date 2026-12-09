@@ -16,6 +16,7 @@ class LayoutState: LayoutStateRepresenting {
     static let customStateMap = "customStateMap" // CustomStateMap
     static let globalCustomStateMapKey = "globalCustomStateMap" // Global CustomStateMap
     static let activeCatalogItemKey = "activeCatalogItem" // CatalogItem
+    static let activeCatalogItemScopeKey = "activeCatalogItemScope" // String, CatalogTemplateScope.id of the publisher
     static let fullOfferKey = "fullOffer" // OfferModel
     static let catalogProductProgressionKey = "catalogProductProgression"
     static let catalogDropdownSelectedIndexKey = "catalogDropdownSelectedIndex" // [Int: Int] (attributeIndex -> optionIndex)
@@ -26,6 +27,9 @@ class LayoutState: LayoutStateRepresenting {
 
     /// Counter used during layout transformation to assign attribute indices to dropdowns.
     var nextCatalogDropdownAttributeIndex: Int = 0
+    /// The offer whose catalog template is being transformed, so nodes inside it bind to that offer
+    /// instead of `fullOfferKey`, which holds whichever offer was transformed last.
+    var catalogTemplateScope: CatalogTemplateScope?
 
     private var _items = [String: Any]()
     private var _cachedBreakPoints: BreakPoint?
@@ -241,5 +245,20 @@ extension Int {
         let current = self
         self += 1
         return current
+    }
+}
+
+/// Binds the nodes of one offer's catalog template to that offer.
+struct CatalogTemplateScope {
+    let offer: OfferModel
+    /// Layout-state key for this offer's dropdown selections (`[attributeIndex: optionIndex]`).
+    let dropdownSelectionKey: String
+    /// Identifies the offer slot that published the active catalog item.
+    var id: String { dropdownSelectionKey }
+
+    init(offer: OfferModel, offerIndex: Int?) {
+        self.offer = offer
+        self.dropdownSelectionKey = offerIndex.map { "\(LayoutState.catalogDropdownSelectedIndexKey).\($0)" }
+            ?? LayoutState.catalogDropdownSelectedIndexKey
     }
 }

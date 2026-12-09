@@ -79,9 +79,11 @@ class MockEventService: EventDiagnosticServicing {
 
     var lastSlotImpressionInstanceGuid: String?
     var lastSlotImpressionJwtToken: String?
+    var slotImpressionInstanceGuids: [String] = []
 
     func sendSlotImpressionEvent(instanceGuid: String, jwtToken: String) {
         slotImpressionEventCalled = true
+        slotImpressionInstanceGuids.append(instanceGuid)
         lastSlotImpressionInstanceGuid = instanceGuid
         lastSlotImpressionJwtToken = jwtToken
     }
@@ -234,6 +236,7 @@ class MockEventService: EventDiagnosticServicing {
         signalActivationEventCalled = false
         eventsOnLoadCalled = false
         slotImpressionEventCalled = false
+        slotImpressionInstanceGuids = []
         signalViewedEventCalled = false
         signalResponseEventCalled = false
         gatedSignalResponseEventCalled = false

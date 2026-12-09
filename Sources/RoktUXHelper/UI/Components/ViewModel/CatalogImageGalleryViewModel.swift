@@ -33,6 +33,8 @@ final class CatalogImageGalleryViewModel: ObservableObject, ScreenSizeAdaptive, 
     let backwardImage: CatalogImageGalleryThemedImageUrl?
     let forwardImage: CatalogImageGalleryThemedImageUrl?
     let a11yLabel: String?
+    /// The item whose images this gallery shows; its interactions are reported against it.
+    private let catalogItem: CatalogItem?
 
     var imageLoader: RoktUXImageLoader? {
         layoutState?.imageLoader
@@ -59,8 +61,10 @@ final class CatalogImageGalleryViewModel: ObservableObject, ScreenSizeAdaptive, 
         globalBreakPoints: BreakPoint? = nil,
         offers: [OfferModel?] = [],
         catalogItemContext: CatalogItemContext? = nil,
-        predicateOfferIndex: Int? = nil
+        predicateOfferIndex: Int? = nil,
+        catalogItem: CatalogItem? = nil
     ) {
+        self.catalogItem = catalogItem
         self.layoutState = layoutState
         self.eventService = eventService
         self.images = images
@@ -277,7 +281,7 @@ final class CatalogImageGalleryViewModel: ObservableObject, ScreenSizeAdaptive, 
     }
 
     private var activeCatalogItem: CatalogItem? {
-        layoutState?.items[LayoutState.activeCatalogItemKey] as? CatalogItem
+        catalogItem ?? layoutState?.items[LayoutState.activeCatalogItemKey] as? CatalogItem
     }
 
     private func sendScrollEvent(direction: ScrollDirection, isSwipe: Bool) {

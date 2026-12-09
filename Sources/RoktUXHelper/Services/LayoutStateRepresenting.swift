@@ -23,3 +23,14 @@ protocol LayoutStateRepresenting: Hashable, Equatable, AnyObject {
     func resetGlobalCustomState(key: String)
     func globalCustomStateValue(for key: String) -> Int?
 }
+
+extension LayoutStateRepresenting {
+    /// Publishes the active catalog item together with the offer slot that chose it, in one write so
+    /// no subscriber sees the item paired with a stale publisher.
+    func publishActiveCatalogItem(_ catalogItem: CatalogItem, scopeId: String?) {
+        var updated = items
+        updated[LayoutState.activeCatalogItemScopeKey] = scopeId
+        updated[LayoutState.activeCatalogItemKey] = catalogItem
+        items = updated
+    }
+}

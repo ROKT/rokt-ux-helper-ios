@@ -27,7 +27,6 @@ struct CatalogCombinedCollectionComponent: View {
     @Binding var styleState: StyleState
     @State private var availableWidth: CGFloat?
     @State private var availableHeight: CGFloat?
-    @State private var activeCatalogItemId: String?
 
     let parentOverride: ComponentParentOverride?
 
@@ -95,6 +94,7 @@ struct CatalogCombinedCollectionComponent: View {
                     frameChangeIndex += 1
                 }
             }
+            .onAppear { model.collectionDidAppear() }
             .onReceive(layoutItemsPublisher, perform: handleLayoutItemsUpdate)
             .onChange(of: model.children) { _ in
                 frameChangeIndex += 1
@@ -131,9 +131,9 @@ struct CatalogCombinedCollectionComponent: View {
 
     private func handleLayoutItemsUpdate(_ items: [String: Any]) {
         guard let catalogItem = items[LayoutState.activeCatalogItemKey] as? CatalogItem else { return }
-        guard catalogItem.catalogItemId != activeCatalogItemId else { return }
-
-        activeCatalogItemId = catalogItem.catalogItemId
-        model.rebuildChildren(for: catalogItem)
+        model.activeCatalogItemDidChange(
+            to: catalogItem,
+            publishedBy: items[LayoutState.activeCatalogItemScopeKey] as? String
+        )
     }
 }

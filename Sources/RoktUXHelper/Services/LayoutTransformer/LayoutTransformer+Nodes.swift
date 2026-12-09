@@ -277,7 +277,8 @@ extension LayoutTransformer {
         return .catalogDropdown(
             try getCatalogDropdown(
                 model: model,
-                attributeIndex: layoutState.nextCatalogDropdownAttributeIndex.advanceAndReturnPrevious()
+                attributeIndex: layoutState.nextCatalogDropdownAttributeIndex.advanceAndReturnPrevious(),
+                context: context
             )
         )
     }

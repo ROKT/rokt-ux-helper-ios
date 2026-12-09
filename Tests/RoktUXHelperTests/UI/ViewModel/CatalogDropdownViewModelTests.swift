@@ -124,6 +124,31 @@ final class CatalogDropdownViewModelTests: XCTestCase {
         XCTAssertNil(viewModel.attribute)
     }
 
+    func test_templateScope_bindsOptionsAndSelectionToItsOffer() {
+        let (layoutState, items) = makeLayoutStateWithGroup()
+        let ownOffer = layoutState.items[LayoutState.fullOfferKey] as? OfferModel
+        let otherOffer = OfferModel.mock(catalogItems: [CatalogItem.mock(catalogItemId: "other")])
+        layoutState.items[LayoutState.fullOfferKey] = otherOffer
+        let viewModel = makeViewModel(
+            layoutState: layoutState,
+            templateScope: ownOffer.map { CatalogTemplateScope(offer: $0, offerIndex: 0) }
+        )
+        let otherSlot = makeViewModel(
+            layoutState: layoutState,
+            templateScope: CatalogTemplateScope(offer: otherOffer, offerIndex: 1)
+        )
+
+        XCTAssertEqual(viewModel.options.map(\.label), ["Red", "Blue"])
+        viewModel.selectItem(at: 0)
+
+        XCTAssertEqual(
+            (layoutState.items[LayoutState.activeCatalogItemKey] as? CatalogItem)?.catalogItemId,
+            items[0].catalogItemId
+        )
+        XCTAssertEqual(viewModel.persistedSelectedIndex, 0)
+        XCTAssertNil(otherSlot.persistedSelectedIndex)
+    }
+
     // MARK: - Helpers
 
     private func makeLayoutStateWithGroup() -> (LayoutState, [CatalogItem]) {
@@ -172,7 +197,8 @@ final class CatalogDropdownViewModelTests: XCTestCase {
         layoutState: LayoutState,
         placeholderValue: String? = nil,
         attributeIndex: Int = 0,
-        eventService: EventServicing? = nil
+        eventService: EventServicing? = nil,
+        templateScope: CatalogTemplateScope? = nil
     ) -> CatalogDropdownViewModel {
         CatalogDropdownViewModel(
             ownStyles: nil,
@@ -186,6 +212,7 @@ final class CatalogDropdownViewModelTests: XCTestCase {
             validatorFieldConfig: nil,
             a11yLabel: nil,
             attributeIndex: attributeIndex,
+            templateScope: templateScope,
             layoutState: layoutState,
             eventService: eventService
         )

@@ -132,6 +132,24 @@ final class CatalogImageGalleryViewModelTests: XCTestCase {
         XCTAssertTrue(eventService.cartItemUserInteractionCalled)
     }
 
+    func test_interactions_reportTheGallerysOwnItem_notTheSharedActiveItem() {
+        let layoutState = LayoutState()
+        let eventService = MockEventService()
+        layoutState.items[LayoutState.activeCatalogItemKey] = CatalogItem.mock(catalogItemId: "other-slot")
+
+        let viewModel = makeViewModel(
+            imageCount: 3,
+            layoutState: layoutState,
+            eventService: eventService,
+            catalogItem: CatalogItem.mock(catalogItemId: "own")
+        )
+
+        viewModel.handleIndicatorTap()
+        XCTAssertEqual(eventService.lastUserInteractionItemId, "own")
+        viewModel.handleNavButtonForward()
+        XCTAssertEqual(eventService.lastUserInteractionItemId, "own")
+    }
+
     // MARK: - Helpers
 
     private func makeImageVM() -> DataImageViewModel {
@@ -149,7 +167,8 @@ final class CatalogImageGalleryViewModelTests: XCTestCase {
         imageCount: Int = 0,
         images: [DataImageViewModel]? = nil,
         layoutState: LayoutState? = nil,
-        eventService: EventDiagnosticServicing? = nil
+        eventService: EventDiagnosticServicing? = nil,
+        catalogItem: CatalogItem? = nil
     ) -> CatalogImageGalleryViewModel {
         let imgs = images ?? (0..<imageCount).map { _ in makeImageVM() }
 
@@ -167,7 +186,8 @@ final class CatalogImageGalleryViewModelTests: XCTestCase {
             forwardImage: nil,
             a11yLabel: nil,
             layoutState: layoutState,
-            eventService: eventService
+            eventService: eventService,
+            catalogItem: catalogItem
         )
     }
 }

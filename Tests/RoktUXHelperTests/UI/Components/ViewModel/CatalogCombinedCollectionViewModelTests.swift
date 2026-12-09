@@ -30,6 +30,7 @@ final class CatalogCombinedCollectionViewModelTests: XCTestCase {
             children: [],
             defaultStyle: nil,
             layoutState: layoutState,
+            ownedItems: [firstItem, secondItem],
             childBuilder: builder
         )
 
@@ -42,6 +43,158 @@ final class CatalogCombinedCollectionViewModelTests: XCTestCase {
         XCTAssertEqual(sut.children, [.empty])
     }
 
+    func test_activeCatalogItemDidChange_rebuildsOnlyForANewItem() {
+        var built: [String] = []
+        let sut = CatalogCombinedCollectionViewModel(
+            children: [.empty],
+            defaultStyle: nil,
+            layoutState: MockLayoutState(),
+            ownedItems: [makeCatalogItem(id: "first"), makeCatalogItem(id: "second")],
+            childBuilder: { item in
+                built.append(item.catalogItemId)
+                return [.empty]
+            }
+        )
+
+        XCTAssertFalse(sut.activeCatalogItemDidChange(to: makeCatalogItem(id: "first")), "initial item is already shown")
+        XCTAssertTrue(sut.activeCatalogItemDidChange(to: makeCatalogItem(id: "second")))
+        XCTAssertFalse(sut.activeCatalogItemDidChange(to: makeCatalogItem(id: "second")), "repeat publish")
+        XCTAssertTrue(sut.activeCatalogItemDidChange(to: makeCatalogItem(id: "first")))
+
+        XCTAssertEqual(built, ["second", "first"])
+        XCTAssertEqual(sut.activeCatalogItemId, "first")
+    }
+
+    func test_activeCatalogItemDidChange_refusesAnItemItDoesNotOwn() {
+        var built: [String] = []
+        let eventService = MockEventService()
+        let sut = CatalogCombinedCollectionViewModel(
+            children: [.empty],
+            defaultStyle: nil,
+            layoutState: MockLayoutState(),
+            eventService: eventService,
+            ownedItems: [makeCatalogItem(id: "first")],
+            childBuilder: { item in
+                built.append(item.catalogItemId)
+                return []
+            }
+        )
+
+        XCTAssertFalse(sut.activeCatalogItemDidChange(to: makeCatalogItem(id: "foreign")))
+        XCTAssertFalse(sut.activeCatalogItemDidChange(to: makeCatalogItem(id: "foreign")), "repeat publish")
+        XCTAssertEqual(built, [])
+        XCTAssertEqual(sut.activeCatalogItemId, "first")
+        XCTAssertEqual(sut.children, [.empty])
+        XCTAssertEqual(eventService.slotImpressionInstanceGuids, [])
+    }
+
+    func test_activeCatalogItemDidChange_ignoresAnotherSlotsPublishOfAnOwnedId() {
+        var builtIds: [String] = []
+        let viewModel = CatalogCombinedCollectionViewModel(
+            children: [],
+            defaultStyle: nil,
+            layoutState: MockLayoutState(),
+            ownedItems: [makeCatalogItem(id: "first"), makeCatalogItem(id: "second")],
+            scopeId: "slot-0",
+            childBuilder: { item in
+                builtIds.append(item.catalogItemId)
+                return []
+            }
+        )
+
+        XCTAssertFalse(viewModel.activeCatalogItemDidChange(to: makeCatalogItem(id: "second"), publishedBy: "slot-1"))
+        XCTAssertTrue(viewModel.activeCatalogItemDidChange(to: makeCatalogItem(id: "second"), publishedBy: "slot-0"))
+        XCTAssertEqual(builtIds, ["second"])
+    }
+
+    func test_activeCatalogItemDidChange_failedBuildKeepsTheShownItem() {
+        let sut = CatalogCombinedCollectionViewModel(
+            children: [.empty],
+            defaultStyle: nil,
+            layoutState: MockLayoutState(),
+            ownedItems: [makeCatalogItem(id: "first"), makeCatalogItem(id: "second")],
+            childBuilder: { _ in nil }
+        )
+
+        XCTAssertFalse(sut.activeCatalogItemDidChange(to: makeCatalogItem(id: "second")))
+        XCTAssertEqual(sut.activeCatalogItemId, "first")
+        XCTAssertEqual(sut.children, [.empty])
+    }
+
+    func test_activeCatalogItemDidChange_buildsAndReportsTheOwnedItemForASharedId() {
+        let owned = makeCatalogItem(id: "shared", instanceGuid: "instance-own")
+        let otherOffers = makeCatalogItem(id: "shared", instanceGuid: "instance-other")
+        var builtGuids: [String] = []
+        let eventService = MockEventService()
+        let sut = CatalogCombinedCollectionViewModel(
+            children: [.empty],
+            defaultStyle: nil,
+            layoutState: MockLayoutState(),
+            eventService: eventService,
+            ownedItems: [makeCatalogItem(id: "first"), owned],
+            childBuilder: { item in
+                builtGuids.append(item.instanceGuid)
+                return []
+            }
+        )
+
+        XCTAssertTrue(sut.activeCatalogItemDidChange(to: otherOffers))
+        XCTAssertEqual(builtGuids, ["instance-own"])
+        XCTAssertEqual(sut.activeCatalogItem?.instanceGuid, "instance-own")
+        XCTAssertEqual(eventService.slotImpressionInstanceGuids, ["instance-own"])
+    }
+
+    func test_collectionDidAppear_reportsTheFirstOwnedItemOnce() {
+        let eventService = MockEventService()
+        let sut = CatalogCombinedCollectionViewModel(
+            children: [.empty],
+            defaultStyle: nil,
+            layoutState: MockLayoutState(),
+            eventService: eventService,
+            ownedItems: [makeCatalogItem(id: "first"), makeCatalogItem(id: "second")],
+            childBuilder: { _ in [] }
+        )
+
+        sut.collectionDidAppear()
+        sut.collectionDidAppear()
+        XCTAssertFalse(sut.activeCatalogItemDidChange(to: makeCatalogItem(id: "first")), "first publish is the shown item")
+
+        XCTAssertEqual(eventService.slotImpressionInstanceGuids, ["instance-first"])
+        XCTAssertEqual(eventService.lastSlotImpressionJwtToken, "token-first")
+    }
+
+    func test_collectionDidAppear_afterARebuildReportsNothingMore() {
+        let eventService = MockEventService()
+        let sut = CatalogCombinedCollectionViewModel(
+            children: [.empty],
+            defaultStyle: nil,
+            layoutState: MockLayoutState(),
+            eventService: eventService,
+            ownedItems: [makeCatalogItem(id: "first"), makeCatalogItem(id: "second")],
+            childBuilder: { _ in [] }
+        )
+
+        XCTAssertTrue(sut.activeCatalogItemDidChange(to: makeCatalogItem(id: "second")))
+        sut.collectionDidAppear()
+
+        XCTAssertEqual(eventService.slotImpressionInstanceGuids, ["instance-second"])
+    }
+
+    func test_collectionDidAppear_withoutItemsReportsNothing() {
+        let eventService = MockEventService()
+        let sut = CatalogCombinedCollectionViewModel(
+            children: [],
+            defaultStyle: nil,
+            layoutState: MockLayoutState(),
+            eventService: eventService,
+            ownedItems: []
+        )
+
+        sut.collectionDidAppear()
+
+        XCTAssertEqual(eventService.slotImpressionInstanceGuids, [])
+    }
+
     func test_rebuildChildren_returnsFalseWhenBuilderReturnsNil() {
         let layoutState = MockLayoutState()
         let catalogItem = makeCatalogItem(id: "test")
@@ -52,6 +205,7 @@ final class CatalogCombinedCollectionViewModelTests: XCTestCase {
             children: [.empty],
             defaultStyle: nil,
             layoutState: layoutState,
+            ownedItems: [catalogItem],
             childBuilder: builder
         )
 
@@ -67,6 +221,7 @@ final class CatalogCombinedCollectionViewModelTests: XCTestCase {
             children: [.empty],
             defaultStyle: nil,
             layoutState: layoutState,
+            ownedItems: [catalogItem],
             childBuilder: nil
         )
 
@@ -81,7 +236,8 @@ final class CatalogCombinedCollectionViewModelTests: XCTestCase {
         let sut = CatalogCombinedCollectionViewModel(
             children: nil,
             defaultStyle: nil,
-            layoutState: mockLayoutState
+            layoutState: mockLayoutState,
+            ownedItems: []
         )
 
         XCTAssertIdentical(sut.imageLoader as AnyObject?, mockImageLoader as AnyObject?)
@@ -100,6 +256,7 @@ final class CatalogCombinedCollectionViewModelTests: XCTestCase {
             defaultStyle: nil,
             layoutState: layoutState,
             eventService: eventService,
+            ownedItems: [catalogItem],
             childBuilder: builder
         )
 
@@ -127,6 +284,7 @@ final class CatalogCombinedCollectionViewModelTests: XCTestCase {
             defaultStyle: nil,
             layoutState: layoutState,
             eventService: eventService,
+            ownedItems: [firstItem, secondItem],
             childBuilder: builder
         )
 
@@ -154,6 +312,7 @@ final class CatalogCombinedCollectionViewModelTests: XCTestCase {
             defaultStyle: nil,
             layoutState: layoutState,
             eventService: eventService,
+            ownedItems: [catalogItem],
             childBuilder: builder
         )
 
@@ -165,12 +324,12 @@ final class CatalogCombinedCollectionViewModelTests: XCTestCase {
         XCTAssertFalse(eventService.slotImpressionEventCalled, "Should not send impression event when rebuild fails")
     }
 
-    private func makeCatalogItem(id: String) -> CatalogItem {
+    private func makeCatalogItem(id: String, instanceGuid: String? = nil) -> CatalogItem {
         CatalogItem(
             images: [:],
             catalogItemId: id,
             cartItemId: "cart-\(id)",
-            instanceGuid: "instance-\(id)",
+            instanceGuid: instanceGuid ?? "instance-\(id)",
             title: "title-\(id)",
             description: "description-\(id)",
             price: nil,

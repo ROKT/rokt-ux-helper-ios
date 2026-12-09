@@ -21,6 +21,8 @@ class CatalogDropdownViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
     /// Which attribute in `catalogItemGroup.attributes` this dropdown represents.
     let attributeIndex: Int
 
+    /// The offer this dropdown belongs to. Without one it falls back to `fullOfferKey`.
+    private let templateScope: CatalogTemplateScope?
     weak var layoutState: (any LayoutStateRepresenting)?
     weak var eventService: EventServicing?
 
@@ -45,6 +47,7 @@ class CatalogDropdownViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
         validatorFieldConfig: ValidatorFieldConfig?,
         a11yLabel: String?,
         attributeIndex: Int = 0,
+        templateScope: CatalogTemplateScope? = nil,
         layoutState: (any LayoutStateRepresenting)?,
         eventService: EventServicing?
     ) {
@@ -59,20 +62,27 @@ class CatalogDropdownViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
         self.validatorFieldConfig = validatorFieldConfig
         self.a11yLabel = a11yLabel
         self.attributeIndex = attributeIndex
+        self.templateScope = templateScope
         self.layoutState = layoutState
         self.eventService = eventService
     }
 
     // MARK: - Data Access
 
+    private var offer: OfferModel? {
+        templateScope?.offer ?? layoutState?.items[LayoutState.fullOfferKey] as? OfferModel
+    }
+
+    private var selectionKey: String {
+        templateScope?.dropdownSelectionKey ?? LayoutState.catalogDropdownSelectedIndexKey
+    }
+
     var catalogItemGroup: CatalogItemGroup? {
-        guard let offer = layoutState?.items[LayoutState.fullOfferKey] as? OfferModel else { return nil }
-        return offer.catalogItemGroup
+        offer?.catalogItemGroup
     }
 
     var catalogItems: [CatalogItem]? {
-        guard let offer = layoutState?.items[LayoutState.fullOfferKey] as? OfferModel else { return nil }
-        return offer.catalogItems
+        offer?.catalogItems
     }
 
     /// The attribute this dropdown is bound to.
@@ -95,7 +105,7 @@ class CatalogDropdownViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
     private var eligibleCatalogItemIds: Set<String> {
         guard let group = catalogItemGroup,
               let attributes = group.attributes,
-              let selections = layoutState?.items[LayoutState.catalogDropdownSelectedIndexKey] as? [Int: Int]
+              let selections = layoutState?.items[selectionKey] as? [Int: Int]
         else {
             // No constraints — all group items are eligible
             return Set(catalogItemGroup?.catalogItemIds ?? [])
@@ -177,15 +187,15 @@ class CatalogDropdownViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
     /// Selection state keyed by attribute index: `[attributeIndex: optionIndex]`
     var persistedSelectedIndex: Int? {
         get {
-            guard let dict = layoutState?.items[LayoutState.catalogDropdownSelectedIndexKey] as? [Int: Int] else {
+            guard let dict = layoutState?.items[selectionKey] as? [Int: Int] else {
                 return nil
             }
             return dict[attributeIndex]
         }
         set {
-            var dict = (layoutState?.items[LayoutState.catalogDropdownSelectedIndexKey] as? [Int: Int]) ?? [:]
+            var dict = (layoutState?.items[selectionKey] as? [Int: Int]) ?? [:]
             dict[attributeIndex] = newValue
-            layoutState?.items[LayoutState.catalogDropdownSelectedIndexKey] = dict
+            layoutState?.items[selectionKey] = dict
         }
     }
 
@@ -207,7 +217,7 @@ class CatalogDropdownViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
 
         // Resolve the active catalog item from the intersection of all selections
         if let resolvedItem = resolveActiveCatalogItem() {
-            layoutState?.items[LayoutState.activeCatalogItemKey] = resolvedItem
+            layoutState?.publishActiveCatalogItem(resolvedItem, scopeId: templateScope?.id)
         }
 
         // Signal the selection, scoped to the catalog item behind the chosen option.
@@ -227,7 +237,7 @@ class CatalogDropdownViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
     private func resolveActiveCatalogItem() -> CatalogItem? {
         guard let group = catalogItemGroup,
               let attributes = group.attributes,
-              let selections = layoutState?.items[LayoutState.catalogDropdownSelectedIndexKey] as? [Int: Int],
+              let selections = layoutState?.items[selectionKey] as? [Int: Int],
               let items = catalogItems
         else { return nil }
 

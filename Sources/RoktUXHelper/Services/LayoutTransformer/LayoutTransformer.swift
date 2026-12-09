@@ -117,7 +117,25 @@ where CreativeSyntaxMapper.Context == CreativeContext,
     /// Pulls `transactionData` off the active offer (if any) so text mappers can resolve
     /// `%^DATA.transactionData.*^%` placeholders for order summaries / shipping cards.
     private var activeTransactionData: TransactionData? {
-        (layoutState.items[LayoutState.fullOfferKey] as? OfferModel)?.transactionData
+        activeOffer?.transactionData
+    }
+
+    /// The offer whose catalog template is being built, else the last offer stored in layout state.
+    private var activeOffer: OfferModel? {
+        layoutState.catalogTemplateScope?.offer ?? layoutState.items[LayoutState.fullOfferKey] as? OfferModel
+    }
+
+    /// The offer a catalog node belongs to: the template being built, else the offer slot it sits in.
+    private func catalogScope(for context: Context) -> CatalogTemplateScope? {
+        if let scope = layoutState.catalogTemplateScope { return scope }
+        switch context {
+        case .inner(.generic(.some(let offer), let offerIndex)),
+             .inner(.positive(let offer, let offerIndex)),
+             .inner(.negative(let offer, let offerIndex)):
+            return CatalogTemplateScope(offer: offer, offerIndex: offerIndex)
+        default:
+            return nil
+        }
     }
 
     private func transactionData(for context: Context) -> TransactionData? {
@@ -425,7 +443,8 @@ where CreativeSyntaxMapper.Context == CreativeContext,
 
     func getCatalogDropdown(
         model: CatalogDropdownModel<WhenPredicate>,
-        attributeIndex: Int = 0
+        attributeIndex: Int = 0,
+        context: Context? = nil
     ) throws -> CatalogDropdownViewModel {
         let elements = model.styles?.elements
         let ownStyles = try StyleTransformer.updatedStyles(elements?.own)
@@ -447,6 +466,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
             validatorFieldConfig: model.validatorFieldConfig,
             a11yLabel: model.a11yLabel,
             attributeIndex: attributeIndex,
+            templateScope: context.flatMap(catalogScope(for:)) ?? layoutState.catalogTemplateScope,
             layoutState: layoutState,
             eventService: eventService
         )
@@ -475,8 +495,10 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         // Extract images from the catalog item in context
         var images: [DataImageViewModel] = []
         var galleryItemContext: CatalogItemContext?
+        var galleryItem: CatalogItem?
         switch context {
         case let .inner(.addToCart(catalogItem)):
+            galleryItem = catalogItem
             galleryItemContext = catalogItemContext(for: catalogItem, offerIndex: nil)
             images = catalogItem.images
                 .sorted { $0.key < $1.key }
@@ -492,6 +514,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
                 .inner(.negative(let offer, _)),
                 .inner(.positive(let offer, _)):
             if let catalogItem = offer.catalogItems?.first {
+                galleryItem = catalogItem
                 galleryItemContext = catalogItemContext(for: catalogItem, offerIndex: context.offerIndex)
                 images = catalogItem.images
                     .sorted { $0.key < $1.key }
@@ -529,7 +552,8 @@ where CreativeSyntaxMapper.Context == CreativeContext,
             globalBreakPoints: layoutPlugin.breakpoints,
             offers: slotOffers,
             catalogItemContext: galleryItemContext,
-            predicateOfferIndex: context.offerIndex ?? galleryItemContext?.offerIndex
+            predicateOfferIndex: context.offerIndex ?? galleryItemContext?.offerIndex,
+            catalogItem: galleryItem
         )
     }
 
@@ -560,8 +584,9 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         layoutState.nextCatalogDropdownAttributeIndex = 0
 
         // Set the first catalog item as active and store the full offer
+        let templateScope = CatalogTemplateScope(offer: offer, offerIndex: context.offerIndex)
         if let firstCatalogItem = offer.catalogItems?.first {
-            layoutState.items[LayoutState.activeCatalogItemKey] = firstCatalogItem
+            layoutState.publishActiveCatalogItem(firstCatalogItem, scopeId: templateScope.id)
         }
         layoutState.items[LayoutState.fullOfferKey] = offer
 
@@ -571,6 +596,9 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         // across rebuilds, then transforms the template for one catalog item.
         let buildTemplate: (CatalogItem) throws -> [LayoutSchemaViewModel] = { catalogItem in
             self.layoutState.nextCatalogDropdownAttributeIndex = 0
+            let enclosingScope = self.layoutState.catalogTemplateScope
+            self.layoutState.catalogTemplateScope = templateScope
+            defer { self.layoutState.catalogTemplateScope = enclosingScope }
             switch model.template {
             case .column(let templateModel):
                 let transformedChildren = try self.transformChildren(
@@ -604,6 +632,9 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         // Rebuilds at render time, on the main thread, long after `transform()` returned, so this
         // descent needs a wide stack of its own. It must not throw: there is already a rendered
         // tree, and keeping it is better than tearing down a working layout.
+        // The view model only ever hands this its offer's own items: the layout budget charged
+        // the template against those, not against whatever another slot or dropdown published.
+        let ownedItems = offer.catalogItems ?? []
         let childBuilder: (CatalogItem) -> [LayoutSchemaViewModel]? = { catalogItem in
             try? WideStack.run(named: "com.rokt.layout-transform") { try buildTemplate(catalogItem) }
         }
@@ -611,13 +642,15 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         // The initial build runs inside the transform's own wide-stack thread, so it needs no
         // second one — and it propagates, so a template that breaches the depth bound surfaces as
         // a LayoutFailure instead of rendering as an empty collection.
-        let initialChildren = try offer.catalogItems?.first.map(buildTemplate) ?? []
+        let initialChildren = try ownedItems.first.map(buildTemplate) ?? []
 
         return CatalogCombinedCollectionViewModel(
             children: initialChildren,
             defaultStyle: updateStyles.compactMap { $0.default },
             layoutState: layoutState,
             eventService: eventService,
+            ownedItems: ownedItems,
+            scopeId: templateScope.id,
             childBuilder: childBuilder
         )
     }
@@ -631,7 +664,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
             throw LayoutTransformerError.InvalidMapping()
         }
 
-        let transactionData = (layoutState.items[LayoutState.fullOfferKey] as? OfferModel)?.transactionData
+        let transactionData = activeTransactionData
         let updateStyles = try StyleTransformer.updatedStyles(model.styles?.elements?.own)
         return CatalogDevicePayButtonViewModel(
             catalogItem: catalogItem,
