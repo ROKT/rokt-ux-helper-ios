@@ -83,6 +83,6 @@ Do not represent a supported configuration as the approved default appearance. R
 
 The Example's local helper reference is intentional. If you also use a local schema or a consuming SDK checkout, record every revision and dirty override. Keep development-only package paths and fixtures out of release commits. Do not silently edit a colleague's checkout to satisfy resolution.
 
-Before release acceptance, repeat validation with the intended published dependency versions through both supported package managers. A Git tag does not prove CocoaPods availability, and a successful local override does not prove the published dependency graph. Follow [the schema update checklist](../README.md#how-to-update-the-layouts-schema-file).
+Verify new Rokt UX Helper releases with Swift Package Manager. Resolve the published release tag and intended dependency versions without local overrides. Use CocoaPods only to check previously published pod versions or development compatibility, such as linting the podspec. New releases are not published to CocoaPods. See [the release guide](../RELEASING.md).
 
 Use [the validation record](../TESTING.md#validation-record) to hand off exact evidence. Physical-device, minimum-supported-OS, VoiceOver, Dynamic Type, and final visual acceptance remain separate from simulator/component results. Review every screenshot, recording, log, and report before sharing it publicly.

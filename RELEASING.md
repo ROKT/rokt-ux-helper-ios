@@ -7,7 +7,8 @@ workflow.
 The draft workflow updates `VERSION`, `RoktUXHelper.podspec`, and
 `CHANGELOG.md`, then opens a release PR. After that PR is reviewed, tested, and
 merged, the publish workflow creates the GitHub release and tag used by Swift
-Package Manager, then publishes the podspec to CocoaPods.
+Package Manager. The podspec stays in the repository for existing integrations,
+but the workflow no longer publishes new versions to CocoaPods.
 
 `Release – Draft` offers `patch`, `minor`, and `major` version bumps from `main`.
 Maintenance branches accept `patch` only.
@@ -25,8 +26,8 @@ line:
 6. Merge the release PR after checks pass.
 
 When the release PR is merged to `main`, "Release – Publish" creates the GitHub
-release, tags the commit, and publishes `RoktUXHelper.podspec` to CocoaPods.
-Stable releases from `main` are marked as GitHub "Latest".
+release and tags the commit. Stable releases from `main` are marked as GitHub
+"Latest".
 
 ## Maintenance patch releases
 
@@ -47,9 +48,9 @@ to the deployment branches of the `release` environment (Settings › Environmen
 or "Release – Publish" cannot publish from it. Do not add a pattern such as
 `maintenance/*`: any branch it matches could publish.
 
-If the branch is cut from a release that predates the `release` environment (see
-[Workflow behavior](#workflow-behavior)), cherry-pick the `release-publish.yml`
-change onto it before releasing, or the CocoaPods publish step has no trunk token.
+If an older maintenance branch does not use the `release` environment or still
+attempts to publish to CocoaPods, bring the current `release-publish.yml` to that
+branch before releasing.
 
 To release a patch from that maintenance line:
 
@@ -62,9 +63,8 @@ To release a patch from that maintenance line:
 6. Merge the release PR back into the maintenance branch.
 
 When the release PR is merged to `maintenance/*`, "Release – Publish" creates
-the GitHub release, tags the commit, and publishes the patch podspec to
-CocoaPods. Maintenance releases are not marked as GitHub "Latest"; only stable
-releases from `main` update the latest release badge.
+the GitHub release and tags the commit. Maintenance releases are not marked as
+GitHub "Latest"; only stable releases from `main` update the latest release badge.
 
 ## Workflow behavior
 
@@ -77,9 +77,8 @@ PRs. Merge changes into the intended base branch before running it.
 `Release – Publish` runs only when `VERSION` changes on `main` or
 `maintenance/*`, and it ignores branch create/delete push events.
 
-`Release – Publish` runs its jobs in the `release` GitHub environment, which
-holds the `COCOAPODS_TRUNK_TOKEN` secret and only allows deployments from `main`
-and maintenance branches listed by exact name.
+`Release – Publish` runs in the `release` GitHub environment, which only allows
+deployments from `main` and maintenance branches listed by exact name.
 
 Snapshot builds are not part of this repository's release flow. Publishing is
 tied to versioned releases.

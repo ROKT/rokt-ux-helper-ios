@@ -36,17 +36,6 @@ jobs:
       - name: Trunk Check
         uses: trunk-io/trunk-action@e1234e67a86010d61ddac8d8ebf4b783e2ffd2fa # v2.0.0
 
-  podspec-lint:
-    runs-on: ${{ vars.CI_MACOS_RUNNER || 'macos-latest' }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Lint podspec
-        run: pod lib lint RoktUXHelper.podspec --allow-warnings --verbose
-
   unit-test:
     runs-on: ${{ vars.CI_MACOS_RUNNER || 'macos-latest' }}
     steps:
@@ -177,7 +166,7 @@ jobs:
     if: >
       github.event_name == 'pull_request' &&
       github.event.pull_request.draft == false
-    needs: [trunk-check, unit-test, podspec-lint, frame-budget]
+    needs: [trunk-check, unit-test, frame-budget]
     name: Notify GChat
     uses: ROKT/rokt-workflows/.github/workflows/oss_pr_opened_notification.yml@1859338d7c2c2b873233505c751acbf09fb218d5 # main
     secrets:
