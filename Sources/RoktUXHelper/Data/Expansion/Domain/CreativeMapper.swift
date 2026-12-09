@@ -43,21 +43,15 @@ struct CreativeMapper<Extractor: DataExtracting>: SyntaxMapping where Extractor.
         case .richText(let textModel):
             let originalText = textModel.value ?? ""
 
-            let transformedText = resolveDataExpansion(
-                originalText,
-                context: context
-            )
-
-            textModel.updateDataBinding(dataBinding: .value(transformedText))
+            let expansion = resolveDataExpansion(originalText, context: context)
+            textModel.updateDataBinding(dataBinding: .value(expansion.text))
+            textModel.reportExpansionTruncation(expansion.truncation)
         case .basicText(let textModel):
             let originalText = textModel.value ?? ""
 
-            let transformedText = resolveDataExpansion(
-                originalText,
-                context: context
-            )
-
-            textModel.updateDataBinding(dataBinding: .value(transformedText))
+            let expansion = resolveDataExpansion(originalText, context: context)
+            textModel.updateDataBinding(dataBinding: .value(expansion.text))
+            textModel.reportExpansionTruncation(expansion.truncation)
         case .progressIndicator(let indicatorModel):
             guard let updatedText = try? extractor.extractDataRepresentedBy(
                 String.self,
@@ -71,67 +65,26 @@ struct CreativeMapper<Extractor: DataExtracting>: SyntaxMapping where Extractor.
         }
     }
 
-    private func resolveDataExpansion(_ fullText: String, context: CreativeContext) -> String {
+    private func resolveDataExpansion(_ fullText: String, context: CreativeContext) -> BNFExpander.Result {
         do {
             guard let offerModel = context.offerModel else { throw LayoutTransformerError.InvalidSyntaxMapping() }
-            let placeholdersToResolved = try placeholdersToResolvedValues(fullText,
-                                                                          responseKey: context.creativeResponse,
-                                                                          dataSource: offerModel)
-
-            var transformedText = fullText
-
-            placeholdersToResolved.forEach {
-                let keyWithDelimiters = BNFSeparator.startDelimiter.rawValue + $0 + BNFSeparator.endDelimiter.rawValue
-                transformedText = transformedText.replacingOccurrences(of: keyWithDelimiters, with: $1)
+            guard let regex = BNFExpander.standardRegex else { return BNFExpander.Result(text: fullText, truncation: nil) }
+            return try BNFExpander.expand(fullText, matching: regex, replaceAfterUnresolvedOverlap: true) { token in
+                // Only resolve placeholders this mapper owns; leave others (catalog, transactionData,
+                // DATA.catalogRuntime) intact for subsequent mappers / reactive resolution.
+                guard chainBelongsToCreativeMapper(token.chain) else { return nil }
+                let resolved = try extractor.extractDataRepresentedBy(
+                    String.self,
+                    propertyChain: token.chain,
+                    responseKey: context.creativeResponse?.rawValue,
+                    from: offerModel
+                )
+                guard case .value(let value) = resolved else { return nil }
+                return value
             }
-
-            return transformedText
         } catch {
-            return ""
+            return BNFExpander.Result(text: "", truncation: nil)
         }
-    }
-
-    // return type is a hashmap of placeholders to their resolved values
-    private func placeholdersToResolvedValues(
-        _ fullText: String,
-        responseKey: BNFNamespace.CreativeResponseKey?,
-        dataSource: OfferModel
-    ) throws -> [String: String] {
-        // given fullText = "Hello %^DATA.creativeCopy.someValue1^ AND %^DATA.creativeCopy.someValue2^%"
-        var placeHolderToResolvedValue: [String: String] = [:]
-
-        let bnfRegexPattern = BNFPlaceholder.expression
-        let fullTextRange = NSRange(fullText.startIndex..<fullText.endIndex, in: fullText)
-
-        guard let regexCheck = try? NSRegularExpression(pattern: bnfRegexPattern) else { return [:] }
-
-        // [DATA.creativeCopy.someValue1, DATA.creativeCopy.someValue2]
-        let bnfMatches = regexCheck.matches(in: fullText, options: [], range: fullTextRange)
-
-        for match in bnfMatches {
-            guard let swiftRange = Range(match.range, in: fullText) else { continue }
-
-            // DATA.creativeCopy.someValue1, DATA.creativeCopy.someValue2
-            let chainOfValues = String(fullText[swiftRange])
-
-            // Only resolve placeholders this mapper owns; leave others (catalog, transactionData,
-            // DATA.catalogRuntime) intact for subsequent mappers / reactive resolution.
-            guard chainBelongsToCreativeMapper(chainOfValues) else { continue }
-
-            let resolvedDataBinding = try extractor.extractDataRepresentedBy(
-                String.self,
-                propertyChain: chainOfValues,
-                responseKey: responseKey?.rawValue,
-                from: dataSource
-            )
-
-            guard case .value(let resolvedValue) = resolvedDataBinding else { continue }
-
-            // [DATA.creativeCopy.someValue1: "some-value1", DATA.creativeCopy.someValue2: "some-value2"]
-            placeHolderToResolvedValue[chainOfValues] = resolvedValue
-        }
-
-        return placeHolderToResolvedValue
     }
 
     private func chainBelongsToCreativeMapper(_ chain: String) -> Bool {

@@ -181,4 +181,31 @@ final class OrphanedPlaceholderResolverTests: XCTestCase {
 
         XCTAssertNil(OrphanedPlaceholderResolver.resolve(text: text))
     }
+
+    // MARK: - Expansion bounds
+
+    func test_exceedingPlaceholderCountCap_keepsResolvedPrefixAndReportsIt() {
+        let text = Array(
+            repeating: "%^DATA.creativeLink.foo | ok^%",
+            count: BNFExpansionLimits.maxPlaceholderCount + 1
+        ).joined(separator: " ")
+
+        let result = OrphanedPlaceholderResolver.expand(text: text)
+
+        XCTAssertEqual(
+            result?.text,
+            Array(repeating: "ok", count: BNFExpansionLimits.maxPlaceholderCount).joined(separator: " ") + " "
+        )
+        XCTAssertEqual(result?.truncation, .placeholderCount)
+    }
+
+    func test_fallbackLongerThanCap_isKeptBecauseTheTextDoesNotGrow() {
+        let fallback = String(repeating: "a", count: BNFExpansionLimits.maxExpandedLength + 1)
+        let text = "%^DATA.creativeLink.foo | \(fallback)^%"
+
+        let result = OrphanedPlaceholderResolver.expand(text: text)
+
+        XCTAssertEqual(result?.text, fallback)
+        XCTAssertNil(result?.truncation)
+    }
 }

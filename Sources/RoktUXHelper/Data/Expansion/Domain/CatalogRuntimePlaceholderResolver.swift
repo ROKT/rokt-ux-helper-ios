@@ -14,36 +14,29 @@ import Foundation
 /// transactionData, creative) can be handled by their own mappers.
 enum CatalogRuntimePlaceholderResolver {
 
-    private static let bnfRegex: NSRegularExpression? = {
-        try? NSRegularExpression(pattern: BNFPlaceholder.deferredExpression)
-    }()
+    private struct InvalidRuntimePlaceholder: Error {}
 
     static func resolve(text: String, catalogRuntimeData: [String: String]?) -> String {
-        guard let regex = bnfRegex else { return text }
-        let tokens = BNFTokenScanner.tokens(in: text, matching: regex)
-        guard !tokens.isEmpty else { return text }
+        expand(text: text, catalogRuntimeData: catalogRuntimeData).text
+    }
 
-        // Build replacements by walking the chain alternatives in order. Reverse-iterate,
-        // mutating right to left in UTF-16 units, so a not-yet-processed token's stored range is
-        // never touched by an earlier splice — including when a resolved value starts with a
-        // Unicode combining mark, which would merge into the preceding character and invalidate
-        // that range if this were done through Swift's grapheme-cluster-aware String APIs.
-        let result = NSMutableString(string: text)
+    /// `resolve(text:catalogRuntimeData:)` plus why the text was truncated, if it hit an expansion cap
+    /// (see `BNFExpander`).
+    static func expand(text: String, catalogRuntimeData: [String: String]?) -> BNFExpander.Result {
+        guard let regex = BNFExpander.deferredRegex else { return BNFExpander.Result(text: text, truncation: nil) }
         let prefix = BNFNamespace.dataCatalogRuntime.withNamespaceSeparator
-        for token in tokens.reversed() {
-            // Skip placeholders that don't reference DATA.catalogRuntime.* in any alternative.
-            guard token.chain.contains(prefix) else { continue }
-
-            guard let resolved = resolveChain(token.chain, prefix: prefix, runtimeData: catalogRuntimeData)
-            else { return "" }
-            // A token that overlaps its neighbor's delimiter is checked above but never spliced;
-            // its span stays in the result as literal text.
-            guard token.isSpliceable else { continue }
-            // Replace at the scanned position (a global string search would re-target the first
-            // identical token if the same placeholder appears multiple times).
-            result.replaceCharacters(in: token.tokenRange, with: resolved)
+        do {
+            return try BNFExpander.expand(text, matching: regex) { token in
+                // Skip placeholders that don't reference DATA.catalogRuntime.* in any alternative.
+                guard token.chain.contains(prefix) else { return nil }
+                guard let resolved = resolveChain(token.chain, prefix: prefix, runtimeData: catalogRuntimeData) else {
+                    throw InvalidRuntimePlaceholder()
+                }
+                return resolved
+            }
+        } catch {
+            return BNFExpander.Result(text: "", truncation: nil)
         }
-        return result as String
     }
 
     /// Walks the `|`-separated alternatives. For each `DATA.catalogRuntime.<key>` alternative,

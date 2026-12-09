@@ -247,6 +247,90 @@ final class CatalogMapperTests: XCTestCase {
         XCTAssertEqual(uiModel.boundValue, expectedValue)
     }
 
+    func test_basicText_singlePassResolution_doesNotReexpandResolvedPlaceholder() {
+        guard let catalogItem else {
+            XCTFail("No data source offer")
+            return
+        }
+        let mapper = CatalogMapper(extractor: StubCatalogExtractor { chain in
+            chain.contains("first") ? "%^DATA.catalogItem.second^%" : "EXPANDED"
+        })
+        let model = BasicTextViewModel(
+            value: "%^DATA.catalogItem.first^% %^DATA.catalogItem.second^%",
+            defaultStyle: nil,
+            pressedStyle: nil,
+            hoveredStyle: nil,
+            disabledStyle: nil,
+            layoutState: LayoutState(),
+            diagnosticService: nil
+        )
+
+        mapper.map(consumer: .basicText(model), context: catalogItem)
+        XCTAssertEqual(model.boundValue, "%^DATA.catalogItem.second^% EXPANDED")
+    }
+
+    func test_basicText_exceedingPlaceholderCountCap_keepsResolvedPrefix() {
+        guard let catalogItem else {
+            XCTFail("No data source offer")
+            return
+        }
+        let mapper = CatalogMapper(extractor: StubCatalogExtractor { _ in "v" })
+        let template = Array(
+            repeating: "%^DATA.catalogItem.title^%",
+            count: BNFExpansionLimits.maxPlaceholderCount + 1
+        ).joined(separator: " ")
+        let model = BasicTextViewModel(
+            value: template,
+            defaultStyle: nil,
+            pressedStyle: nil,
+            hoveredStyle: nil,
+            disabledStyle: nil,
+            layoutState: LayoutState(),
+            diagnosticService: nil
+        )
+
+        mapper.map(consumer: .basicText(model), context: catalogItem)
+        XCTAssertEqual(
+            model.boundValue,
+            Array(repeating: "v", count: BNFExpansionLimits.maxPlaceholderCount).joined(separator: " ") + " "
+        )
+    }
+
+    func test_basicText_exceedingExpandedLengthCap_truncatesToCap() {
+        guard let catalogItem else {
+            XCTFail("No data source offer")
+            return
+        }
+        let largeValue = String(repeating: "a", count: BNFExpansionLimits.maxExpandedLength + 1)
+        let mapper = CatalogMapper(extractor: StubCatalogExtractor { _ in largeValue })
+        let model = BasicTextViewModel(
+            value: "%^DATA.catalogItem.title^%",
+            defaultStyle: nil,
+            pressedStyle: nil,
+            hoveredStyle: nil,
+            disabledStyle: nil,
+            layoutState: LayoutState(),
+            diagnosticService: nil
+        )
+
+        mapper.map(consumer: .basicText(model), context: catalogItem)
+        XCTAssertEqual(model.boundValue, String(repeating: "a", count: BNFExpansionLimits.maxExpandedLength))
+    }
+
+}
+
+private struct StubCatalogExtractor: DataExtracting {
+    typealias MappingSource = CatalogItem
+    let resolver: (String) -> String
+
+    func extractDataRepresentedBy<T>(
+        _ type: T.Type,
+        propertyChain: String,
+        responseKey: String?,
+        from data: CatalogItem?
+    ) throws -> DataBinding<T> {
+        .value(resolver(propertyChain) as! T)
+    }
 }
 
 fileprivate extension RichTextModel {

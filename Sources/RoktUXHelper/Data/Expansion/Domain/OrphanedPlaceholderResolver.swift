@@ -16,16 +16,17 @@ import Foundation
 /// at finalize time without indicating a defect.
 enum OrphanedPlaceholderResolver {
 
-    private static let bnfRegex: NSRegularExpression? = {
-        try? NSRegularExpression(pattern: BNFPlaceholder.deferredExpression)
-    }()
+    private struct MandatoryOrphan: Error {}
 
     /// - Returns: the validated text with optional orphans replaced by their `|` defaults,
     ///   or `nil` if a mandatory orphan was found (caller should render an empty string).
     static func resolve(text: String) -> String? {
-        guard let regex = bnfRegex else { return text }
-        let tokens = BNFTokenScanner.tokens(in: text, matching: regex)
-        guard !tokens.isEmpty else { return text }
+        expand(text: text)?.text
+    }
+
+    /// `resolve(text:)` plus why the text was truncated, if it hit an expansion cap (see `BNFExpander`).
+    static func expand(text: String) -> BNFExpander.Result? {
+        guard let regex = BNFExpander.deferredRegex else { return BNFExpander.Result(text: text, truncation: nil) }
 
         let parser = PropertyChainDataParser()
         let deferredPrefixes = [
@@ -33,28 +34,18 @@ enum OrphanedPlaceholderResolver {
             BNFNamespace.state.withNamespaceSeparator
         ]
 
-        // Walk in reverse, mutating right to left in UTF-16 units, so a not-yet-processed token's
-        // stored range is never touched by an earlier splice — including when a `|` default
-        // starts with a Unicode combining mark, which would merge into the preceding character
-        // and invalidate that range if this were done through Swift's grapheme-cluster-aware
-        // String APIs.
-        let result = NSMutableString(string: text)
-        for token in tokens.reversed() {
-            if deferredPrefixes.contains(where: { token.chain.contains($0) }) { continue }
-
-            let parsed = parser.parse(propertyChain: token.chain)
-            guard let fallback = parsed.defaultValue else {
+        do {
+            return try BNFExpander.expand(text, matching: regex) { token in
+                if deferredPrefixes.contains(where: { token.chain.contains($0) }) { return nil }
                 // Mandatory and unresolved → fail-loud, even for a token that overlaps its
                 // neighbor's delimiter and so cannot itself be spliced (see BNFTokenScanner).
-                return nil
+                guard let fallback = parser.parse(propertyChain: token.chain).defaultValue else {
+                    throw MandatoryOrphan()
+                }
+                return fallback
             }
-            // A token that overlaps its neighbor's delimiter is checked above but never spliced;
-            // its span stays in the result as literal text.
-            guard token.isSpliceable else { continue }
-            // Replace at the scanned position (a global string search would re-target the first
-            // identical token if the same placeholder appears multiple times).
-            result.replaceCharacters(in: token.tokenRange, with: fallback)
+        } catch {
+            return nil
         }
-        return result as String
     }
 }

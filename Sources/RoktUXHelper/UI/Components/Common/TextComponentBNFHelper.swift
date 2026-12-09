@@ -1,23 +1,17 @@
 import SwiftUI
 
 class TextComponentBNFHelper {
-    // shared method for RichText and BasicText components to replace STATE placeholders
+    // shared method for RichText and BasicText components to replace STATE placeholders.
+    // Runs at render time on text the earlier passes already capped, so a truncation here is not reported.
     static func replaceStates(
         _ originalString: String,
         currentOffer: String,
         totalOffers: String
     ) -> String {
-        let placeholdersToResolved = statePlaceholdersToResolvedValues(
-            originalString, currentOffer: currentOffer, totalOffers: totalOffers)
-
-        var transformedText = originalString
-
-        placeholdersToResolved.forEach {
-            let keyWithDelimiters = BNFSeparator.startDelimiter.rawValue + $0 + BNFSeparator.endDelimiter.rawValue
-            transformedText = transformedText.replacingOccurrences(of: keyWithDelimiters, with: $1)
-        }
-
-        return transformedText
+        guard let regex = BNFExpander.standardRegex else { return originalString }
+        return BNFExpander.expand(originalString, matching: regex, replaceAfterUnresolvedOverlap: true) {
+            resolveState($0, currentOffer: currentOffer, totalOffers: totalOffers)
+        }.text
     }
 
     // replace STATE placeholders in attributed string
@@ -26,67 +20,17 @@ class TextComponentBNFHelper {
         currentOffer: String,
         totalOffers: String
     ) -> NSAttributedString {
-        guard let regex = try? NSRegularExpression(pattern: BNFPlaceholder.expression) else {
-            return originalString
-        }
-
-        let tokens = BNFTokenScanner.tokens(in: originalString.string, matching: regex)
-        guard !tokens.isEmpty else { return originalString }
-
-        let transformedText = originalString.mutableCopy() as! NSMutableAttributedString
-
-        // Reverse-iterate, splicing right to left, so replacing a later token's range never
-        // invalidates the stored range of a token not yet processed.
-        for token in tokens.reversed() {
-            guard PropertyChainDataParser().parse(propertyChain: token.chain).parseableChains.contains(where: {
-                $0.namespace == .state
-            }) else { continue }
-
-            let resolvedValue = resolveStateChain(
-                propertyChain: token.chain,
-                currentOfferString: currentOffer,
-                totalOffersString: totalOffers)
-
-            // A token that overlaps its neighbor's shared delimiter is never spliced; its span
-            // stays in the result as literal text, same as an unmatched chain would.
-            guard token.isSpliceable else { continue }
-
-            transformedText.replaceCharacters(in: token.tokenRange, with: resolvedValue)
-        }
-
-        return transformedText as NSAttributedString
+        guard let regex = BNFExpander.standardRegex else { return originalString }
+        return BNFExpander.expand(originalString, matching: regex) {
+            resolveState($0, currentOffer: currentOffer, totalOffers: totalOffers)
+        }.text
     }
 
-    private static func statePlaceholdersToResolvedValues(
-        _ originalString: String,
-        currentOffer: String,
-        totalOffers: String
-    ) -> [String: String] {
-        var placeHoldersToResolvedValues: [String: String] = [:]
-
-        let bnfRegexPattern = BNFPlaceholder.expression
-        let range = NSRange(originalString.startIndex..<originalString.endIndex, in: originalString)
-
-        guard let regexCheck = try? NSRegularExpression(pattern: bnfRegexPattern) else { return [:] }
-        let bnfMatches = regexCheck.matches(in: originalString, options: [], range: range)
-
-        for match in bnfMatches {
-            guard let swiftRange = Range(match.range, in: originalString) else { continue }
-
-            let chainOfValues = String(originalString[swiftRange])
-            guard PropertyChainDataParser().parse(propertyChain: chainOfValues).parseableChains.contains(where: {
-                $0.namespace == .state
-            }) else { continue }
-            let resolvedValue = resolveStateChain(
-                propertyChain: chainOfValues,
-                currentOfferString: currentOffer,
-                totalOffersString: totalOffers)
-
-            // e.g. [STATE.IndicatorPosition: "1", STATE.TotalOffers: "4"]
-            placeHoldersToResolvedValues[chainOfValues] = resolvedValue
-        }
-
-        return placeHoldersToResolvedValues
+    private static func resolveState(_ token: BNFTokenScanner.Token, currentOffer: String, totalOffers: String) -> String? {
+        guard PropertyChainDataParser().parse(propertyChain: token.chain).parseableChains.contains(where: {
+            $0.namespace == .state
+        }) else { return nil }
+        return resolveStateChain(propertyChain: token.chain, currentOfferString: currentOffer, totalOffersString: totalOffers)
     }
 
     private static func resolveStateChain(

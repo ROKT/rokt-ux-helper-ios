@@ -150,7 +150,8 @@ final class CreativeMapperTests: XCTestCase {
         // This is <b>%^DATA.creativeLink.privacyPolicy^%</b> and that is <u>%^DATA.creativeLink.termsAndConditions^%</u>
         assertRichTextDataExpansion(
             childIndex: 15,
-            expectedValue: "This is <b><a href=\"https://rokt.com\" target=\"_blank\">Privacy Policy Link</a></b> and that is <u><a href=\"https://rokt.com\" target=\"_blank\">Terms And Conditions</a></u>"
+            expectedValue: "This is <b><a href=\"https://rokt.com\" target=\"_blank\">Privacy Policy Link</a></b> and that is "
+                + "<u><a href=\"https://rokt.com\" target=\"_blank\">Terms And Conditions</a></u>"
         )
     }
 
@@ -280,6 +281,90 @@ final class CreativeMapperTests: XCTestCase {
         XCTAssertEqual(uiModel.boundValue, expectedValue)
     }
 
+    func test_basicText_singlePassResolution_doesNotReexpandResolvedPlaceholder() {
+        guard let firstOffer else {
+            XCTFail("No data source offer")
+            return
+        }
+        let mapper = CreativeMapper(extractor: StubCreativeExtractor { chain in
+            chain.contains("first") ? "%^DATA.creativeCopy.second^%" : "EXPANDED"
+        })
+        let model = BasicTextViewModel(
+            value: "%^DATA.creativeCopy.first^% %^DATA.creativeCopy.second^%",
+            defaultStyle: nil,
+            pressedStyle: nil,
+            hoveredStyle: nil,
+            disabledStyle: nil,
+            layoutState: LayoutState(),
+            diagnosticService: nil
+        )
+
+        mapper.map(consumer: .basicText(model), context: .generic(firstOffer))
+        XCTAssertEqual(model.boundValue, "%^DATA.creativeCopy.second^% EXPANDED")
+    }
+
+    func test_basicText_exceedingPlaceholderCountCap_keepsResolvedPrefix() {
+        guard let firstOffer else {
+            XCTFail("No data source offer")
+            return
+        }
+        let mapper = CreativeMapper(extractor: StubCreativeExtractor { _ in "v" })
+        let template = Array(
+            repeating: "%^DATA.creativeCopy.title^%",
+            count: BNFExpansionLimits.maxPlaceholderCount + 1
+        ).joined(separator: " ")
+        let model = BasicTextViewModel(
+            value: template,
+            defaultStyle: nil,
+            pressedStyle: nil,
+            hoveredStyle: nil,
+            disabledStyle: nil,
+            layoutState: LayoutState(),
+            diagnosticService: nil
+        )
+
+        mapper.map(consumer: .basicText(model), context: .generic(firstOffer))
+        XCTAssertEqual(
+            model.boundValue,
+            Array(repeating: "v", count: BNFExpansionLimits.maxPlaceholderCount).joined(separator: " ") + " "
+        )
+    }
+
+    func test_basicText_exceedingExpandedLengthCap_truncatesToCap() {
+        guard let firstOffer else {
+            XCTFail("No data source offer")
+            return
+        }
+        let largeValue = String(repeating: "a", count: BNFExpansionLimits.maxExpandedLength + 1)
+        let mapper = CreativeMapper(extractor: StubCreativeExtractor { _ in largeValue })
+        let model = BasicTextViewModel(
+            value: "%^DATA.creativeCopy.title^%",
+            defaultStyle: nil,
+            pressedStyle: nil,
+            hoveredStyle: nil,
+            disabledStyle: nil,
+            layoutState: LayoutState(),
+            diagnosticService: nil
+        )
+
+        mapper.map(consumer: .basicText(model), context: .generic(firstOffer))
+        XCTAssertEqual(model.boundValue, String(repeating: "a", count: BNFExpansionLimits.maxExpandedLength))
+    }
+
+}
+
+private struct StubCreativeExtractor: DataExtracting {
+    typealias MappingSource = OfferModel
+    let resolver: (String) -> String
+
+    func extractDataRepresentedBy<T>(
+        _ type: T.Type,
+        propertyChain: String,
+        responseKey: String?,
+        from data: OfferModel?
+    ) throws -> DataBinding<T> {
+        .value(resolver(propertyChain) as! T)
+    }
 }
 
 @available(iOS 15, *)

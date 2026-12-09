@@ -10,6 +10,7 @@ class RichTextViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAda
     // Post-mapper text retained as the template for reactive `%^DATA.catalogRuntime.<key>^%`
     // resolution. See `BasicTextViewModel` for the same pattern.
     private var postMapperTemplate: String?
+    private var hasReportedTruncation = false
     // this closure performs the STATE-based data expansion (eg. progress indicator component owning a rich text child)
     private var stateDataExpansionClosure: ((String?) -> String?)?
     private weak var eventService: EventDiagnosticServicing?
@@ -145,10 +146,20 @@ class RichTextViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAda
     }
 
     private func applyCatalogRuntimeResolution(to text: String) -> String {
-        CatalogRuntimePlaceholderResolver.resolve(
+        let expansion = CatalogRuntimePlaceholderResolver.expand(
             text: text,
             catalogRuntimeData: layoutState?.items[LayoutState.catalogRuntimeDataKey] as? [String: String]
         )
+        reportExpansionTruncation(expansion.truncation)
+        return expansion.text
+    }
+
+    /// Sends one diagnostic per text node the first time any expansion pass truncates it, so a
+    /// node re-resolved on every layout-state change does not repeat the event.
+    func reportExpansionTruncation(_ truncation: BNFExpander.Truncation?) {
+        guard let truncation, !hasReportedTruncation else { return }
+        hasReportedTruncation = true
+        BNFExpander.reportTruncation(truncation, to: eventService)
     }
 
     /// Called by the layout transformer after every mapper has had its turn. Substitutes
@@ -157,13 +168,14 @@ class RichTextViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAda
     /// `STATE.*`) are left intact.
     func finalizePlaceholders() {
         guard let template = postMapperTemplate else { return }
-        guard let validated = OrphanedPlaceholderResolver.resolve(text: template) else {
+        guard let expansion = OrphanedPlaceholderResolver.expand(text: template) else {
             postMapperTemplate = ""
             boundValue = ""
             return
         }
-        postMapperTemplate = validated
-        boundValue = applyCatalogRuntimeResolution(to: validated)
+        reportExpansionTruncation(expansion.truncation)
+        postMapperTemplate = expansion.text
+        boundValue = applyCatalogRuntimeResolution(to: expansion.text)
     }
 
     // only runs if the DataBinding is STATE. this is where we do a STATE operation (eg. adding + 1)

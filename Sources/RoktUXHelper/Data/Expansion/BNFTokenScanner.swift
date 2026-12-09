@@ -12,10 +12,16 @@ enum BNFTokenScanner {
         let tokenRange: NSRange
         /// False when this token's span overlaps the previous token's — two placeholders sharing
         /// a delimiter character, since the pattern's delimiters are lookarounds and are not
-        /// consumed. Splicing a non-spliceable token's range is not safe (see `tokens(in:matching:)`),
-        /// but its `chain` is still a real placeholder: a caller must still evaluate it — for
-        /// example, to fail loud on a mandatory placeholder — rather than discarding it unseen.
+        /// consumed. The default splice policy reserves the shared character for the earlier token.
+        /// The overlapping chain must still be evaluated so a mandatory placeholder can fail loud.
         let isSpliceable: Bool
+    }
+
+    struct Scan {
+        /// At most `limit` tokens, in reading order.
+        let tokens: [Token]
+        /// UTF-16 cutoff that preserves the last retained token's delimiter, if the count exceeds `limit`.
+        let overflowLocation: Int?
     }
 
     /// - Returns: every token `regex` matches in `text`, in reading order.
@@ -24,21 +30,36 @@ enum BNFTokenScanner {
     /// one token can also open the next: `%^a^%^b^%` matches twice over spans that share that
     /// character. Splicing both would combine overlapping ranges of a string whose length changes
     /// as it is edited, so only the first of an overlapping pair is `isSpliceable`. The rest of
-    /// that pair is still returned: a caller must not replace its range, but must not silently
-    /// drop it either, since its chain can still be a mandatory placeholder that has to fail loud.
+    /// that pair is still returned so callers can validate it or use an unconsumed delimiter.
     static func tokens(in text: String, matching regex: NSRegularExpression) -> [Token] {
+        scan(text, matching: regex, limit: .max).tokens
+    }
+
+    /// Returns at most `limit` tokens and stops matching as soon as one more is found, so the
+    /// cost of a scan is bounded by `limit` rather than by how many placeholders the text holds.
+    static func scan(_ text: String, matching regex: NSRegularExpression, limit: Int) -> Scan {
         let searchRange = NSRange(text.startIndex..<text.endIndex, in: text)
         let startLength = BNFSeparator.startDelimiter.utf16Count
         let endLength = BNFSeparator.endDelimiter.utf16Count
 
         var tokens: [Token] = []
         var nextSpliceableStart = 0
-        for match in regex.matches(in: text, options: [], range: searchRange) {
+        var overflowLocation: Int?
+
+        regex.enumerateMatches(in: text, options: [], range: searchRange) { match, _, stop in
+            guard let match else { return }
             let tokenRange = NSRange(location: match.range.location - startLength,
                                      length: match.range.length + startLength + endLength)
             guard NSMaxRange(tokenRange) <= searchRange.length,
                   let chainRange = Range(match.range, in: text)
-            else { continue }
+            else { return }
+
+            guard tokens.count < limit else {
+                let lastTokenEnd = tokens.last.map { NSMaxRange($0.tokenRange) } ?? 0
+                overflowLocation = max(tokenRange.location, lastTokenEnd)
+                stop.pointee = true
+                return
+            }
 
             let isSpliceable = tokenRange.location >= nextSpliceableStart
             if isSpliceable {
@@ -47,6 +68,7 @@ enum BNFTokenScanner {
 
             tokens.append(Token(chain: String(text[chainRange]), tokenRange: tokenRange, isSpliceable: isSpliceable))
         }
-        return tokens
+
+        return Scan(tokens: tokens, overflowLocation: overflowLocation)
     }
 }

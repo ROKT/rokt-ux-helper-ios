@@ -24,6 +24,7 @@ class BasicTextViewModel: Hashable, Identifiable, ObservableObject, DataBindingI
     // against the latest catalog-runtime dictionary so live values from the host SDK appear
     // without re-running the layout transformer.
     private var postMapperTemplate: String?
+    private var hasReportedTruncation = false
 
     // extracted data from `dataBinding` that's published externally
     @LazyPublished var boundValue = ""
@@ -171,10 +172,20 @@ class BasicTextViewModel: Hashable, Identifiable, ObservableObject, DataBindingI
     }
 
     private func applyCatalogRuntimeResolution(to text: String) -> String {
-        CatalogRuntimePlaceholderResolver.resolve(
+        let expansion = CatalogRuntimePlaceholderResolver.expand(
             text: text,
             catalogRuntimeData: layoutState?.items[LayoutState.catalogRuntimeDataKey] as? [String: String]
         )
+        reportExpansionTruncation(expansion.truncation)
+        return expansion.text
+    }
+
+    /// Sends one diagnostic per text node the first time any expansion pass truncates it, so a
+    /// node re-resolved on every layout-state change does not repeat the event.
+    func reportExpansionTruncation(_ truncation: BNFExpander.Truncation?) {
+        guard let truncation, !hasReportedTruncation else { return }
+        hasReportedTruncation = true
+        BNFExpander.reportTruncation(truncation, to: diagnosticService)
     }
 
     /// Called by the layout transformer after every mapper has had its turn. Substitutes
@@ -183,14 +194,15 @@ class BasicTextViewModel: Hashable, Identifiable, ObservableObject, DataBindingI
     /// `STATE.*`) are left intact.
     func finalizePlaceholders() {
         guard let template = postMapperTemplate else { return }
-        guard let validated = OrphanedPlaceholderResolver.resolve(text: template) else {
+        guard let expansion = OrphanedPlaceholderResolver.expand(text: template) else {
             postMapperTemplate = ""
             boundValue = ""
             updateBoundValueWithStyling()
             return
         }
-        postMapperTemplate = validated
-        boundValue = applyCatalogRuntimeResolution(to: validated)
+        reportExpansionTruncation(expansion.truncation)
+        postMapperTemplate = expansion.text
+        boundValue = applyCatalogRuntimeResolution(to: expansion.text)
         updateBoundValueWithStyling()
     }
 

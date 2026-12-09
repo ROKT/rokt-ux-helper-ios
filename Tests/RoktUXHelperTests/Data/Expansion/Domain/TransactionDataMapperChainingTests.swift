@@ -71,4 +71,106 @@ final class TransactionDataMapperChainingTests: XCTestCase {
         XCTAssertEqual(model.currentTemplateText, "",
                        "Empty post-mapper output must be preserved, not reverted to the raw template")
     }
+
+    func test_basicText_singlePassResolution_doesNotReexpandResolvedPlaceholder() {
+        let txData = TransactionData(
+            shippingAddress: nil,
+            billingAddress: nil,
+            paymentType: nil,
+            supportedPaymentMethods: nil,
+            isPartnerManagedPurchase: false,
+            partnerPaymentReference: nil,
+            confirmationRef: nil,
+            metadata: ["first": "%^DATA.transactionData.metadata.second^%", "second": "EXPANDED"]
+        )
+        let mapper = TransactionDataMapper(extractor: StubTransactionExtractor { chain in
+            chain.contains("first") ? "%^DATA.transactionData.metadata.second^%" : "EXPANDED"
+        })
+        let model = BasicTextViewModel(
+            value: "%^DATA.transactionData.metadata.first^% %^DATA.transactionData.metadata.second^%",
+            defaultStyle: nil,
+            pressedStyle: nil,
+            hoveredStyle: nil,
+            disabledStyle: nil,
+            layoutState: nil,
+            diagnosticService: nil
+        )
+
+        mapper.map(consumer: .basicText(model), context: txData)
+        XCTAssertEqual(model.currentTemplateText, "%^DATA.transactionData.metadata.second^% EXPANDED")
+    }
+
+    func test_basicText_exceedingPlaceholderCountCap_keepsResolvedPrefix() {
+        let txData = TransactionData(
+            shippingAddress: nil,
+            billingAddress: nil,
+            paymentType: nil,
+            supportedPaymentMethods: nil,
+            isPartnerManagedPurchase: false,
+            partnerPaymentReference: nil,
+            confirmationRef: nil,
+            metadata: ["k": "v"]
+        )
+        let mapper = TransactionDataMapper(extractor: StubTransactionExtractor { _ in "v" })
+        let template = Array(
+            repeating: "%^DATA.transactionData.metadata.k^%",
+            count: BNFExpansionLimits.maxPlaceholderCount + 1
+        ).joined(separator: " ")
+        let model = BasicTextViewModel(
+            value: template,
+            defaultStyle: nil,
+            pressedStyle: nil,
+            hoveredStyle: nil,
+            disabledStyle: nil,
+            layoutState: nil,
+            diagnosticService: nil
+        )
+
+        mapper.map(consumer: .basicText(model), context: txData)
+        XCTAssertEqual(
+            model.currentTemplateText,
+            Array(repeating: "v", count: BNFExpansionLimits.maxPlaceholderCount).joined(separator: " ") + " "
+        )
+    }
+
+    func test_basicText_exceedingExpandedLengthCap_truncatesToCap() {
+        let txData = TransactionData(
+            shippingAddress: nil,
+            billingAddress: nil,
+            paymentType: nil,
+            supportedPaymentMethods: nil,
+            isPartnerManagedPurchase: false,
+            partnerPaymentReference: nil,
+            confirmationRef: nil,
+            metadata: ["k": "v"]
+        )
+        let largeValue = String(repeating: "a", count: BNFExpansionLimits.maxExpandedLength + 1)
+        let mapper = TransactionDataMapper(extractor: StubTransactionExtractor { _ in largeValue })
+        let model = BasicTextViewModel(
+            value: "%^DATA.transactionData.metadata.k^%",
+            defaultStyle: nil,
+            pressedStyle: nil,
+            hoveredStyle: nil,
+            disabledStyle: nil,
+            layoutState: nil,
+            diagnosticService: nil
+        )
+
+        mapper.map(consumer: .basicText(model), context: txData)
+        XCTAssertEqual(model.currentTemplateText, String(repeating: "a", count: BNFExpansionLimits.maxExpandedLength))
+    }
+}
+
+private struct StubTransactionExtractor: DataExtracting {
+    typealias MappingSource = TransactionData
+    let resolver: (String) -> String
+
+    func extractDataRepresentedBy<T>(
+        _ type: T.Type,
+        propertyChain: String,
+        responseKey: String?,
+        from data: TransactionData?
+    ) throws -> DataBinding<T> {
+        .value(resolver(propertyChain) as! T)
+    }
 }
