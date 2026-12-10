@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.2.1] - 2026-12-10
+
+### Fixed
+
+- Publish layout state once per layout transform
+- Bound image carousel key matching and image lookup
+- Keep image carousel state with its offer
+- Bound placeholder expansion in one single pass and truncate instead of blanking
+- Rebuild a combined collection only from its own offer's items
+
+### Changed
+
+- Add a version bump script for releases
+- Remove Dependabot config from the private-source public mirrors
+- Retire CocoaPods lint and publishing
+- Drop CocoaPods steps from the README
+
 ## [2.2.0] - 2026-12-04
 
 ### Added
@@ -578,7 +595,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial implementation of UX Helper
 
-[unreleased]: https://github.com/ROKT/rokt-ux-helper-ios/compare/2.2.0...HEAD
+[unreleased]: https://github.com/ROKT/rokt-ux-helper-ios/compare/2.2.1...HEAD
+[2.2.1]: https://github.com/ROKT/rokt-ux-helper-ios/compare/2.2.0...2.2.1
 [2.2.0]: https://github.com/ROKT/rokt-ux-helper-ios/compare/2.1.6...2.2.0
 [2.1.6]: https://github.com/ROKT/rokt-ux-helper-ios/compare/2.1.5...2.1.6
 [2.1.5]: https://github.com/ROKT/rokt-ux-helper-ios/compare/2.1.4...2.1.5
