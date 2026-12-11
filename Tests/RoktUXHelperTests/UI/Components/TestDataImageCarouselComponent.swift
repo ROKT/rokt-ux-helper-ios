@@ -1,3 +1,4 @@
+import Combine
 import XCTest
 import SwiftUI
 import ViewInspector
@@ -73,6 +74,51 @@ extension ImageCarouselIndicatorViewModel {
 
 @available(iOS 15.0, *)
 final class TestDataImageCarouselComponent: XCTestCase {
+    func test_autoAdvanceDurationPreservesDisabledAndSupportedIntervals() {
+        let cases: [(input: Int32, expected: Int32)] = [(-100, 0), (0, 0), (499, 500), (500, 500), (3000, 3000)]
+
+        for (input, expected) in cases {
+            XCTAssertEqual(DataImageCarouselViewModel.mock(duration: input).duration, expected, "Duration: \(input)")
+        }
+    }
+
+    @MainActor
+    func test_scheduledAutoAdvanceUsesMinimumInterval() {
+        let model = DataImageCarouselViewModel.mock(images: [.mock(), .mock()], duration: 499)
+        let disabledModels: [DataImageCarouselViewModel] = [
+            .mock(images: [.mock(), .mock()], duration: 0),
+            .mock(images: [.mock(), .mock()], duration: -100),
+            .mock(images: [.mock()], duration: 500),
+            .mock(images: [], duration: 500)
+        ]
+        defer {
+            model.timer?.invalidate()
+            disabledModels.forEach { $0.timer?.invalidate() }
+        }
+        let timerStarted = expectation(description: "Auto-advance scheduled")
+        let subscription = model.$currentProgress.dropFirst().first(where: { $0 == 1 }).sink { _ in
+            // The progress update is published just before onAppear assigns the timer.
+            DispatchQueue.main.async {
+                XCTAssertEqual(model.timer?.timeInterval, 0.5)
+                XCTAssertEqual(model.timer?.isValid, true)
+                for disabledModel in disabledModels {
+                    XCTAssertNil(disabledModel.timer, "Disabled auto-advance must not schedule a timer")
+                }
+                timerStarted.fulfill()
+            }
+        }
+
+        // Any delayed startup for a disabled model would be queued before the enabled model's startup.
+        for disabledModel in disabledModels {
+            disabledModel.onAppear()
+            XCTAssertEqual(disabledModel.currentProgress, 1, "Disabled auto-advance must not reset progress")
+        }
+        model.onAppear()
+        withExtendedLifetime(subscription) {
+            wait(for: [timerStarted], timeout: 5)
+        }
+    }
+
     func test_slidePage_matchesProgress_afterCarouselReappears() {
         let model = DataImageCarouselViewModel.mock(images: [.mock(), .mock(), .mock()], duration: 400,
                                                     transition: .slideInOut(0.3))

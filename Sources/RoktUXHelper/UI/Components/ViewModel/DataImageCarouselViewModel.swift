@@ -9,6 +9,8 @@ class DataImageCarouselViewModel: Hashable, Identifiable, ObservableObject, Scre
         case fadeInOut(Double)
     }
 
+    private static let minimumAutoAdvanceDurationMs: Int32 = 500
+
     let id: UUID = UUID()
     let key: String
     let images: [CreativeImage]
@@ -21,7 +23,7 @@ class DataImageCarouselViewModel: Hashable, Identifiable, ObservableObject, Scre
     @Published var currentProgress: Int = 1
     @Published var pageIndex: Int = 0
 
-    private var timer: Timer?
+    private(set) var timer: Timer?
 
     let indicatorViewModel: ImageCarouselIndicatorViewModel?
 
@@ -42,7 +44,7 @@ class DataImageCarouselViewModel: Hashable, Identifiable, ObservableObject, Scre
          transition: Transition) {
         self.key = key
         self.images = images
-        self.duration = duration
+        self.duration = Self.normalizedDuration(duration)
         stylingProperties = ownStyle
         self.indicatorViewModel = indicatorViewModel
         self.layoutState = layoutState
@@ -55,6 +57,10 @@ class DataImageCarouselViewModel: Hashable, Identifiable, ObservableObject, Scre
 
     // Counts appearances, so a delayed stop can tell the carousel has come back since it left.
     private var appearances = 0
+
+    static func normalizedDuration(_ duration: Int32) -> Int32 {
+        duration > 0 ? max(duration, minimumAutoAdvanceDurationMs) : 0
+    }
 
     func onAppear() {
         appearances += 1

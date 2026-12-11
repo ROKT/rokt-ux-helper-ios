@@ -1185,11 +1185,12 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         let transition = dataImageCarouselModel.transition ?? .fadeInOut(CarouselFadeInOutTransitionSettings(speed: .medium))
         let indicators = dataImageCarouselModel.indicators ?? DataImageCarouselIndicators(show: true, activeIndicatorMode: .timer)
 
+        let duration = DataImageCarouselViewModel.normalizedDuration(dataImageCarouselModel.duration)
         let indicatorViewModel: ImageCarouselIndicatorViewModel?
         if indicators.show ?? true {
             indicatorViewModel = ImageCarouselIndicatorViewModel(
                 positions: carouselImages.count,
-                duration: dataImageCarouselModel.duration,
+                duration: duration,
                 stylingProperties: indicatorContainerStyle,
                 indicatorStyle: indicatorStyle,
                 seenIndicatorStyle: seenIndicatorStyle,
@@ -1203,7 +1204,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
 
         return DataImageCarouselViewModel(key: dataImageCarouselModel.imageKey,
                                           images: carouselImages,
-                                          duration: dataImageCarouselModel.duration,
+                                          duration: duration,
                                           ownStyle: ownStyle,
                                           indicatorViewModel: indicatorViewModel,
                                           layoutState: layoutState,

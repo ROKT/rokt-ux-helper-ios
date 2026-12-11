@@ -101,7 +101,7 @@ final class TestOneByOneDistributionComponent: XCTestCase {
         }
     }
 
-    func test_imageCarousel_runsWithItsOwnOffer_afterMovingToOfferWithFewerImages() {
+    func test_imageCarousel_runsWithItsOwnOffer_afterMovingToOfferWithFewerImages() throws {
         let firstCarousel = DataImageCarouselViewModel.mock(images: Array(repeating: .mock(), count: 4), duration: 50)
         let nextCarousel = DataImageCarouselViewModel.mock(images: [.mock(), .mock()], duration: 50)
         let (host, layoutState) = hostOneByOne(firstCarousel, nextCarousel)
@@ -109,17 +109,14 @@ final class TestOneByOneDistributionComponent: XCTestCase {
 
         // Leave the first carousel on an image the next offer does not have.
         waitUntil(firstCarousel, reaches: [4])
+        let firstTimer = try XCTUnwrap(firstCarousel.timer)
+        XCTAssertTrue(firstTimer.isValid)
         layoutState.actionCollection[.nextOffer](nil)
 
-        // The next carousel starts, advances through its images and wraps around.
+        // After the next carousel wraps, check that the old timer actually stopped.
         waitUntil(nextCarousel, reaches: [2, 1])
-        RunLoop.main.run(until: Date().addingTimeInterval(0.2))
-
-        let firstCarouselAdvanced = expectation(description: "The previous offer's carousel keeps advancing")
-        firstCarouselAdvanced.isInverted = true
-        let subscription = firstCarousel.$currentProgress.dropFirst().sink { _ in firstCarouselAdvanced.fulfill() }
-        wait(for: [firstCarouselAdvanced], timeout: 0.3)
-        subscription.cancel()
+        XCTAssertFalse(firstTimer.isValid)
+        XCTAssertFalse(firstCarousel.timer?.isValid ?? false)
     }
 
     func test_imageCarousel_staysInRange_afterMovingToOfferWithMoreImages() {

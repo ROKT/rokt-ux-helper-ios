@@ -564,6 +564,37 @@ final class TestLayoutTransformer: XCTestCase {
 
     // MARK: - GetDataImageCarousel
 
+    func test_getDataImageCarousel_usesSameMinimumIntervalForCarouselAndIndicator() throws {
+        let offer = get_offer_with_images(["carousel.1": .mock(), "carousel.2": .mock()])
+        let model = DataImageCarouselModel<WhenPredicate>(
+            styles: nil,
+            indicators: nil,
+            transition: nil,
+            imageKey: "carousel",
+            duration: 499,
+            a11yLabel: nil
+        )
+        let transformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
+
+        let carousel = try transformer.getDataImageCarousel(model, context: .inner(.generic(offer)))
+
+        XCTAssertEqual(carousel.duration, 500)
+        let indicator = try XCTUnwrap(carousel.indicatorViewModel?.rowViewModels.first)
+        let animations = (indicator.children ?? []).compactMap { branch -> (OrderableWhenCondition, AnimationStyle)? in
+            guard case .when(let state) = branch,
+                  case .customState(let predicate)? = state.predicates?.first,
+                  predicate.key == CustomStateIdentifiable.Keys.imageCarouselPosition.rawValue,
+                  case .row(let row)? = state.children?.first,
+                  case .row(let progress)? = row.children?.first,
+                  let animation = progress.animatableStyle else { return nil }
+            return (predicate.condition, animation)
+        }
+        XCTAssertEqual(animations.count, 1)
+        let (condition, animation) = try XCTUnwrap(animations.first)
+        XCTAssertEqual(condition, .is, "Only the active position should animate")
+        XCTAssertEqual(animation.duration, TimeInterval(carousel.duration)/1000.0)
+    }
+
     func test_getDataImageCarousel_withSingleKey_returnsMatchingImages() throws {
         // Arrange
         let image1 = CreativeImage(light: "https://rokt.com/carousel_1.png", dark: nil, alt: "alt1", title: nil)
