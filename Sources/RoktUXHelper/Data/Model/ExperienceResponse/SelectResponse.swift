@@ -151,9 +151,19 @@ enum SelectDecodeLimits {
     /// Every distribution node renders a copy of every slot's layout variant, so this bounds the outer
     /// layout's nodes plus, for each distribution node, the nodes of all slot layout variants. A slot's
     /// nodes count its catalog templates at least once and once per catalog item, one node per gallery image,
-    /// and one node per carousel image for each of the carousel's image key alternatives.
+    /// and one node per carousel image for each of the carousel's image key alternatives. Progress indicators
+    /// in both layouts count their page views in addition to the indicator node.
     /// Kept at one schema's cap because the synchronous transform's cost grows faster than its node count.
     static let maxExpandedLayoutNodeCount = 4_096
+    /// An internal decoder may request a stricter limit; the wire response cannot set it.
+    static let expandedLayoutNodeLimitKey = CodingUserInfoKey(rawValue: "RoktUXHelper.expandedLayoutNodeLimit")
+
+    static func expandedLayoutNodeLimit(for decoder: Decoder) -> Int {
+        guard let key = expandedLayoutNodeLimitKey,
+              let limit = decoder.userInfo[key] as? Int, limit > 0
+        else { return maxExpandedLayoutNodeCount }
+        return min(limit, maxExpandedLayoutNodeCount)
+    }
     /// UTF-8 bytes in an image carousel's `imageKey` (with its `|`-separated alternatives) or in a creative
     /// image key, which the carousel compares by substring.
     static let maxImageKeyLength = 256
@@ -162,7 +172,7 @@ enum SelectDecodeLimits {
         case slots
         case catalogItems
         case layoutNodes
-        case expandedLayoutNodes(count: Int, distributions: Int)
+        case expandedLayoutNodes(count: Int, distributions: Int, limit: Int = SelectDecodeLimits.maxExpandedLayoutNodeCount)
         case imageKey
 
         var description: String {
@@ -173,9 +183,9 @@ enum SelectDecodeLimits {
                 return "an offer with more than \(SelectDecodeLimits.maxCatalogItemCount) catalog items"
             case .layoutNodes:
                 return "a layout schema over \(SelectDecodeLimits.maxLayoutNodeCount) nodes"
-            case let .expandedLayoutNodes(count, distributions):
+            case let .expandedLayoutNodes(count, distributions, limit):
                 let source = distributions > 0 ? " over \(distributions) distribution nodes" : ""
-                return "\(count) expanded layout nodes\(source), above \(SelectDecodeLimits.maxExpandedLayoutNodeCount)"
+                return "\(count) expanded layout nodes\(source), above \(limit)"
             case .imageKey:
                 return "an image carousel with an image key over \(SelectDecodeLimits.maxImageKeyLength) bytes"
             }
@@ -201,7 +211,7 @@ struct SelectPluginConfig: Decodable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        var slotNodeCount = 0
+        var slotExpansions: [LayoutExpansion] = []
         // Defaults `slots` to an empty list when the key is absent or null.
         if container.contains(.slots), !(try container.decodeNil(forKey: .slots)) {
             var slotsContainer = try container.nestedUnkeyedContainer(forKey: .slots)
@@ -210,8 +220,11 @@ struct SelectPluginConfig: Decodable {
                 guard decodedSlots.count < SelectDecodeLimits.maxSlotCount else {
                     throw SelectDecodeLimits.Exceeded.slots
                 }
-                let slot = try slotsContainer.decode(SelectSlot.self)
-                slotNodeCount += slot.layoutVariant?.layoutVariantNodeCount ?? 0
+                var slot = try slotsContainer.decode(SelectSlot.self)
+                if let expansion = slot.layoutVariant?.layoutExpansion {
+                    slotExpansions.append(expansion)
+                    slot.layoutVariant?.layoutExpansion = nil
+                }
                 decodedSlots.append(slot)
             }
             slots = decodedSlots
@@ -220,16 +233,18 @@ struct SelectPluginConfig: Decodable {
         }
         instanceGuid = try container.decodeIfPresent(String.self, forKey: .instanceGuid)
         token = try container.decodeIfPresent(String.self, forKey: .token)
+        let nodeLimit = SelectDecodeLimits.expandedLayoutNodeLimit(for: decoder)
         outerLayoutSchema = try SelectSchemaParsing.decodeOuterLayoutSchema(from: container,
                                                                             forKey: .outerLayoutSchema,
-                                                                            slotNodeCount: slotNodeCount)
+                                                                            slotExpansions: slotExpansions,
+                                                                            nodeLimit: nodeLimit)
     }
 }
 
 @available(iOS 13, *)
 struct SelectSlot: Decodable {
     let instanceGuid: String?
-    let layoutVariant: SelectLayoutVariant?
+    var layoutVariant: SelectLayoutVariant?
     let offer: SelectOffer?
     let token: String?
 
@@ -261,8 +276,7 @@ struct SelectLayoutVariant {
     /// Parsed from the `layout_variant_schema` JSON string into the renderer's
     /// typed `LayoutSchemaModel`. Nullable.
     let layoutVariantSchema: LayoutSchemaModel?
-    /// Nodes the transform builds from `layoutVariantSchema` for the slot's offer, or 0 when it is absent.
-    let layoutVariantNodeCount: Int
+    var layoutExpansion: LayoutExpansion?
 
     enum CodingKeys: String, CodingKey {
         case layoutVariantId = "layout_variant_id"
@@ -278,7 +292,7 @@ struct SelectLayoutVariant {
                                                                         forKey: .layoutVariantSchema,
                                                                         offer: offer)
         layoutVariantSchema = variant?.schema
-        layoutVariantNodeCount = variant?.nodeCount ?? 0
+        layoutExpansion = variant?.expansion
     }
 }
 

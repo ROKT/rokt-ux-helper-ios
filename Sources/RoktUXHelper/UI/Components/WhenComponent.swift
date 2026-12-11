@@ -66,7 +66,7 @@ struct WhenComponent: View {
 
     var body: some View {
         Group {
-            if visible == true || shouldApply {
+            if (model.fadeOutDuration > 0 && visible == true) || shouldApply {
                 buildComponent()
             }
         }
@@ -108,6 +108,11 @@ struct WhenComponent: View {
     }
 
     private func transitionOut() {
+        guard model.fadeOutDuration > 0 else {
+            toggleTransition = false
+            visible = false
+            return
+        }
         if #available(iOS 17.0, *) {
             withAnimation(
                 .easeOut(duration: model.fadeOutDuration)) {

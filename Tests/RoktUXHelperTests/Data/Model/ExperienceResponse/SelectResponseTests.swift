@@ -153,6 +153,596 @@ final class SelectResponseTests: XCTestCase {
         }
     }
 
+    func test_charges_progress_pages_for_outer_and_slot_indicators() throws {
+        let slots = try [1, 2, 3].map { try layoutVariantSlot(progressIndicator(startPosition: $0)) }
+        let cases = [
+            ("OneByOneDistribution", [2], 12),
+            ("GroupedDistribution", [2], 12),
+            ("CarouselDistribution", [2], 12),
+            ("CarouselDistribution", [1], 15)
+        ]
+        for (type, widths, expected) in cases {
+            let outer: [String: Any] = [
+                "type": "Column",
+                "node": ["children": [distribution(type, viewableItems: widths), progressIndicator(startPosition: 0)]]
+            ]
+            let candidate = try placement("progress", slots: slots + [[:]], outerLayout: outer)
+            try assertPlacementBudget(candidate, expected: expected, distributions: 1)
+        }
+    }
+
+    func test_counts_grouped_page_after_omitting_missing_layouts() throws {
+        let marker = try layoutVariantSlot(progressIndicator(startPosition: 1))
+        let text = try layoutVariantSlot(["type": "BasicText", "node": ["value": "Example"]])
+        let outer = distribution("GroupedDistribution", viewableItems: [2])
+        let candidate = try placement("progress", slots: [marker, [:], marker, text], outerLayout: outer)
+
+        // The two-item page mounts both indicators after the missing layout is omitted.
+        try assertPlacementBudget(candidate, expected: 8, distributions: 1)
+    }
+
+    func test_paged_progress_budget_skips_indicators_before_start_page() throws {
+        let late = try layoutVariantSlot(progressIndicator(startPosition: 2))
+        let text = try layoutVariantSlot(["type": "BasicText", "node": ["value": "Example"]])
+        for type in ["GroupedDistribution", "OneByOneDistribution"] {
+            let beforeStart = try placement("progress", slots: [late, text, text], outerLayout: distribution(type))
+            let onStartPage = try placement("progress", slots: [text, late, text], outerLayout: distribution(type))
+            try assertPlacementBudget(beforeStart, expected: 4, distributions: 1)
+            try assertPlacementBudget(onStartPage, expected: 6, distributions: 1)
+        }
+    }
+
+    func test_carousel_progress_budget_uses_reachable_widths() throws {
+        let slotLayout: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [progressIndicator(startPosition: 33), progressIndicator(startPosition: 33)]]
+        ]
+        let slot = try layoutVariantSlot(slotLayout)
+        let slots = Array(repeating: slot, count: 64)
+        let widthTwo = try placement(
+            "progress",
+            slots: slots,
+            outerLayout: distribution("CarouselDistribution", viewableItems: [2])
+        )
+        let unreachableNarrow = try placement(
+            "progress",
+            slots: slots,
+            outerLayout: distribution("CarouselDistribution", viewableItems: [2, 1])
+        )
+        let reachableNarrow = try placement(
+            "progress",
+            slots: slots,
+            outerLayout: distribution("CarouselDistribution", viewableItems: [2, 1]),
+            breakpoints: ["wide": 400]
+        )
+
+        try assertPlacementBudget(widthTwo, expected: 193, distributions: 1)
+        try assertPlacementBudget(unreachableNarrow, expected: 193, distributions: 1)
+        let rejected = try decodePlacements([reachableNarrow, placement("valid")])
+        XCTAssertEqual(rejected.rejectedPlacements, [.expandedLayoutNodes(count: 4_289, distributions: 1)])
+    }
+
+    func test_grouped_progress_budget_counts_only_slots_on_the_same_page() throws {
+        let marker = try layoutVariantSlot(progressIndicator(startPosition: 1))
+        let text = try layoutVariantSlot(["type": "BasicText", "node": ["value": "Example"]])
+        let outer = distribution("GroupedDistribution", viewableItems: [2])
+        let candidate = try placement("progress", slots: [marker, text, marker, text, text], outerLayout: outer)
+
+        // Six layout nodes plus at most five markers. The two markers never mount together.
+        try assertPlacementBudget(candidate, expected: 11, distributions: 1)
+    }
+
+    func test_grouped_distribution_uses_only_reachable_breakpoint_widths() throws {
+        let marker = try layoutVariantSlot(progressIndicator(startPosition: 1))
+        let outer = distribution("GroupedDistribution", viewableItems: [1, 2, 1])
+        let slots = [marker, marker, marker]
+        let withoutBreakpoint = try placement("progress", slots: slots, outerLayout: outer)
+        let withBreakpoint = try placement("progress", slots: slots, outerLayout: outer, breakpoints: ["wide": 400])
+        let equalBreakpoints = ["wide": 400, "wider": 400]
+        let withEqualBreakpoints = try placement("progress", slots: slots, outerLayout: outer, breakpoints: equalBreakpoints)
+        let shortWidths = distribution("GroupedDistribution", viewableItems: [1, 2])
+        let withClampedWidth = try placement("progress", slots: slots, outerLayout: shortWidths, breakpoints: equalBreakpoints)
+
+        try assertPlacementBudget(withoutBreakpoint, expected: 7, distributions: 1)
+        try assertPlacementBudget(withBreakpoint, expected: 8, distributions: 1)
+        try assertPlacementBudget(withEqualBreakpoints, expected: 7, distributions: 1)
+        try assertPlacementBudget(withClampedWidth, expected: 8, distributions: 1)
+    }
+
+    func test_catalog_progress_markers_count_only_when_a_template_can_mount() throws {
+        let template: [String: Any] = ["type": "Column", "node": ["children": [progressIndicator(startPosition: 1)]]]
+        let outer = distribution("OneByOneDistribution")
+        let item: [String: Any] = ["instance_guid": "example-item", "title": "Example"]
+        for type in ["CatalogStackedCollection", "CatalogCombinedCollection"] {
+            let layout = catalog(type, template: template)
+            var slot = try layoutVariantSlot(layout)
+            let creative: [String: Any] = ["instance_guid": "example-creative"]
+            slot["offer"] = ["creative": creative, "catalog_items": [] as [[String: Any]]]
+            let empty = try placement("progress", slots: [slot], outerLayout: outer)
+            slot["offer"] = ["catalog_items": [item]]
+            let creativeLess = try placement("progress", slots: [slot], outerLayout: outer)
+            slot["offer"] = ["creative": creative, "catalog_items": [item]]
+            let populated = try placement("progress", slots: [slot], outerLayout: outer)
+
+            try assertPlacementBudget(empty, expected: 4, distributions: 1)
+            try assertPlacementBudget(creativeLess, expected: 4, distributions: 1)
+            try assertPlacementBudget(populated, expected: 5, distributions: 1)
+        }
+    }
+
+    func test_mutually_exclusive_when_branches_do_not_sum_progress_views() throws {
+        func whenBranch(_ predicate: [String: Any], child: [String: Any], fadeOutMs: Int? = nil) -> [String: Any] {
+            var node: [String: Any] = ["predicates": [predicate], "children": [child]]
+            if let fadeOutMs {
+                node["transition"] = ["outTransition": [["type": "FadeOut", "settings": ["duration": fadeOutMs]]]]
+            }
+            return ["type": "When", "node": node]
+        }
+        let slotLayout: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [progressIndicator(startPosition: 1), progressIndicator(startPosition: 1)]]
+        ]
+        let slots = try Array(repeating: layoutVariantSlot(slotLayout), count: 32)
+        let narrow = whenBranch(
+            ["type": "Breakpoint", "predicate": ["condition": "is-below", "value": "wide"]],
+            child: distribution("CarouselDistribution", viewableItems: [1])
+        )
+        let wide = whenBranch(
+            ["type": "Breakpoint", "predicate": ["condition": "is-above", "value": "wide"]],
+            child: distribution("CarouselDistribution", viewableItems: [1])
+        )
+        let notExact = whenBranch(
+            ["type": "Breakpoint", "predicate": ["condition": "is-not", "value": "wide"]],
+            child: distribution("CarouselDistribution", viewableItems: [1])
+        )
+        let fadingNarrow = whenBranch(
+            ["type": "Breakpoint", "predicate": ["condition": "is-below", "value": "wide"]],
+            child: distribution("CarouselDistribution", viewableItems: [1]),
+            fadeOutMs: 300
+        )
+        let exclusive = try placement(
+            "progress",
+            slots: slots,
+            outerLayout: ["type": "Column", "node": ["children": [narrow, wide]]],
+            breakpoints: ["wide": 400]
+        )
+        let overlapping = try placement(
+            "progress",
+            slots: slots,
+            outerLayout: ["type": "Column", "node": ["children": [narrow, notExact]]],
+            breakpoints: ["wide": 400]
+        )
+        let fadingOverlap = try placement(
+            "progress",
+            slots: slots,
+            outerLayout: ["type": "Column", "node": ["children": [fadingNarrow, wide]]],
+            breakpoints: ["wide": 400]
+        )
+
+        // 5 outer + 2 * 96 slot nodes + 2,048 progress views from whichever branch matches the width.
+        try assertPlacementBudget(exclusive, expected: 2_245, distributions: 2)
+        let rejected = try decodePlacements([overlapping, placement("valid")])
+        XCTAssertEqual(rejected.rejectedPlacements, [.expandedLayoutNodes(count: 4_293, distributions: 2)])
+        // A fade-out transition keeps the outgoing branch mounted alongside the incoming branch.
+        let rejectedFade = try decodePlacements([fadingOverlap, placement("valid")])
+        XCTAssertEqual(rejectedFade.rejectedPlacements, [.expandedLayoutNodes(count: 4_293, distributions: 2)])
+
+        let marker = try layoutVariantSlot(progressIndicator(startPosition: 1))
+        let light = whenBranch(
+            ["type": "DarkMode", "predicate": ["condition": "is", "value": false]],
+            child: distribution("OneByOneDistribution")
+        )
+        let dark = whenBranch(
+            ["type": "DarkMode", "predicate": ["condition": "is", "value": true]],
+            child: distribution("OneByOneDistribution")
+        )
+        let darkModePlacement = try placement(
+            "progress",
+            slots: [marker, marker],
+            outerLayout: ["type": "Column", "node": ["children": [light, dark]]]
+        )
+        // 5 outer + 4 slot nodes + 2 progress views from the active color scheme.
+        try assertPlacementBudget(darkModePlacement, expected: 11, distributions: 2)
+
+        let disabled = whenBranch(
+            ["type": "StaticBoolean", "predicate": ["condition": "is-true", "value": false]],
+            child: distribution("OneByOneDistribution")
+        )
+        let staticPlacement = try placement(
+            "progress",
+            slots: [marker, marker],
+            outerLayout: ["type": "Column", "node": ["children": [disabled]]]
+        )
+        // The transform still builds the disabled branch (3 outer + 2 slot nodes), but it never mounts progress views.
+        try assertPlacementBudget(staticPlacement, expected: 5, distributions: 1)
+
+        // An inactive dark-only carousel still leaves its item count in LayoutState for light-only outer indicators.
+        let text = try layoutVariantSlot(["type": "BasicText", "node": ["value": "Example"]])
+        let darkCarousel = whenBranch(
+            ["type": "DarkMode", "predicate": ["condition": "is", "value": true]],
+            child: distribution("CarouselDistribution", viewableItems: [1])
+        )
+        let lightIndicators: [String: Any] = [
+            "type": "When",
+            "node": [
+                "predicates": [["type": "DarkMode", "predicate": ["condition": "is", "value": false]]],
+                "children": Array(repeating: progressIndicator(startPosition: 1), count: 40)
+            ]
+        ]
+        let persistedState = try placement(
+            "progress",
+            slots: Array(repeating: text, count: 128),
+            outerLayout: ["type": "Column", "node": ["children": [darkCarousel, lightIndicators]]]
+        )
+        // 44 outer + 128 slot nodes + 40 * 128 persisted-page progress views = 5,292.
+        let rejectedPersisted = try decodePlacements([persistedState, placement("valid")])
+        XCTAssertEqual(rejectedPersisted.rejectedPlacements, [.expandedLayoutNodes(count: 5_292, distributions: 1)])
+    }
+
+    func test_position_gated_slot_indicators_count_only_matching_slots() throws {
+        let slotLayout: [String: Any] = [
+            "type": "When",
+            "node": [
+                "predicates": [["type": "Position", "predicate": ["condition": "is", "value": "0"]]],
+                "children": [progressIndicator(startPosition: 1), progressIndicator(startPosition: 1)]
+            ]
+        ]
+        let slots = try Array(repeating: layoutVariantSlot(slotLayout), count: 64)
+        let candidate = try placement(
+            "progress",
+            slots: slots,
+            outerLayout: distribution("CarouselDistribution", viewableItems: [1])
+        )
+
+        // 1 outer + 64 * 3 slot nodes + 2 * 64 progress views from slot 0 alone.
+        try assertPlacementBudget(candidate, expected: 321, distributions: 1)
+
+        // Complementary negative position branches share one totalOffers value per state, so each slot mounts one indicator.
+        let lastSlotBranch: [String: Any] = [
+            "type": "When",
+            "node": [
+                "predicates": [["type": "Position", "predicate": ["condition": "is", "value": "-1"]]],
+                "children": [progressIndicator(startPosition: 1)]
+            ]
+        ]
+        let otherSlotsBranch: [String: Any] = [
+            "type": "When",
+            "node": [
+                "predicates": [["type": "Position", "predicate": ["condition": "is-not", "value": "-1"]]],
+                "children": [progressIndicator(startPosition: 1)]
+            ]
+        ]
+        let complementarySlot = try layoutVariantSlot([
+            "type": "Column",
+            "node": ["children": [lastSlotBranch, otherSlotsBranch]]
+        ])
+        let complementary = try placement(
+            "progress",
+            slots: Array(repeating: complementarySlot, count: 61),
+            outerLayout: distribution("CarouselDistribution", viewableItems: [1])
+        )
+        // 1 outer + 61 * 5 slot nodes + 61 * 61 progress views = 4,027.
+        try assertPlacementBudget(complementary, expected: 4_027, distributions: 1)
+
+        // A wide-only carousel excludes middle breakpoint widths that cannot apply in its width region.
+        let lateSlot = try layoutVariantSlot([
+            "type": "Column",
+            "node": ["children": [progressIndicator(startPosition: 33), progressIndicator(startPosition: 33)]]
+        ])
+        let wideCarousel: [String: Any] = [
+            "type": "When",
+            "node": [
+                "predicates": [["type": "Breakpoint", "predicate": ["condition": "is-above", "value": "wide"]]],
+                "children": [distribution("CarouselDistribution", viewableItems: [2, 1, 2])]
+            ]
+        ]
+        let wideOnly = try placement(
+            "progress",
+            slots: Array(repeating: lateSlot, count: 64),
+            outerLayout: wideCarousel,
+            breakpoints: ["mid": 400, "wide": 800]
+        )
+        // 2 outer + 64 * 3 slot nodes + 0 progress views (width 2 yields 32 pages, below startPosition 33).
+        try assertPlacementBudget(wideOnly, expected: 194, distributions: 1)
+    }
+
+    func test_unmounted_carousel_binding_counts_against_persistent_wide_group() throws {
+        let lightSlot = try layoutVariantSlot([
+            "type": "When",
+            "node": [
+                "predicates": [["type": "DarkMode", "predicate": ["condition": "is", "value": false]]],
+                "children": [progressIndicator(startPosition: 1)]
+            ]
+        ])
+        let darkCarousel: [String: Any] = [
+            "type": "When",
+            "node": [
+                "predicates": [["type": "DarkMode", "predicate": ["condition": "is", "value": true]]],
+                "children": [distribution("CarouselDistribution", viewableItems: [1])]
+            ]
+        ]
+        let lightGroup: [String: Any] = [
+            "type": "When",
+            "node": [
+                "predicates": [["type": "DarkMode", "predicate": ["condition": "is", "value": false]]],
+                "children": [distribution("GroupedDistribution", viewableItems: [128])]
+            ]
+        ]
+        let slots = Array(repeating: lightSlot, count: 128)
+        let persistentGroup = try placement(
+            "progress",
+            slots: slots,
+            outerLayout: [
+                "type": "Column",
+                "node": ["children": [distribution("GroupedDistribution", viewableItems: [128]), darkCarousel]]
+            ]
+        )
+        let exclusiveBranches = try placement(
+            "progress",
+            slots: slots,
+            outerLayout: ["type": "Column", "node": ["children": [lightGroup, darkCarousel]]]
+        )
+
+        // 4 outer + 2 * 256 slot nodes + 128 * 128 progress views when the unmounted carousel keeps supplying 128 pages.
+        let rejected = try decodePlacements([persistentGroup, placement("valid")])
+        XCTAssertEqual(rejected.rejectedPlacements, [.expandedLayoutNodes(count: 16_900, distributions: 2)])
+        // Mutually exclusive branches re-register LayoutState on mount: 5 outer + 2 * 256 slot nodes + 128 progress views.
+        try assertPlacementBudget(exclusiveBranches, expected: 645, distributions: 2)
+
+        // Two width-2 carousels reach at most page 31, so light-only indicators starting at page 33 never render.
+        let lightLateSlot = try layoutVariantSlot([
+            "type": "When",
+            "node": [
+                "predicates": [["type": "DarkMode", "predicate": ["condition": "is", "value": false]]],
+                "children": [progressIndicator(startPosition: 33), progressIndicator(startPosition: 33)]
+            ]
+        ])
+        let darkWideCarousel: [String: Any] = [
+            "type": "When",
+            "node": [
+                "predicates": [["type": "DarkMode", "predicate": ["condition": "is", "value": true]]],
+                "children": [distribution("CarouselDistribution", viewableItems: [2])]
+            ]
+        ]
+        let pairedCarousels = try placement(
+            "progress",
+            slots: Array(repeating: lightLateSlot, count: 64),
+            outerLayout: [
+                "type": "Column",
+                "node": ["children": [distribution("CarouselDistribution", viewableItems: [2]), darkWideCarousel]]
+            ]
+        )
+        // 4 outer + 2 * 192 slot nodes + 0 progress views.
+        try assertPlacementBudget(pairedCarousels, expected: 388, distributions: 2)
+    }
+
+    func test_carousel_rotation_counts_wide_slot_indicators_before_deferred_resize() throws {
+        let wideLateSlot = try layoutVariantSlot([
+            "type": "When",
+            "node": [
+                "predicates": [["type": "Breakpoint", "predicate": ["condition": "is-above", "value": "wide"]]],
+                "children": [progressIndicator(startPosition: 18)]
+            ]
+        ])
+        let rotatingCarousel = try placement(
+            "progress",
+            slots: Array(repeating: wideLateSlot, count: 128),
+            outerLayout: distribution("CarouselDistribution", viewableItems: [1, 8]),
+            breakpoints: ["wide": 600]
+        )
+
+        // 1 outer + 128 * 2 slot nodes + 128 * (128 - 17) progress views before async resize updates viewableItems.
+        let rejected = try decodePlacements([rotatingCarousel, placement("valid")])
+        XCTAssertEqual(rejected.rejectedPlacements, [.expandedLayoutNodes(count: 14_465, distributions: 1)])
+    }
+
+    func test_shared_carousel_counts_initial_width_one_on_later_pages() throws {
+        let text = try layoutVariantSlot(["type": "BasicText", "node": ["value": "Example"]])
+        let late = try layoutVariantSlot(progressIndicator(startPosition: 3))
+        let outer: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [distribution("CarouselDistribution", viewableItems: [2]), distribution("OneByOneDistribution")]]
+        ]
+        let candidate = try placement("progress", slots: [text, text, late, text], outerLayout: outer)
+
+        // Before onLoad resizes the carousel, width 1 produces 4 pages; with OneByOne on slot 2, both mount late's 2 views.
+        try assertPlacementBudget(candidate, expected: 15, distributions: 2)
+    }
+
+    func test_grouped_page_accounts_for_a_shared_progress_binding() throws {
+        let slot = try layoutVariantSlot(progressIndicator(startPosition: 1))
+        let withOneByOne: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [distribution("GroupedDistribution", viewableItems: [2]), distribution("OneByOneDistribution")]]
+        ]
+        let withNarrowGroup: [String: Any] = [
+            "type": "Column",
+            "node": [
+                "children": [
+                    distribution("GroupedDistribution", viewableItems: [2]),
+                    distribution("GroupedDistribution", viewableItems: [1])
+                ]
+            ]
+        ]
+
+        // OneByOne does not write viewableItems, so Grouped([2]) cannot mount two slots while reporting three pages.
+        try assertPlacementBudget(try placement("progress", slots: [slot, slot, slot], outerLayout: withOneByOne),
+                                  expected: 15, distributions: 2)
+        // A second grouped distribution at width 1 can supply three pages while the first mounts two slots.
+        try assertPlacementBudget(try placement("progress", slots: [slot, slot, slot], outerLayout: withNarrowGroup),
+                                  expected: 18, distributions: 2)
+    }
+
+    func test_shared_progress_binding_counts_only_grouped_slots_on_the_same_page() throws {
+        let marker = try layoutVariantSlot(progressIndicator(startPosition: 1))
+        let text = try layoutVariantSlot(["type": "BasicText", "node": ["value": "Example"]])
+        let outer: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [distribution("GroupedDistribution", viewableItems: [2]), distribution("OneByOneDistribution")]]
+        ]
+        let candidate = try placement("progress", slots: [marker, text, marker, text, text], outerLayout: outer)
+
+        // Both distributions can use five progress markers, but each mounts only one indicator at a time.
+        try assertPlacementBudget(candidate, expected: 23, distributions: 2)
+    }
+
+    func test_shared_one_by_one_progress_binding_requires_owner_on_later_page() throws {
+        let late = try layoutVariantSlot(progressIndicator(startPosition: 2))
+        let text = try layoutVariantSlot(["type": "BasicText", "node": ["value": "Example"]])
+        let outer: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [distribution("OneByOneDistribution"), distribution("OneByOneDistribution")]]
+        ]
+        let candidate = try placement("progress", slots: [late, text, text], outerLayout: outer)
+
+        // The distribution supplying the shared progress index must be on slot 1 or 2 before slot 0's indicator mounts.
+        try assertPlacementBudget(candidate, expected: 11, distributions: 2)
+    }
+
+    func test_shared_wide_groups_require_width_one_supplier_for_initial_page_count() throws {
+        let marker = try layoutVariantSlot(progressIndicator(startPosition: 1))
+        let slots = Array(repeating: marker, count: 128)
+        let wideGroup = distribution("GroupedDistribution", viewableItems: [16])
+        let responsiveGroup = distribution("GroupedDistribution", viewableItems: [1, 16])
+        let wideWithOneByOne = distribution("GroupedDistribution", viewableItems: [32])
+        let twoWide = try placement("progress", slots: slots,
+                                    outerLayout: ["type": "Column", "node": ["children": [wideGroup, wideGroup]]])
+        let twoResponsive = try placement(
+            "progress",
+            slots: slots,
+            outerLayout: ["type": "Column", "node": ["children": [responsiveGroup, responsiveGroup]]],
+            breakpoints: ["wide": 400]
+        )
+        let wideBesideOneByOne = try placement(
+            "progress",
+            slots: slots,
+            outerLayout: ["type": "Column", "node": ["children": [wideWithOneByOne, distribution("OneByOneDistribution")]]]
+        )
+
+        // 259 base nodes plus 16 * 128 + 1 * 128 progress views; the group supplying 128 pages stays at width 1.
+        try assertPlacementBudget(twoWide, expected: 2_435, distributions: 2)
+        try assertPlacementBudget(twoResponsive, expected: 2_435, distributions: 2)
+        // OneByOne does not write viewableItems, so the width-32 group supplies 128 pages only while at width 1 (259 + 256).
+        try assertPlacementBudget(wideBesideOneByOne, expected: 515, distributions: 2)
+    }
+
+    func test_progress_indicator_without_a_distribution_uses_one_page() throws {
+        let slot = try layoutVariantSlot(progressIndicator(startPosition: 1))
+        let candidate = try placement("progress", slots: [slot, slot], outerLayout: progressIndicator(startPosition: 1))
+
+        try assertPlacementBudget(candidate, expected: 2, distributions: 0)
+    }
+
+    func test_positive_fade_out_when_counts_false_static_and_nonmatching_position_predicates() throws {
+        let fadeOut: [String: Any] = ["outTransition": [["type": "FadeOut", "settings": ["duration": 300]]]]
+        let text = try layoutVariantSlot(["type": "BasicText", "node": ["value": "Example"]])
+        let falseStaticOuter: [String: Any] = [
+            "type": "Column",
+            "node": [
+                "children": [
+                    distribution("OneByOneDistribution"),
+                    [
+                        "type": "When",
+                        "node": [
+                            "predicates": [["type": "StaticBoolean", "predicate": ["condition": "is-true", "value": false]]],
+                            "transition": fadeOut,
+                            "children": [progressIndicator(startPosition: 1)]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        // 4 outer + 3 slot nodes + 3 progress views because positive fade-out mounts the false static branch on load.
+        try assertPlacementBudget(
+            try placement("progress", slots: [text, text, text], outerLayout: falseStaticOuter),
+            expected: 10,
+            distributions: 1
+        )
+
+        let nonmatchingPositionSlot = try layoutVariantSlot([
+            "type": "When",
+            "node": [
+                "predicates": [["type": "Position", "predicate": ["condition": "is", "value": "99"]]],
+                "transition": fadeOut,
+                "children": [progressIndicator(startPosition: 1)]
+            ]
+        ])
+        // 1 outer + 3 * 2 slot nodes + 3 progress views because positive fade-out mounts the nonmatching position branch on load.
+        try assertPlacementBudget(
+            try placement(
+                "progress",
+                slots: [nonmatchingPositionSlot, nonmatchingPositionSlot, nonmatchingPositionSlot],
+                outerLayout: distribution("OneByOneDistribution")
+            ),
+            expected: 10,
+            distributions: 1
+        )
+    }
+
+    func test_unreachable_sole_distribution_uses_one_page_for_outer_progress_indicators() throws {
+        let text = try layoutVariantSlot(["type": "BasicText", "node": ["value": "Example"]])
+        let unreachableDistribution: [String: Any] = [
+            "type": "When",
+            "node": [
+                "predicates": [
+                    ["type": "Breakpoint", "predicate": ["condition": "is-above", "value": "wide"]],
+                    ["type": "Breakpoint", "predicate": ["condition": "is-below", "value": "narrow"]]
+                ],
+                "children": [distribution("OneByOneDistribution")]
+            ]
+        ]
+        let outer: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [progressIndicator(startPosition: 1), unreachableDistribution]]
+        ]
+        let candidate = try placement(
+            "progress",
+            slots: [text, text, text, text],
+            outerLayout: outer,
+            breakpoints: ["narrow": 300, "wide": 600]
+        )
+
+        // 4 outer + 4 slot nodes + 1 progress view (the unreachable distribution cannot write totalItems).
+        try assertPlacementBudget(candidate, expected: 9, distributions: 1)
+    }
+
+    func test_decoded_slot_variants_clear_layout_expansion_after_config_decode() throws {
+        let slot = try layoutVariantSlot(progressIndicator(startPosition: 1))
+        let response = try decodePlacements([
+            placement("valid", slots: [slot], outerLayout: distribution("OneByOneDistribution"))
+        ])
+
+        let variant = try XCTUnwrap(response.plugins?.first?.plugin?.config?.slots.first?.layoutVariant)
+        XCTAssertNotNil(variant.layoutVariantSchema)
+        XCTAssertNil(variant.layoutExpansion)
+    }
+
+    func test_mutually_exclusive_global_custom_state_carousels_do_not_double_count_progress_views() throws {
+        let slot = try layoutVariantSlot([
+            "type": "Column",
+            "node": ["children": [progressIndicator(startPosition: 1), progressIndicator(startPosition: 1)]]
+        ])
+        let whenModeZero: [String: Any] = [
+            "type": "When",
+            "node": [
+                "predicates": [["type": "CustomState", "predicate": ["key": "mode", "condition": "is", "value": 0]]],
+                "children": [distribution("CarouselDistribution", viewableItems: [1])]
+            ]
+        ]
+        let whenModeNotZero: [String: Any] = [
+            "type": "When",
+            "node": [
+                "predicates": [["type": "CustomState", "predicate": ["key": "mode", "condition": "is-not", "value": 0]]],
+                "children": [distribution("CarouselDistribution", viewableItems: [1])]
+            ]
+        ]
+        let outer: [String: Any] = ["type": "Column", "node": ["children": [whenModeZero, whenModeNotZero]]]
+        let candidate = try placement("progress", slots: Array(repeating: slot, count: 32), outerLayout: outer)
+
+        // 5 outer + 2 * 32 * 3 slot nodes + 32 * 2 * 32 progress views (only one carousel renders at a time).
+        try assertPlacementBudget(candidate, expected: 2_245, distributions: 2)
+    }
+
     func test_charges_each_distribution_in_separate_when_branches() throws {
         // A layout often puts a different distribution in each responsive branch. The transform builds every
         // branch, so each distribution is charged for every slot's nodes.
@@ -469,9 +1059,137 @@ final class SelectResponseTests: XCTestCase {
         XCTAssertEqual(emptyOffer.catalogItems?.count, 0)
     }
 
+    func test_many_breakpoint_and_custom_state_distributions_fall_back_to_conservative_progress_budget() throws {
+        let breakpoints = Dictionary(uniqueKeysWithValues: (0..<64).map { ("bp\($0)", ($0 + 1) * 100) })
+        var children: [[String: Any]] = [progressIndicator(startPosition: 1)]
+        for keyIndex in 0..<6 {
+            let key = "k\(keyIndex)"
+            children.append([
+                "type": "When",
+                "node": [
+                    "predicates": [["type": "CustomState", "predicate": ["key": key, "condition": "is", "value": 0]]],
+                    "children": [distribution("OneByOneDistribution")]
+                ]
+            ])
+            children.append([
+                "type": "When",
+                "node": [
+                    "predicates": [["type": "CustomState", "predicate": ["key": key, "condition": "is-not", "value": 0]]],
+                    "children": [distribution("OneByOneDistribution")]
+                ]
+            ])
+        }
+        children.append([
+            "type": "When",
+            "node": [
+                "predicates": [["type": "DarkMode", "predicate": ["condition": "is", "value": true]]],
+                "children": [distribution("OneByOneDistribution")]
+            ]
+        ])
+        for index in 0..<500 {
+            let condition = index.isMultiple(of: 2) ? "is-above" : "is-below"
+            let bpKey = "bp\(index % 64)"
+            children.append([
+                "type": "When",
+                "node": [
+                    "predicates": [["type": "Breakpoint", "predicate": ["condition": condition, "value": bpKey]]],
+                    "children": [distribution("OneByOneDistribution")]
+                ]
+            ])
+        }
+        let outer: [String: Any] = ["type": "Column", "node": ["children": children]]
+        let candidate = try placement("progress", slots: [[:]], outerLayout: outer, breakpoints: breakpoints)
+
+        let response = try decodePlacements([candidate])
+        XCTAssertTrue(response.rejectedPlacements.isEmpty)
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["progress"])
+    }
+
+    func test_many_slot_predicates_and_progress_indicators_reject_without_stalling() throws {
+        let breakpoints = Dictionary(uniqueKeysWithValues: (0..<8).map { ("bp\($0)", ($0 + 1) * 100) })
+        let predicates: [[String: Any]] = Array(
+            repeating: ["type": "Position", "predicate": ["condition": "is-not", "value": "99"]],
+            count: 2000
+        )
+        let indicators = Array(repeating: progressIndicator(startPosition: 1), count: 20)
+        let slotLayout: [String: Any] = [
+            "type": "When",
+            "node": ["predicates": predicates, "children": indicators]
+        ]
+        let slot = try layoutVariantSlot(slotLayout)
+        let outer: [String: Any] = [
+            "type": "Column",
+            "node": [
+                "children": [
+                    [
+                        "type": "When",
+                        "node": [
+                            "predicates": [
+                                ["type": "DarkMode", "predicate": ["condition": "is", "value": true]],
+                                ["type": "Breakpoint", "predicate": ["condition": "is-above", "value": "bp0"]]
+                            ],
+                            "children": [distribution("OneByOneDistribution")]
+                        ]
+                    ]
+                ]
+            ]
+        ]
+        let candidate = try placement(
+            "over-budget",
+            slots: Array(repeating: slot, count: 128),
+            outerLayout: outer,
+            breakpoints: breakpoints
+        )
+
+        let response = try decodePlacements([candidate, try placement("valid")])
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["valid"])
+        XCTAssertEqual(response.rejectedPlacements.count, 1)
+        if case .expandedLayoutNodes(let count, let distributions, let limit)? = response.rejectedPlacements.first {
+            XCTAssertGreaterThan(count, limit)
+            XCTAssertEqual(distributions, 1)
+        } else {
+            XCTFail("Expected expandedLayoutNodes rejection, got \(response.rejectedPlacements)")
+        }
+    }
+
+    func test_large_viewable_items_and_breakpoints_fall_back_to_conservative_progress_budget() throws {
+        let breakpoints = Dictionary(uniqueKeysWithValues: (0..<2000).map { ("bp\($0)", ($0 + 1) * 10) })
+        let viewableItems = Array(repeating: 2, count: 2000)
+        var children: [[String: Any]] = [progressIndicator(startPosition: 1)]
+        children.append([
+            "type": "When",
+            "node": [
+                "predicates": [["type": "DarkMode", "predicate": ["condition": "is", "value": true]]],
+                "children": [distribution("OneByOneDistribution")]
+            ]
+        ])
+        for index in 0..<16 {
+            children.append([
+                "type": "When",
+                "node": [
+                    "predicates": [["type": "Breakpoint", "predicate": ["condition": "is-above", "value": "bp\(index)"]]],
+                    "children": [distribution("GroupedDistribution", viewableItems: viewableItems)]
+                ]
+            ])
+        }
+        for _ in 0..<84 {
+            children.append(distribution("GroupedDistribution", viewableItems: viewableItems))
+        }
+        let outer: [String: Any] = ["type": "Column", "node": ["children": children]]
+        let candidate = try placement("progress", slots: [[:]], outerLayout: outer, breakpoints: breakpoints)
+
+        let response = try decodePlacements([candidate])
+        XCTAssertTrue(response.rejectedPlacements.isEmpty)
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["progress"])
+    }
+
     // MARK: - Fixtures
 
-    private func decodePlacements(_ plugins: [[String: Any]]) throws -> SelectResponse {
+    private func decodePlacements(_ plugins: [[String: Any]], nodeLimit: Int? = nil) throws -> SelectResponse {
+        let decoder = JSONDecoder()
+        if let nodeLimit {
+            decoder.userInfo[try XCTUnwrap(SelectDecodeLimits.expandedLayoutNodeLimitKey)] = nodeLimit
+        }
         let json: [String: Any] = [
             "session_id": "session-fixture",
             "session_token": ["token": "fixture", "expires_at": 0],
@@ -484,14 +1202,31 @@ final class SelectResponseTests: XCTestCase {
     private func placement(
         _ id: String,
         slots: [[String: Any]] = [],
-        outerLayout: [String: Any]? = ["type": "Column", "node": ["children": [] as [String]]]
+        outerLayout: [String: Any]? = ["type": "Column", "node": ["children": [] as [String]]],
+        breakpoints: [String: Int]? = nil
     ) throws -> [String: Any] {
         var config: [String: Any] = ["slots": slots]
         if let outerLayout {
-            let layout = try JSONSerialization.data(withJSONObject: ["layout": outerLayout])
+            var schema: [String: Any] = ["layout": outerLayout]
+            if let breakpoints { schema["breakpoints"] = breakpoints }
+            let layout = try JSONSerialization.data(withJSONObject: schema)
             config["outer_layout_schema"] = try XCTUnwrap(String(bytes: layout, encoding: .utf8))
         }
         return ["plugin": ["id": id, "config": config]]
+    }
+
+    private func assertPlacementBudget(_ candidate: [String: Any], expected: Int, distributions: Int) throws {
+        let placements = try [candidate, placement("valid")]
+        let atLimit = try decodePlacements(placements, nodeLimit: expected)
+        XCTAssertTrue(atLimit.rejectedPlacements.isEmpty)
+        XCTAssertEqual(atLimit.plugins?.compactMap { $0.plugin?.id }, ["progress", "valid"])
+
+        let limit = expected - 1
+        let belowLimit = try decodePlacements(placements, nodeLimit: limit)
+        let error = SelectDecodeLimits.Exceeded.expandedLayoutNodes(count: expected, distributions: distributions, limit: limit)
+        XCTAssertEqual(belowLimit.rejectedPlacements, [error])
+        XCTAssertTrue(belowLimit.rejectedPlacements.first?.description.hasSuffix(", above \(limit)") == true)
+        XCTAssertEqual(belowLimit.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.map(\.pluginId), ["valid"])
     }
 
     private func layoutVariantSlot(_ layout: [String: Any]) throws -> [String: Any] {
@@ -504,11 +1239,17 @@ final class SelectResponseTests: XCTestCase {
         return ["type": "Column", "node": ["children": Array(repeating: leaf, count: childCount)]]
     }
 
-    private func distribution(_ type: String) -> [String: Any] {
+    private func progressIndicator(startPosition: Int) -> [String: Any] {
+        ["type": "ProgressIndicator", "node": ["indicator": "%^STATE.IndicatorPosition^%", "startPosition": startPosition]]
+    }
+
+    private func distribution(_ type: String, viewableItems: [Int] = [1]) -> [String: Any] {
         let transition: [String: Any] = ["type": "FadeInOut", "settings": ["duration": 0]]
         switch type {
-        case "CarouselDistribution": return ["type": type, "node": ["viewableItems": [1], "peekThroughSize": [] as [Int]]]
-        case "GroupedDistribution": return ["type": type, "node": ["viewableItems": [1], "transition": transition]]
+        case "CarouselDistribution":
+            return ["type": type, "node": ["viewableItems": viewableItems, "peekThroughSize": [] as [Int]]]
+        case "GroupedDistribution":
+            return ["type": type, "node": ["viewableItems": viewableItems, "transition": transition]]
         default: return ["type": type, "node": ["transition": transition]]
         }
     }

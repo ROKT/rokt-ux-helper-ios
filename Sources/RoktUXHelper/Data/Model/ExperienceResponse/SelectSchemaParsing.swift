@@ -10,12 +10,12 @@ enum SelectSchemaParsing {
 
     /// Decodes the `outer_layout_schema` field — a JSON string — into the typed
     /// ``OuterLayoutSchemaNetworkModel``. Returns `nil` when the field is absent
-    /// or an empty string. `slotNodeCount` is the node total of the placement's
-    /// slot layout variants, which every distribution node renders once.
+    /// or an empty string.
     static func decodeOuterLayoutSchema<Key: CodingKey>(
         from container: KeyedDecodingContainer<Key>,
         forKey key: Key,
-        slotNodeCount: Int
+        slotExpansions: [LayoutExpansion],
+        nodeLimit: Int
     ) throws -> OuterLayoutSchemaNetworkModel? {
         guard let schemaString = try container.decodeIfPresent(String.self, forKey: key),
               !schemaString.isEmpty,
@@ -23,26 +23,867 @@ enum SelectSchemaParsing {
         else { return nil }
         let model = try JSONDecoder().decode(OuterLayoutSchemaNetworkModel.self, from: schemaData)
         if let layout = model.layout {
-            var counter = LayoutNodeCounter()
-            try counter.validate(layout)
-            // Both factors are capped (4,096 nodes and 128 x 4,096 slot nodes), so the product fits in Int.
-            let expandedNodeCount = counter.expandedNodeCount + counter.distributionCount * slotNodeCount
-            guard expandedNodeCount <= SelectDecodeLimits.maxExpandedLayoutNodeCount else {
-                throw SelectDecodeLimits.Exceeded.expandedLayoutNodes(count: expandedNodeCount,
-                                                                      distributions: counter.distributionCount)
-            }
+            try validatePlacement(layout, slotExpansions: slotExpansions, breakpoints: model.breakpoints, nodeLimit: nodeLimit)
         }
         return model
     }
 
+    private static func validatePlacement(
+        _ layout: LayoutSchemaModel,
+        slotExpansions: [LayoutExpansion],
+        breakpoints: BreakPoint?,
+        nodeLimit: Int
+    ) throws {
+        var counter = LayoutNodeCounter(isOuter: true)
+        try counter.validate(layout)
+        let distributions = counter.distributionCount
+        let outer = counter.expansion
+        let slotNodes = slotExpansions.reduce(0) { $0 + $1.nodeCount }
+        let baseNodes = outer.nodeCount + distributions * slotNodes
+        guard baseNodes <= nodeLimit else {
+            throw SelectDecodeLimits.Exceeded.expandedLayoutNodes(
+                count: baseNodes, distributions: distributions, limit: nodeLimit
+            )
+        }
+        let total = baseNodes + progressViews(outer: outer, slots: slotExpansions,
+                                              distributions: counter.distributions, breakpoints: breakpoints,
+                                              nodeLimit: nodeLimit)
+        guard total <= nodeLimit else {
+            throw SelectDecodeLimits.Exceeded.expandedLayoutNodes(count: total, distributions: distributions, limit: nodeLimit)
+        }
+    }
+
+    private static let maxSampledBreakpointTargets = 64
+    private static let maxCustomStateAssignments = 64
+    private static let maxProgressValidationWork = 250000
+
+    private static func progressViews(
+        outer: LayoutExpansion,
+        slots: [LayoutExpansion],
+        distributions: [LayoutDistribution],
+        breakpoints: BreakPoint?,
+        nodeLimit: Int
+    ) -> Int {
+        guard !outer.progressIndicators.isEmpty
+            || (!distributions.isEmpty && slots.contains(where: { !$0.progressIndicators.isEmpty }))
+        else { return 0 }
+        func fallback() -> Int {
+            conservativeProgressViews(outer: outer, slots: slots, distributions: distributions, nodeLimit: nodeLimit)
+        }
+        var budget = ProgressWorkBudget(remaining: maxProgressValidationWork)
+        let widths = widthSamples(outer: outer, slots: slots, distributions: distributions, breakpoints: breakpoints)
+        let darkModes: [Bool?] = hasDarkModePredicate(outer: outer, slots: slots, distributions: distributions)
+            ? [false, true] : [nil]
+        guard let customStates = customStateSamples(outer: outer, distributions: distributions, budget: &budget) else {
+            return fallback()
+        }
+        let environments: [(darkMode: Bool?, customState: [String: Int])] = darkModes.flatMap { darkMode in
+            customStates.map { (darkMode: darkMode, customState: $0) }
+        }
+        let positionTotals: [Int] = !distributions.isEmpty && hasNegativePositionPredicate(slots: slots)
+            ? [slots.count, 0] : [slots.count]
+        let hasBreakpointWidths = distributions.contains { distribution in
+            switch distribution.kind {
+            case .grouped(let widths), .carousel(let widths): return widths.count > 1
+            case .oneByOne: return false
+            }
+        }
+        var thresholds: [Float] = []
+        if hasBreakpointWidths, let breakpoints {
+            guard budget.consume(breakpoints.count) else { return fallback() }
+            thresholds = breakpoints.values.sorted()
+        }
+        var cachedPageWidths: [Int: Set<Int>] = [:]
+        var minMountedWidths: [Int?] = Array(repeating: nil, count: distributions.count)
+        var mountedWidthsByEnv: [[Set<Int>]] = []
+        mountedWidthsByEnv.reserveCapacity(environments.count)
+        var seenActiveSets: Set<[Int]> = []
+        var activeIndicesByState: [[[Int]]] = []
+        activeIndicesByState.reserveCapacity(environments.count)
+        var outerWeightsByState: [[[Int: Int]]] = []
+        outerWeightsByState.reserveCapacity(environments.count)
+        var hasReachableDistribution = false
+        var hasPartialActiveState = false
+        for env in environments {
+            var mountedWidths: [Set<Int>] = Array(repeating: [], count: distributions.count)
+            var envActiveIndices: [[Int]] = []
+            envActiveIndices.reserveCapacity(widths.count)
+            var envOuterWeights: [[Int: Int]] = []
+            envOuterWeights.reserveCapacity(widths.count)
+            for (widthIndex, width) in widths.enumerated() {
+                guard budget.consume(max(distributions.count, 1) + outer.predicatePool.nodeCount) else {
+                    return fallback()
+                }
+                let state = BranchState(width: width, isDarkMode: env.darkMode, globalCustomState: env.customState)
+                var outerCache = PredicatePoolCache(nodeCount: outer.predicatePool.nodeCount)
+                var activeIndices: [Int] = []
+                for index in distributions.indices {
+                    guard let isActive = outerCache.matches(
+                        outer.predicatePool,
+                        at: distributions[index].predicateNode,
+                        state: state,
+                        breakpoints: breakpoints,
+                        budget: &budget
+                    ) else { return fallback() }
+                    guard isActive else { continue }
+                    activeIndices.append(index)
+                    hasReachableDistribution = true
+                    switch distributions[index].kind {
+                    case .oneByOne:
+                        mountedWidths[index].insert(1)
+                        minMountedWidths[index] = 1
+                    case .grouped(let viewableItems), .carousel(let viewableItems):
+                        let cacheKey = index * widths.count + widthIndex
+                        let pageWidths: Set<Int>
+                        if let cached = cachedPageWidths[cacheKey] {
+                            pageWidths = cached
+                        } else {
+                            let scanCost = max(min(viewableItems.count, thresholds.count + 1), 1)
+                            guard budget.consume(scanCost) else { return fallback() }
+                            let computed = reachablePageWidths(
+                                viewableItems,
+                                thresholds: thresholds,
+                                slotCount: slots.count,
+                                widthSample: width
+                            )
+                            cachedPageWidths[cacheKey] = computed
+                            pageWidths = computed
+                        }
+                        guard budget.consume(max(pageWidths.count, 1)) else { return fallback() }
+                        mountedWidths[index].formUnion(pageWidths)
+                        if let minPageWidth = pageWidths.min() {
+                            minMountedWidths[index] = minMountedWidths[index].map { min($0, minPageWidth) } ?? minPageWidth
+                        }
+                    }
+                }
+                guard let outerWeights = activeIndicatorWeights(
+                    outer.progressIndicators,
+                    pool: outer.predicatePool,
+                    cache: &outerCache,
+                    state: state,
+                    breakpoints: breakpoints,
+                    slotPosition: nil,
+                    positionTotalOffers: slots.count,
+                    budget: &budget
+                ) else { return fallback() }
+                envOuterWeights.append(outerWeights)
+                envActiveIndices.append(activeIndices)
+                if !activeIndices.isEmpty, activeIndices.count < distributions.count {
+                    hasPartialActiveState = true
+                }
+                if activeIndices.count > 1 {
+                    seenActiveSets.insert(activeIndices)
+                }
+            }
+            mountedWidthsByEnv.append(mountedWidths)
+            activeIndicesByState.append(envActiveIndices)
+            outerWeightsByState.append(envOuterWeights)
+        }
+        var coexistingDistributions: [Set<Int>] = []
+        if hasPartialActiveState {
+            coexistingDistributions = Array(repeating: [], count: distributions.count)
+            for activeSet in seenActiveSets {
+                guard budget.consume(activeSet.count * activeSet.count) else { return fallback() }
+                for index in activeSet {
+                    coexistingDistributions[index].formUnion(activeSet)
+                }
+            }
+        }
+        let maxPageByDistribution: [Int] = distributions.indices.map { index in
+            guard !slots.isEmpty, let minWidth = minMountedWidths[index] else { return 0 }
+            return (slots.count + minWidth - 1)/minWidth - 1
+        }
+        var largest = 0
+        for (envIndex, env) in environments.enumerated() {
+            let mountedWidths = mountedWidthsByEnv[envIndex]
+            for (widthIndex, width) in widths.enumerated() {
+                let state = BranchState(width: width, isDarkMode: env.darkMode, globalCustomState: env.customState)
+                let activeIndices = activeIndicesByState[envIndex][widthIndex]
+                let activeDistributions = activeIndices.map { index in
+                    ActiveDistribution(kind: distributions[index].kind, pageWidths: mountedWidths[index])
+                }
+                guard let persisted = persistedInactiveBindings(
+                    activeIndices: activeIndices,
+                    distributions: distributions,
+                    coexistingDistributions: coexistingDistributions,
+                    maxPageByDistribution: maxPageByDistribution,
+                    budget: &budget
+                ) else { return fallback() }
+                let maxOtherPage: Int?
+                if activeIndices.count == 1 {
+                    guard budget.consume(max(distributions.count, 1)) else { return fallback() }
+                    maxOtherPage = distributions.indices
+                        .filter { $0 != activeIndices[0] }
+                        .map { maxPageByDistribution[$0] }
+                        .max()
+                } else {
+                    maxOtherPage = nil
+                }
+                let maxActivePage = activeIndices.map { maxPageByDistribution[$0] }.max() ?? 0
+                let outerWeights = outerWeightsByState[envIndex][widthIndex]
+                for positionTotal in positionTotals {
+                    var slotWeights: [[Int: Int]] = []
+                    if !distributions.isEmpty {
+                        slotWeights.reserveCapacity(slots.count)
+                        for (index, slot) in slots.enumerated() {
+                            if slot.progressIndicators.isEmpty {
+                                guard budget.consume(1) else { return fallback() }
+                                slotWeights.append([:])
+                                continue
+                            }
+                            guard budget.consume(slot.predicatePool.nodeCount) else { return fallback() }
+                            var slotCache = PredicatePoolCache(nodeCount: slot.predicatePool.nodeCount)
+                            guard let weights = activeIndicatorWeights(
+                                slot.progressIndicators,
+                                pool: slot.predicatePool,
+                                cache: &slotCache,
+                                state: state,
+                                breakpoints: breakpoints,
+                                slotPosition: index,
+                                positionTotalOffers: positionTotal,
+                                budget: &budget
+                            ) else { return fallback() }
+                            slotWeights.append(weights)
+                        }
+                    }
+                    guard let views = stateProgressViews(
+                        outerWeights: outerWeights,
+                        slotWeights: slotWeights,
+                        distributions: activeDistributions,
+                        hasReachableDistribution: hasReachableDistribution,
+                        hasPersistedViewableItemsSupplier: persisted.hasViewableItemsSupplier,
+                        persistedMaxPage: persisted.persistedMaxPage,
+                        maxActivePage: maxActivePage,
+                        maxOtherPage: maxOtherPage,
+                        budget: &budget
+                    ) else { return fallback() }
+                    largest = max(largest, views)
+                }
+            }
+        }
+        return largest
+    }
+
+    private static func saturatingAdd(_ lhs: Int, _ rhs: Int, cap: Int) -> Int {
+        guard lhs < cap, rhs < cap else { return cap }
+        let (sum, overflow) = lhs.addingReportingOverflow(rhs)
+        return overflow ? cap : min(sum, cap)
+    }
+
+    private static func boundedProgressViews(for weights: [Int: Int], maxPages: Int, cap: Int) -> Int {
+        var total = 0
+        for (startIndex, weight) in weights {
+            let pages = max(0, maxPages - startIndex)
+            guard pages > 0, weight > 0 else { continue }
+            let (product, overflow) = pages.multipliedReportingOverflow(by: weight)
+            total = overflow ? cap : saturatingAdd(total, product, cap: cap)
+            if total >= cap { return cap }
+        }
+        return total
+    }
+
+    private static func conservativeProgressViews(
+        outer: LayoutExpansion,
+        slots: [LayoutExpansion],
+        distributions: [LayoutDistribution],
+        nodeLimit: Int
+    ) -> Int {
+        let cap = nodeLimit + 1
+        var outerWeights: [Int: Int] = [:]
+        for indicator in outer.progressIndicators {
+            outerWeights[indicator.startIndex, default: 0] = saturatingAdd(
+                outerWeights[indicator.startIndex, default: 0],
+                indicator.weight,
+                cap: cap
+            )
+        }
+        guard !distributions.isEmpty, !slots.isEmpty else {
+            return boundedProgressViews(for: outerWeights, maxPages: 1, cap: cap)
+        }
+        let maxPages = slots.count
+        var total = boundedProgressViews(for: outerWeights, maxPages: maxPages, cap: cap)
+        guard total < cap else { return cap }
+        var maxSlotCost = 0
+        var sumSlotCost = 0
+        for slot in slots {
+            var weights: [Int: Int] = [:]
+            for indicator in slot.progressIndicators {
+                weights[indicator.startIndex, default: 0] = saturatingAdd(
+                    weights[indicator.startIndex, default: 0],
+                    indicator.weight,
+                    cap: cap
+                )
+            }
+            let cost = boundedProgressViews(for: weights, maxPages: maxPages, cap: cap)
+            maxSlotCost = max(maxSlotCost, cost)
+            sumSlotCost = saturatingAdd(sumSlotCost, cost, cap: cap)
+        }
+        for distribution in distributions {
+            let cost: Int
+            switch distribution.kind {
+            case .oneByOne:
+                cost = maxSlotCost
+            case .grouped, .carousel:
+                cost = sumSlotCost
+            }
+            total = saturatingAdd(total, cost, cap: cap)
+            if total >= cap { return cap }
+        }
+        return total
+    }
+
+    private static func persistedInactiveBindings(
+        activeIndices: [Int],
+        distributions: [LayoutDistribution],
+        coexistingDistributions: [Set<Int>],
+        maxPageByDistribution: [Int],
+        budget: inout ProgressWorkBudget
+    ) -> (hasViewableItemsSupplier: Bool, persistedMaxPage: Int?)? {
+        guard !activeIndices.isEmpty, activeIndices.count < distributions.count else {
+            return (false, nil)
+        }
+        let activeSet = Set(activeIndices)
+        var hasViewableItemsSupplier = false
+        var persistedMaxPage: Int?
+        var visitedInactive: Set<Int> = []
+        for activeIndex in activeIndices {
+            guard budget.consume(max(coexistingDistributions[activeIndex].count, 1)) else { return nil }
+            for index in coexistingDistributions[activeIndex] where !activeSet.contains(index) {
+                guard visitedInactive.insert(index).inserted else { continue }
+                let page = maxPageByDistribution[index]
+                persistedMaxPage = persistedMaxPage.map { max($0, page) } ?? page
+                if distributions[index].kind.writesViewableItems {
+                    hasViewableItemsSupplier = true
+                }
+            }
+        }
+        return (hasViewableItemsSupplier, persistedMaxPage)
+    }
+
+    private static func stateProgressViews(
+        outerWeights: [Int: Int],
+        slotWeights: [[Int: Int]],
+        distributions: [ActiveDistribution],
+        hasReachableDistribution: Bool,
+        hasPersistedViewableItemsSupplier: Bool,
+        persistedMaxPage: Int?,
+        maxActivePage: Int,
+        maxOtherPage: Int?,
+        budget: inout ProgressWorkBudget
+    ) -> Int? {
+        guard !outerWeights.isEmpty || slotWeights.contains(where: { !$0.isEmpty }) else { return 0 }
+        guard !distributions.isEmpty, !slotWeights.isEmpty else {
+            let persistedPages = hasReachableDistribution && !slotWeights.isEmpty ? slotWeights.count : 1
+            return progressViews(for: outerWeights, maxPages: persistedPages)
+        }
+        if hasPersistedViewableItemsSupplier {
+            guard budget.consume(max(slotWeights.count + distributions.count, 1)) else { return nil }
+            let maxPages = slotWeights.count
+            let currentPage = max(persistedMaxPage ?? 0, maxActivePage)
+            let outerViews = progressViews(for: outerWeights, maxPages: maxPages, currentPage: currentPage)
+            let costs = slotWeights.map { progressViews(for: $0, maxPages: maxPages, currentPage: currentPage) }
+            let slotViews = distributions.reduce(0) { total, distribution in
+                switch distribution.kind {
+                case .oneByOne:
+                    return total + (costs.max() ?? 0)
+                case .grouped:
+                    let mounted = distribution.pageWidths.union([1]).reduce(0) {
+                        max($0, maxGroupedPageCost(costs, width: $1))
+                    }
+                    return total + mounted
+                case .carousel:
+                    return total + costs.reduce(0, +)
+                }
+            }
+            return outerViews + slotViews
+        }
+        if distributions.count == 1 {
+            let distribution = distributions[0]
+            switch distribution.kind {
+            case .oneByOne:
+                guard budget.consume(max(slotWeights.count, 1)) else { return nil }
+                if let persistedMaxPage {
+                    let maxPages = slotWeights.count
+                    let outerViews = progressViews(for: outerWeights, maxPages: maxPages, currentPage: persistedMaxPage)
+                    let slotMax = slotWeights.map {
+                        progressViews(for: $0, maxPages: maxPages, currentPage: persistedMaxPage)
+                    }.max() ?? 0
+                    return max(outerViews + slotMax,
+                               pagedProgressViews(outerWeights: outerWeights, slotWeights: slotWeights, pageWidths: [1]))
+                }
+                return pagedProgressViews(outerWeights: outerWeights, slotWeights: slotWeights, pageWidths: [1])
+            case .grouped:
+                let pageWidths = distribution.pageWidths.union([1])
+                guard budget.consume(max(pageWidths.count * slotWeights.count, 1)) else { return nil }
+                let ownedViews = pagedProgressViews(outerWeights: outerWeights, slotWeights: slotWeights, pageWidths: pageWidths)
+                guard let persistedMaxPage else { return ownedViews }
+                let persistedViews = pageWidths.reduce(0) { largest, width in
+                    let maxPages = (slotWeights.count + width - 1)/width
+                    let outerViews = progressViews(for: outerWeights, maxPages: maxPages, currentPage: persistedMaxPage)
+                    let costs = slotWeights.map { progressViews(for: $0, maxPages: maxPages, currentPage: persistedMaxPage) }
+                    return max(largest, outerViews + maxGroupedPageCost(costs, width: width))
+                }
+                return max(ownedViews, persistedViews)
+            case .carousel:
+                guard budget.consume(max(slotWeights.count, 1)) else { return nil }
+                return carouselProgressViews(
+                    outerWeights: outerWeights,
+                    slotWeights: slotWeights,
+                    pageWidths: distribution.pageWidths,
+                    initialPage: maxOtherPage ?? 0
+                )
+            }
+        }
+        return sharedProgressViews(
+            outerWeights: outerWeights,
+            slotWeights: slotWeights,
+            distributions: distributions,
+            persistedMaxPage: persistedMaxPage,
+            budget: &budget
+        )
+    }
+
+    private static func widthSamples(
+        outer: LayoutExpansion,
+        slots: [LayoutExpansion],
+        distributions: [LayoutDistribution],
+        breakpoints: BreakPoint?
+    ) -> [WidthSample?] {
+        guard let breakpoints, !breakpoints.isEmpty else { return [nil] }
+        var targetSet: Set<Double> = []
+        func collect(_ pool: PredicatePool, from roots: [Int?]) {
+            pool.forEachReachablePredicate(from: roots) { predicate in
+                if case .breakpoint(let bp) = predicate,
+                   let raw = breakpoints[bp.value], raw.isFinite {
+                    let target = Double(raw).precised()
+                    if target.isFinite { targetSet.insert(target) }
+                }
+            }
+        }
+        collect(outer.predicatePool,
+                from: distributions.map(\.predicateNode) + outer.progressIndicators.map(\.predicateNode))
+        if !distributions.isEmpty {
+            for slot in slots {
+                collect(slot.predicatePool, from: slot.progressIndicators.map(\.predicateNode))
+            }
+        }
+        guard !targetSet.isEmpty, targetSet.count <= maxSampledBreakpointTargets else { return [nil] }
+        let sorted = targetSet.sorted()
+        var samples: [WidthSample?] = [.below(sorted[0])]
+        for index in sorted.indices {
+            samples.append(.exact(sorted[index]))
+            if index + 1 < sorted.count {
+                samples.append(.between(sorted[index], sorted[index + 1]))
+            }
+        }
+        samples.append(.above(sorted[sorted.count - 1]))
+        return samples
+    }
+
+    private static func customStateSamples(
+        outer: LayoutExpansion,
+        distributions: [LayoutDistribution],
+        budget: inout ProgressWorkBudget
+    ) -> [[String: Int]]? {
+        var predicatesByKey: [String: [CustomStatePredicate]] = [:]
+        outer.predicatePool.forEachReachablePredicate(
+            from: distributions.map(\.predicateNode) + outer.progressIndicators.map(\.predicateNode)
+        ) { predicate in
+            if case .customState(let customState) = predicate {
+                predicatesByKey[customState.key, default: []].append(customState)
+            }
+        }
+        guard !predicatesByKey.isEmpty else { return [[:]] }
+
+        var assignments: [[String: Int]] = [[:]]
+        for key in predicatesByKey.keys.sorted() {
+            guard let predicates = predicatesByKey[key] else { continue }
+            let values = Set(predicates.map { Int($0.value) }).sorted()
+            guard let first = values.first, let last = values.last else { continue }
+            var candidates: [Int] = []
+            if first > Int.min { candidates.append(first - 1) }
+            for index in values.indices {
+                let value = values[index]
+                candidates.append(value)
+                if index + 1 < values.count, value + 1 < values[index + 1] {
+                    candidates.append(value + 1)
+                }
+            }
+            if last < Int.max { candidates.append(last + 1) }
+
+            func matches(_ value: Int, _ predicate: CustomStatePredicate) -> Bool {
+                let target = Int(predicate.value)
+                switch predicate.condition {
+                case .is: return value == target
+                case .isNot: return value != target
+                case .isAbove: return value > target
+                case .isBelow: return value < target
+                }
+            }
+
+            var hasUniversal = false
+            for candidate in candidates {
+                guard budget.consume(max(predicates.count, 1)) else { return nil }
+                if predicates.allSatisfy({ matches(candidate, $0) }) {
+                    hasUniversal = true
+                    break
+                }
+            }
+            if hasUniversal { continue }
+
+            var seenSignatures: Set<[Bool]> = []
+            var keySamples: [Int] = []
+            for candidate in candidates {
+                guard budget.consume(max(predicates.count, 1)) else { return nil }
+                let signature = predicates.map { matches(candidate, $0) }
+                if seenSignatures.insert(signature).inserted {
+                    keySamples.append(candidate)
+                }
+            }
+            guard !keySamples.isEmpty,
+                  assignments.count * keySamples.count <= maxCustomStateAssignments
+            else { continue }
+            assignments = assignments.flatMap { base in
+                keySamples.map { sample in
+                    var next = base
+                    next[key] = sample
+                    return next
+                }
+            }
+        }
+        return assignments
+    }
+
+    private static func hasDarkModePredicate(
+        outer: LayoutExpansion,
+        slots: [LayoutExpansion],
+        distributions: [LayoutDistribution]
+    ) -> Bool {
+        func isDarkMode(_ predicate: WhenPredicate) -> Bool {
+            if case .darkMode = predicate { return true }
+            return false
+        }
+        let outerRoots = distributions.map(\.predicateNode) + outer.progressIndicators.map(\.predicateNode)
+        if outer.predicatePool.containsReachablePredicate(from: outerRoots, where: isDarkMode) { return true }
+        guard !distributions.isEmpty else { return false }
+        return slots.contains { slot in
+            slot.predicatePool.containsReachablePredicate(from: slot.progressIndicators.map(\.predicateNode),
+                                                          where: isDarkMode)
+        }
+    }
+
+    private static func hasNegativePositionPredicate(slots: [LayoutExpansion]) -> Bool {
+        slots.contains { slot in
+            slot.predicatePool.containsReachablePredicate(from: slot.progressIndicators.map(\.predicateNode)) { predicate in
+                if case .position(let position) = predicate, let value = Int(position.value), value < 0 {
+                    return true
+                }
+                return false
+            }
+        }
+    }
+
+    private static func activeIndicatorWeights(
+        _ indicators: [ProgressIndicatorEntry],
+        pool: PredicatePool,
+        cache: inout PredicatePoolCache,
+        state: BranchState,
+        breakpoints: BreakPoint?,
+        slotPosition: Int?,
+        positionTotalOffers: Int,
+        budget: inout ProgressWorkBudget
+    ) -> [Int: Int]? {
+        guard budget.consume(max(indicators.count, 1)) else { return nil }
+        var weights: [Int: Int] = [:]
+        for indicator in indicators {
+            guard let isActive = cache.matches(
+                pool,
+                at: indicator.predicateNode,
+                state: state,
+                breakpoints: breakpoints,
+                slotPosition: slotPosition,
+                positionTotalOffers: positionTotalOffers,
+                budget: &budget
+            ) else { return nil }
+            if isActive {
+                weights[indicator.startIndex, default: 0] += indicator.weight
+            }
+        }
+        return weights
+    }
+
+    private static func progressViews(for weights: [Int: Int], maxPages: Int, currentPage: Int = .max) -> Int {
+        weights.reduce(0) { total, indicator in
+            guard indicator.key <= currentPage else { return total }
+            return total + max(0, maxPages - indicator.key) * indicator.value
+        }
+    }
+
+    private static func reachablePageWidths(
+        _ widths: [UInt8],
+        thresholds: [Float],
+        slotCount: Int,
+        widthSample: WidthSample? = nil
+    ) -> Set<Int> {
+        guard !widths.isEmpty else { return [1] }
+        var pageWidths: Set<Int> = []
+        for index in widths.indices.prefix(thresholds.count + 1) {
+            if index > 0, index < widths.count - 1, index < thresholds.count, thresholds[index - 1] == thresholds[index] {
+                continue
+            }
+            if let widthSample {
+                if index > 0, !widthSample.canBeAtLeast(thresholds[index - 1]) { continue }
+                if index < widths.count - 1, index < thresholds.count, !widthSample.canBeBelow(thresholds[index]) {
+                    continue
+                }
+            }
+            pageWidths.insert(max(1, min(Int(widths[index]), slotCount)))
+        }
+        return pageWidths.isEmpty ? [1] : pageWidths
+    }
+
+    private static func carouselProgressViews(
+        outerWeights: [Int: Int],
+        slotWeights: [[Int: Int]],
+        pageWidths: Set<Int>,
+        initialPage: Int
+    ) -> Int {
+        let initialViews = progressViews(for: outerWeights, maxPages: slotWeights.count, currentPage: initialPage)
+            + slotWeights.reduce(0) { $0 + progressViews(for: $1, maxPages: slotWeights.count, currentPage: initialPage) }
+        let minWidth = pageWidths.min() ?? 1
+        let maxPages = (slotWeights.count + minWidth - 1)/minWidth
+        let sizedViews = progressViews(for: outerWeights, maxPages: maxPages)
+            + slotWeights.reduce(0) { $0 + progressViews(for: $1, maxPages: maxPages) }
+        return max(initialViews, sizedViews)
+    }
+
+    private static func pagedProgressViews(
+        outerWeights: [Int: Int],
+        slotWeights: [[Int: Int]],
+        pageWidths: Set<Int>
+    ) -> Int {
+        guard !slotWeights.isEmpty else { return progressViews(for: outerWeights, maxPages: 1) }
+        return pageWidths.reduce(0) { largest, width in
+            let maxPages = (slotWeights.count + width - 1)/width
+            var largestPage = 0
+            var page = 0
+            for (index, slot) in slotWeights.enumerated() {
+                let pageIndex = index/width
+                page += progressViews(for: slot, maxPages: maxPages, currentPage: pageIndex)
+                if (index + 1).isMultiple(of: width) || index == slotWeights.count - 1 {
+                    let outerViews = progressViews(for: outerWeights, maxPages: maxPages, currentPage: pageIndex)
+                    largestPage = max(largestPage, outerViews + page)
+                    page = 0
+                }
+            }
+            return max(largest, largestPage)
+        }
+    }
+
+    private static func maxGroupedPageCost(_ costs: [Int], width: Int) -> Int {
+        stride(from: 0, to: costs.count, by: width).reduce(0) { maximum, start in
+            let end = min(start + width, costs.count)
+            return max(maximum, costs[start..<end].reduce(0, +))
+        }
+    }
+
+    private static func sharedProgressViews(
+        outerWeights: [Int: Int],
+        slotWeights: [[Int: Int]],
+        distributions: [ActiveDistribution],
+        persistedMaxPage: Int?,
+        budget: inout ProgressWorkBudget
+    ) -> Int? {
+        let reachableByDistribution: [Set<Int>] = distributions.map { distribution in
+            switch distribution.kind {
+            case .oneByOne: return [1]
+            case .grouped, .carousel: return distribution.pageWidths.union([1])
+            }
+        }
+        let hasViewableItemsSupplier = distributions.contains { $0.kind.writesViewableItems }
+        var supplierWidths: Set<Int> = []
+        if hasViewableItemsSupplier {
+            for (index, distribution) in distributions.enumerated() where distribution.kind.writesViewableItems {
+                supplierWidths.formUnion(reachableByDistribution[index])
+            }
+        } else {
+            supplierWidths = [1]
+        }
+
+        var supplierWidthsByPages: [Int: [Int]] = [:]
+        for width in supplierWidths {
+            let maxPages = (slotWeights.count + width - 1)/width
+            supplierWidthsByPages[maxPages, default: []].append(width)
+        }
+
+        var largest = 0
+        for (maxPages, widths) in supplierWidthsByPages {
+            let pages: [(page: Int, freeOwner: Bool)]
+            if let persistedMaxPage {
+                let persistedCap = min(persistedMaxPage, maxPages - 1)
+                var candidatePages: [(page: Int, freeOwner: Bool)] = [(persistedCap, true)]
+                if persistedCap + 1 < maxPages {
+                    candidatePages.append(contentsOf: ((persistedCap + 1)..<maxPages).map { ($0, false) })
+                }
+                pages = candidatePages
+            } else {
+                pages = (0..<maxPages).map { ($0, false) }
+            }
+            for (page, freeOwner) in pages {
+                guard budget.consume(max(slotWeights.count, 1)) else { return nil }
+                let costs = slotWeights.map { progressViews(for: $0, maxPages: maxPages, currentPage: page) }
+                let outerViews = progressViews(for: outerWeights, maxPages: maxPages, currentPage: page)
+                let carouselCost = costs.reduce(0, +)
+                guard outerViews > 0 || carouselCost > 0 else { continue }
+                var freeGroupedCosts = [1: costs.max() ?? 0]
+                var ownerGroupedCosts: [Int: Int] = [:]
+                for supplierWidth in widths {
+                    guard budget.consume(max(distributions.count, 1)) else { return nil }
+                    let views = sharedPageProgressViews(
+                        outerViews: outerViews, costs: costs, carouselCost: carouselCost,
+                        distributions: distributions,
+                        reachableByDistribution: reachableByDistribution,
+                        supplierWidth: supplierWidth, currentPage: page,
+                        hasViewableItemsSupplier: hasViewableItemsSupplier,
+                        hasPersistedProgressOwner: freeOwner,
+                        freeGroupedCosts: &freeGroupedCosts,
+                        ownerGroupedCosts: &ownerGroupedCosts
+                    )
+                    largest = max(largest, views)
+                }
+            }
+        }
+        return largest
+    }
+
+    private static func sharedPageProgressViews(
+        outerViews: Int,
+        costs: [Int],
+        carouselCost: Int,
+        distributions: [ActiveDistribution],
+        reachableByDistribution: [Set<Int>],
+        supplierWidth: Int,
+        currentPage: Int,
+        hasViewableItemsSupplier: Bool,
+        hasPersistedProgressOwner: Bool,
+        freeGroupedCosts: inout [Int: Int],
+        ownerGroupedCosts: inout [Int: Int]
+    ) -> Int {
+        var totalFree = 0
+        var bestOwner: (index: Int, delta: Int)?
+        var secondOwner: (index: Int, delta: Int)?
+        var bestSupplier: (index: Int, delta: Int)?
+        var secondSupplier: (index: Int, delta: Int)?
+        var bestSame: Int?
+
+        func record(
+            _ candidate: (index: Int, delta: Int),
+            first: inout (index: Int, delta: Int)?,
+            second: inout (index: Int, delta: Int)?
+        ) {
+            if let currentFirst = first {
+                if candidate.delta > currentFirst.delta {
+                    second = currentFirst
+                    first = candidate
+                } else if let currentSecond = second {
+                    if candidate.delta > currentSecond.delta {
+                        second = candidate
+                    }
+                } else {
+                    second = candidate
+                }
+            } else {
+                first = candidate
+            }
+        }
+
+        func freeCost(forWidth width: Int) -> Int {
+            if let cached = freeGroupedCosts[width] { return cached }
+            let cost = maxGroupedPageCost(costs, width: width)
+            freeGroupedCosts[width] = cost
+            return cost
+        }
+
+        func ownerCost(forWidth width: Int) -> Int? {
+            let start = currentPage * width
+            guard start < costs.count else { return nil }
+            if let cached = ownerGroupedCosts[width] { return cached }
+            let end = min(start + width, costs.count)
+            let cost = costs[start..<end].reduce(0, +)
+            ownerGroupedCosts[width] = cost
+            return cost
+        }
+
+        for (index, distribution) in distributions.enumerated() {
+            let baseWidths = reachableByDistribution[index]
+            let free: Int
+            let owner: Int?
+            let canSupply: Bool
+            let supplierFree: Int
+            let supplierOwner: Int?
+            switch distribution.kind {
+            case .oneByOne:
+                free = freeCost(forWidth: 1)
+                owner = !hasPersistedProgressOwner && currentPage < costs.count ? costs[currentPage] : nil
+                canSupply = false
+                supplierFree = 0
+                supplierOwner = nil
+            case .grouped:
+                free = baseWidths.reduce(0) { max($0, freeCost(forWidth: $1)) }
+                owner = hasPersistedProgressOwner ? nil : baseWidths.compactMap { ownerCost(forWidth: $0) }.max()
+                canSupply = baseWidths.contains(supplierWidth)
+                supplierFree = canSupply ? freeCost(forWidth: supplierWidth) : 0
+                supplierOwner = !hasPersistedProgressOwner && canSupply ? ownerCost(forWidth: supplierWidth) : nil
+            case .carousel:
+                free = carouselCost
+                let minWidth = baseWidths.min() ?? 1
+                owner = !hasPersistedProgressOwner && currentPage * minWidth < costs.count ? carouselCost : nil
+                canSupply = baseWidths.contains(supplierWidth)
+                supplierFree = carouselCost
+                supplierOwner = !hasPersistedProgressOwner && canSupply && currentPage * supplierWidth < costs.count
+                    ? carouselCost : nil
+            }
+            totalFree += free
+            if let owner {
+                record((index, owner - free), first: &bestOwner, second: &secondOwner)
+            }
+            if hasViewableItemsSupplier, canSupply {
+                record((index, supplierFree - free), first: &bestSupplier, second: &secondSupplier)
+                if let supplierOwner {
+                    let delta = supplierOwner - free
+                    bestSame = bestSame.map { max($0, delta) } ?? delta
+                }
+            }
+        }
+        let bestDelta: Int?
+        if hasPersistedProgressOwner {
+            bestDelta = hasViewableItemsSupplier ? bestSupplier?.delta : 0
+        } else if hasViewableItemsSupplier {
+            var combinedBest = bestSame
+            let owners = [bestOwner, secondOwner].compactMap { $0 }
+            let suppliers = [bestSupplier, secondSupplier].compactMap { $0 }
+            for owner in owners {
+                for supplier in suppliers where owner.index != supplier.index {
+                    let delta = owner.delta + supplier.delta
+                    combinedBest = combinedBest.map { max($0, delta) } ?? delta
+                }
+            }
+            bestDelta = combinedBest
+        } else {
+            bestDelta = bestOwner?.delta
+        }
+        guard let bestDelta else { return 0 }
+        return outerViews + totalFree + bestDelta
+    }
+
     /// Decodes the `layout_variant_schema` field — a JSON string — into the typed
-    /// `LayoutSchemaModel` and the node count it expands to for the slot's `offer`.
+    /// `LayoutSchemaModel` and its node accounting for the slot's `offer`.
     /// Returns `nil` when the field is absent or an empty string.
     static func decodeLayoutVariantSchema<Key: CodingKey>(
         from container: KeyedDecodingContainer<Key>,
         forKey key: Key,
         offer: SelectOffer?
-    ) throws -> (schema: LayoutSchemaModel, nodeCount: Int)? {
+    ) throws -> (schema: LayoutSchemaModel, expansion: LayoutExpansion)? {
         guard let schemaString = try container.decodeIfPresent(String.self, forKey: key),
               !schemaString.isEmpty,
               let schemaData = schemaString.data(using: .utf8)
@@ -50,7 +891,264 @@ enum SelectSchemaParsing {
         let model = try JSONDecoder().decode(LayoutSchemaModel.self, from: schemaData)
         var counter = LayoutNodeCounter(offer: offer)
         try counter.validate(model)
-        return (model, counter.expandedNodeCount)
+        return (model, counter.expansion)
+    }
+}
+
+struct LayoutExpansion {
+    let nodeCount: Int
+    fileprivate let progressIndicators: [ProgressIndicatorEntry]
+    fileprivate let predicatePool: PredicatePool
+}
+
+private struct ProgressWorkBudget {
+    var remaining: Int
+
+    mutating func consume(_ cost: Int) -> Bool {
+        guard cost >= 0, cost <= remaining else {
+            remaining = 0
+            return false
+        }
+        remaining -= cost
+        return true
+    }
+}
+
+private struct PredicatePool {
+    private struct Node {
+        let parent: Int?
+        let predicates: [WhenPredicate]
+    }
+
+    private var nodes: [Node] = []
+
+    var nodeCount: Int { nodes.count }
+
+    mutating func append(_ predicates: [WhenPredicate], parent: Int?) -> Int? {
+        guard !predicates.isEmpty else { return parent }
+        let index = nodes.count
+        nodes.append(Node(parent: parent, predicates: predicates))
+        return index
+    }
+
+    func parent(of index: Int) -> Int? {
+        nodes[index].parent
+    }
+
+    func predicates(at index: Int) -> [WhenPredicate] {
+        nodes[index].predicates
+    }
+
+    func forEachReachablePredicate(from roots: [Int?], _ body: (WhenPredicate) -> Void) {
+        guard !nodes.isEmpty else { return }
+        var visited = Array(repeating: false, count: nodes.count)
+        for root in roots {
+            var cursor = root
+            while let current = cursor, !visited[current] {
+                visited[current] = true
+                for predicate in nodes[current].predicates {
+                    body(predicate)
+                }
+                cursor = nodes[current].parent
+            }
+        }
+    }
+
+    func containsReachablePredicate(from roots: [Int?], where check: (WhenPredicate) -> Bool) -> Bool {
+        guard !nodes.isEmpty else { return false }
+        var visited = Array(repeating: false, count: nodes.count)
+        for root in roots {
+            var cursor = root
+            while let current = cursor, !visited[current] {
+                visited[current] = true
+                if nodes[current].predicates.contains(where: check) {
+                    return true
+                }
+                cursor = nodes[current].parent
+            }
+        }
+        return false
+    }
+}
+
+private struct PredicatePoolCache {
+    private var results: [Bool?]
+
+    init(nodeCount: Int) {
+        results = Array(repeating: nil, count: nodeCount)
+    }
+
+    mutating func matches(
+        _ pool: PredicatePool,
+        at node: Int?,
+        state: BranchState,
+        breakpoints: BreakPoint?,
+        slotPosition: Int? = nil,
+        positionTotalOffers: Int = 0,
+        budget: inout ProgressWorkBudget
+    ) -> Bool? {
+        guard let node else { return true }
+        if let cached = results[node] { return cached }
+        var chain: [Int] = []
+        var cursor: Int? = node
+        var baseMatch = true
+        while let current = cursor {
+            if let cached = results[current] {
+                baseMatch = cached
+                break
+            }
+            chain.append(current)
+            cursor = pool.parent(of: current)
+        }
+        var currentMatch = baseMatch
+        for index in chain.reversed() {
+            if currentMatch {
+                let predicates = pool.predicates(at: index)
+                guard budget.consume(max(predicates.count, 1)) else { return nil }
+                currentMatch = predicates.allSatisfy {
+                    state.matches(
+                        $0,
+                        breakpoints: breakpoints,
+                        slotPosition: slotPosition,
+                        positionTotalOffers: positionTotalOffers
+                    )
+                }
+            } else {
+                guard budget.consume(1) else { return nil }
+            }
+            results[index] = currentMatch
+        }
+        return currentMatch
+    }
+}
+
+private struct ProgressIndicatorEntry {
+    let startIndex: Int
+    let weight: Int
+    let predicateNode: Int?
+}
+
+private enum LayoutDistributionKind {
+    case oneByOne
+    case grouped([UInt8])
+    case carousel([UInt8])
+
+    var writesViewableItems: Bool {
+        switch self {
+        case .oneByOne: return false
+        case .grouped, .carousel: return true
+        }
+    }
+}
+
+private struct ActiveDistribution {
+    let kind: LayoutDistributionKind
+    let pageWidths: Set<Int>
+}
+
+private struct LayoutDistribution {
+    let kind: LayoutDistributionKind
+    let predicateNode: Int?
+}
+
+private enum WidthSample {
+    case below(Double)
+    case exact(Double)
+    case between(Double, Double)
+    case above(Double)
+
+    func matches(_ predicate: BreakpointPredicate, target: Double) -> Bool {
+        let comparison: ComparisonResult
+        switch self {
+        case .below:
+            comparison = .orderedAscending
+        case .exact(let value):
+            comparison = value < target ? .orderedAscending : (value > target ? .orderedDescending : .orderedSame)
+        case .between(let lower, _):
+            comparison = target <= lower ? .orderedDescending : .orderedAscending
+        case .above:
+            comparison = .orderedDescending
+        }
+        switch predicate.condition {
+        case .is: return comparison == .orderedSame
+        case .isNot: return comparison != .orderedSame
+        case .isAbove: return comparison == .orderedDescending
+        case .isBelow: return comparison == .orderedAscending
+        }
+    }
+
+    func canBeAtLeast(_ threshold: Float) -> Bool {
+        guard threshold.isFinite else { return true }
+        let target = Double(threshold).precised()
+        guard target.isFinite else { return true }
+        switch self {
+        case .below(let upper): return target < upper
+        case .exact(let value): return target <= value
+        case .between(_, let upper): return target < upper
+        case .above: return true
+        }
+    }
+
+    func canBeBelow(_ threshold: Float) -> Bool {
+        guard threshold.isFinite else { return true }
+        let target = Double(threshold).precised()
+        guard target.isFinite else { return true }
+        switch self {
+        case .below: return true
+        case .exact(let value): return target >= value
+        case .between(let lower, _): return target > lower
+        case .above(let lower): return target > lower
+        }
+    }
+}
+
+private struct BranchState {
+    let width: WidthSample?
+    let isDarkMode: Bool?
+    let globalCustomState: [String: Int]
+
+    func matches(
+        _ predicate: WhenPredicate,
+        breakpoints: BreakPoint?,
+        slotPosition: Int? = nil,
+        positionTotalOffers: Int = 0
+    ) -> Bool {
+        switch predicate {
+        case .breakpoint(let breakpointPredicate):
+            guard let width,
+                  let raw = breakpoints?[breakpointPredicate.value],
+                  raw.isFinite
+            else { return true }
+            let target = Double(raw).precised()
+            guard target.isFinite else { return true }
+            return width.matches(breakpointPredicate, target: target)
+        case .darkMode(let darkModePredicate):
+            guard let isDarkMode else { return true }
+            switch darkModePredicate.condition {
+            case .is: return isDarkMode == darkModePredicate.value
+            case .isNot: return isDarkMode != darkModePredicate.value
+            }
+        case .position(let positionPredicate):
+            guard let slotPosition, let value = Int(positionPredicate.value) else { return true }
+            let target = value >= 0 ? value : positionTotalOffers + value
+            switch positionPredicate.condition {
+            case .is: return slotPosition == target
+            case .isNot: return slotPosition != target
+            case .isAbove: return slotPosition > target
+            case .isBelow: return slotPosition < target
+            }
+        case .customState(let customStatePredicate):
+            guard let current = globalCustomState[customStatePredicate.key] else { return true }
+            let target = Int(customStatePredicate.value)
+            switch customStatePredicate.condition {
+            case .is: return current == target
+            case .isNot: return current != target
+            case .isAbove: return current > target
+            case .isBelow: return current < target
+            }
+        default:
+            return true
+        }
     }
 }
 
@@ -65,22 +1163,46 @@ private struct LayoutNodeCounter {
         case catalogAction(CatalogCarouselCollectionNonInteractableChildren)
     }
 
+    private struct PendingNode {
+        let node: Node
+        let weight: Int
+        let renders: Bool
+        let predicateNode: Int?
+    }
+
     private var remaining = SelectDecodeLimits.maxLayoutNodeCount
-    private var pending: [(node: Node, weight: Int)] = []
+    private var predicateBudget = SelectDecodeLimits.maxLayoutNodeCount
+    private var pending: [PendingNode] = []
     /// How many times the transform builds or walks the node being visited: at least once, and once per
     /// catalog item of each enclosing catalog template (plus one for a carousel's template check).
     private var weight = 1
+    private var renders = true
+    private var predicateNode: Int?
+    private var predicatePool = PredicatePool()
+    private let isOuter: Bool
+    private let hasCreative: Bool
     private let catalogItemCount: Int
     /// The most images on one catalog item; a gallery builds one view per image of its item.
     private let catalogItemImageCount: Int
     private let creativeImageCount: Int
     private let longestCreativeImageKey: Int
-    /// Distribution nodes are counted as one node here; the caller charges their slot expansion.
     private(set) var distributionCount = 0
-    private(set) var expandedNodeCount = 0
+    private(set) var distributions: [LayoutDistribution] = []
+    private var expandedNodeCount = 0
+    private var progressIndicators: [ProgressIndicatorEntry] = []
+
+    var expansion: LayoutExpansion {
+        LayoutExpansion(
+            nodeCount: expandedNodeCount,
+            progressIndicators: progressIndicators,
+            predicatePool: predicatePool
+        )
+    }
 
     /// `offer` is the slot's offer; nil for an outer layout, where catalog templates and images do not expand.
-    init(offer: SelectOffer? = nil) {
+    init(isOuter: Bool = false, offer: SelectOffer? = nil) {
+        self.isOuter = isOuter
+        hasCreative = offer?.creative != nil
         let items = offer?.catalogItems ?? []
         catalogItemCount = items.count
         catalogItemImageCount = items.map { $0.images?.count ?? 0 }.max() ?? 0
@@ -90,9 +1212,11 @@ private struct LayoutNodeCounter {
 
     mutating func validate(_ root: LayoutSchemaModel) throws {
         try enqueue([root], as: Node.layout)
-        while let (node, nodeWeight) = pending.popLast() {
-            weight = nodeWeight
-            switch node {
+        while let entry = pending.popLast() {
+            weight = entry.weight
+            renders = entry.renders
+            predicateNode = entry.predicateNode
+            switch entry.node {
             case .layout(let model): try visitLayout(model)
             case .accessibility(let model): try visitAccessibility(model)
             case .accessibilityContent(let model): try visitAccessibilityContent(model)
@@ -109,7 +1233,6 @@ private struct LayoutNodeCounter {
     }
 
     private mutating func chargeExpanded(_ count: Int) throws {
-        // A template root is charged at its own weight first, so a weight above the budget never reaches a child.
         expandedNodeCount += count * weight
         guard expandedNodeCount <= SelectDecodeLimits.maxExpandedLayoutNodeCount else {
             throw SelectDecodeLimits.Exceeded.expandedLayoutNodes(count: expandedNodeCount,
@@ -118,10 +1241,56 @@ private struct LayoutNodeCounter {
     }
 
     private mutating func enqueue<Child>(_ children: [Child], as wrap: (Child) -> Node) throws {
-        // Charge the batch before appending so a wide tree cannot grow the stack past the limit.
         try charge(children.count)
         for child in children {
-            pending.append((wrap(child), weight))
+            pending.append(PendingNode(node: wrap(child), weight: weight, renders: renders, predicateNode: predicateNode))
+        }
+    }
+
+    private static func staticPredicatesSatisfied(_ predicates: [WhenPredicate], isOuter: Bool) -> Bool {
+        for predicate in predicates {
+            switch predicate {
+            case .staticBoolean(let p):
+                switch p.condition {
+                case .isTrue: if !p.value { return false }
+                case .isFalse: if p.value { return false }
+                }
+            case .staticString(let p):
+                switch p.condition {
+                case .is: if p.input != p.value { return false }
+                case .isNot: if p.input == p.value { return false }
+                }
+            case .position:
+                if isOuter { return false }
+            default:
+                break
+            }
+        }
+        return true
+    }
+
+    private static func hasFadeOut(_ transition: WhenTransition?) -> Bool {
+        let firstFadeOut = transition?.outTransition?.compactMap {
+            if case .fadeOut(let settings) = $0 { return Int(settings.duration) }
+            return nil
+        }.first ?? 0
+        return firstFadeOut > 0
+    }
+
+    private static func isTrackedBranchPredicate(_ predicate: WhenPredicate, isOuter: Bool, hasFadeOut: Bool) -> Bool {
+        guard !hasFadeOut else { return false }
+        switch predicate {
+        case .breakpoint, .darkMode: return true
+        case .position: return !isOuter
+        case .customState: return isOuter
+        default: return false
+        }
+    }
+
+    private mutating func recordDistribution(_ kind: LayoutDistributionKind) {
+        distributionCount += 1
+        if renders {
+            distributions.append(LayoutDistribution(kind: kind, predicateNode: predicateNode))
         }
     }
 
@@ -134,7 +1303,20 @@ private struct LayoutNodeCounter {
         case .zStack(let model): try enqueue(model.children, as: Node.layout)
         case .overlay(let model): try enqueue(model.children, as: Node.layout)
         case .bottomSheet(let model): try enqueue(model.children, as: Node.layout)
-        case .when(let model): try enqueue(model.children, as: Node.layout)
+        case .when(let model):
+            guard model.predicates.count <= predicateBudget else {
+                throw SelectDecodeLimits.Exceeded.layoutNodes
+            }
+            predicateBudget -= model.predicates.count
+            let fadesOut = Self.hasFadeOut(model.transition)
+            if !fadesOut, !Self.staticPredicatesSatisfied(model.predicates, isOuter: isOuter) {
+                renders = false
+            }
+            let tracked = model.predicates.filter {
+                Self.isTrackedBranchPredicate($0, isOuter: isOuter, hasFadeOut: fadesOut)
+            }
+            predicateNode = predicatePool.append(tracked, parent: predicateNode)
+            try enqueue(model.children, as: Node.layout)
         case .staticLink(let model): try enqueue(model.children, as: Node.layout)
         case .closeButton(let model): try enqueue(model.children, as: Node.layout)
         case .progressControl(let model): try enqueue(model.children, as: Node.layout)
@@ -144,21 +1326,21 @@ private struct LayoutNodeCounter {
         case .catalogDevicePayButton(let model): try enqueue(model.children, as: Node.layout)
         case .accessibilityGrouped(let model): try enqueue([model.child], as: Node.accessibility)
         case .catalogStackedCollection(let model):
-            // Built once per catalog item; charged at least once because validation still walks an empty template.
             weight *= max(catalogItemCount, 1)
-            try charge(1) // The template's row or column.
+            renders = renders && hasCreative && catalogItemCount > 0
+            try charge(1)
             switch model.template {
             case .row(let row): try enqueue(row.children, as: Node.layout)
             case .column(let column): try enqueue(column.children, as: Node.layout)
             }
         case .catalogCombinedCollection(let model):
+            renders = renders && hasCreative && catalogItemCount > 0
             try charge(1)
             switch model.template {
             case .row(let row): try enqueue(row.children, as: Node.layout)
             case .column(let column): try enqueue(column.children, as: Node.layout)
             }
         case .catalogCarouselCollection(let model):
-            // Adapted once before any card is built, then built once per catalog item.
             weight *= catalogItemCount + 1
             try charge(1)
             switch model.template {
@@ -174,16 +1356,25 @@ private struct LayoutNodeCounter {
                 case .toggleButtonStateTrigger(let toggle): try charge(toggle.children.count)
                 }
             }
-        case .oneByOneDistribution, .carouselDistribution, .groupedDistribution:
-            distributionCount += 1
+        case .oneByOneDistribution:
+            recordDistribution(.oneByOne)
+        case .groupedDistribution(let model):
+            recordDistribution(.grouped(model.viewableItems))
+        case .carouselDistribution(let model):
+            recordDistribution(.carousel(model.viewableItems))
         case .catalogImageGallery: try chargeExpanded(catalogItemImageCount)
         case .dataImageCarousel(let model):
-            // The carousel substring-matches every creative image key against every `|`-separated alternative.
             guard model.imageKey.utf8.count <= SelectDecodeLimits.maxImageKeyLength,
                   longestCreativeImageKey <= SelectDecodeLimits.maxImageKeyLength
             else { throw SelectDecodeLimits.Exceeded.imageKey }
             try chargeExpanded(creativeImageCount * max(model.imageKey.split(separator: "|").count, 1))
-        case .staticImage, .dataImage, .richText, .basicText, .progressIndicator, .catalogDropdown:
+        case .progressIndicator(let model):
+            let startIndex = max(1, Int(model.startPosition ?? 1)) - 1
+            if renders, startIndex < SelectDecodeLimits.maxSlotCount {
+                progressIndicators.append(ProgressIndicatorEntry(startIndex: startIndex, weight: weight,
+                                                                 predicateNode: predicateNode))
+            }
+        case .staticImage, .dataImage, .richText, .basicText, .catalogDropdown:
             break
         }
     }
