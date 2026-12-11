@@ -56,7 +56,7 @@ func get_mock_event_processor(startDate: Date = Date(),
                         pageInstanceGuid: mockPageInstanceGuid,
                         sessionId: "session",
                         pluginInstanceGuid: mockPluginInstanceGuid,
-                        pluginId: mockPluginId, 
+                        pluginId: mockPluginId,
                         pluginName: mockPluginName,
                         startDate: startDate,
                         catalogItems: catalogItems,
@@ -100,7 +100,9 @@ extension CatalogItem {
     static func mock(
         catalogItemId: String = "catalogItemId",
         images: [String: CreativeImage]? = nil,
-        inventoryStatus: String? = nil
+        inventoryStatus: String? = nil,
+        instanceGuid: String = "catalogInstanceGuid",
+        token: String = "catalog1Token"
     ) -> Self {
         let imageMap = images ?? [
             "catalogItemImage0": CreativeImage(
@@ -114,7 +116,7 @@ extension CatalogItem {
             images: imageMap,
             catalogItemId: catalogItemId,
             cartItemId: "cartItemId",
-            instanceGuid: "catalogInstanceGuid",
+            instanceGuid: instanceGuid,
             title: "Catalog Title",
             description: "Catalog Description",
             price: 14.99,
@@ -135,7 +137,7 @@ extension CatalogItem {
             copy: ["key1": "value1", "key2": "value2"],
             inventoryStatus: inventoryStatus,
             linkedProductId: "linked",
-            token: "catalog1Token"
+            token: token
         )
     }
 }

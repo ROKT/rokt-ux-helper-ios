@@ -278,8 +278,7 @@ class EventService: Hashable, EventDiagnosticServicing {
         )
     }
 
-    func cartItemUserInteraction(itemId: String, action: UserInteraction, context: UserInteractionContext) {
-        guard let catalogItem = catalogItems.first(where: { $0.catalogItemId == itemId }) else { return }
+    func cartItemUserInteraction(catalogItem: CatalogItem, action: UserInteraction, context: UserInteractionContext) {
         let objectData = [
             kAction: action.rawValue,
             kContext: context.rawValue,

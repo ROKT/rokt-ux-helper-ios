@@ -55,7 +55,7 @@ class CatalogDevicePayButtonViewModel: Identifiable, Hashable, ScreenSizeAdaptiv
 
         guard shouldProceedAfterValidation() else {
             eventService?.cartItemUserInteraction(
-                itemId: catalogItem.catalogItemId,
+                catalogItem: catalogItem,
                 action: UserInteraction.ValidationTriggerFailed,
                 context: UserInteractionContext.CustomStateValidationTriggerButton
             )
@@ -63,7 +63,7 @@ class CatalogDevicePayButtonViewModel: Identifiable, Hashable, ScreenSizeAdaptiv
         }
 
         eventService?.cartItemUserInteraction(
-            itemId: catalogItem.catalogItemId,
+            catalogItem: catalogItem,
             action: UserInteraction.OfferProgression,
             context: UserInteractionContext.CustomStateValidationTriggerButton
         )

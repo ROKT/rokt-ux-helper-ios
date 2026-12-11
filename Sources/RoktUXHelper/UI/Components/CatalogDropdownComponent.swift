@@ -13,7 +13,7 @@ struct CatalogDropdownComponent: View {
     @State var buttonFrameInGlobal: CGRect = .zero
 
     let config: ComponentConfig
-    let model: CatalogDropdownViewModel
+    @ObservedObject var model: CatalogDropdownViewModel
 
     @Binding var parentWidth: CGFloat?
     @Binding var parentHeight: CGFloat?
@@ -83,8 +83,19 @@ struct CatalogDropdownComponent: View {
 
     // MARK: - Body
 
-    @ViewBuilder
     var body: some View {
+        dropdown
+            .onChange(of: model.currentScopeId) { _ in
+                isExpanded = false
+                notifyValidationOfSelectionChange()
+            }
+            .onChange(of: model.persistedSelectedIndex) { _ in
+                notifyValidationOfSelectionChange()
+            }
+    }
+
+    @ViewBuilder
+    private var dropdown: some View {
         // Hide the dropdown (and skip validator registration) when there is
         // nothing meaningful to choose. Align with web dcui, which
         // returns null when `items.length <= 1`. The two cases this guards:
@@ -324,6 +335,7 @@ struct CatalogDropdownComponent: View {
         option: CatalogItemGroupOption,
         isDisabled: Bool
     ) -> some View {
+        let scopeId = model.currentScopeId
         let isSelected = model.persistedSelectedIndex == index
         let style = optionStyle(isSelected: isSelected, isDisabled: isDisabled)
         let bgColor = style?.background?.backgroundColor?.getAdaptiveColor(colorScheme)
@@ -334,10 +346,9 @@ struct CatalogDropdownComponent: View {
         let rowBorderWidth = FrameAlignmentProperty.getNonNegativeFrameAlignment(style?.border?.borderWidth)
 
         return Button {
-            if !isDisabled {
+            if !isDisabled, model.currentScopeId == scopeId {
                 model.selectItem(at: index)
                 withAnimation { isExpanded = false }
-                notifyValidationOfSelectionChange()
             }
         } label: {
             HStack {

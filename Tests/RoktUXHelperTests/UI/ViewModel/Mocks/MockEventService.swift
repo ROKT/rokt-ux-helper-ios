@@ -148,9 +148,9 @@ class MockEventService: EventDiagnosticServicing {
     var lastUserInteractionAction: UserInteraction?
     var lastUserInteractionContext: UserInteractionContext?
 
-    func cartItemUserInteraction(itemId: String, action: UserInteraction, context: UserInteractionContext) {
+    func cartItemUserInteraction(catalogItem: CatalogItem, action: UserInteraction, context: UserInteractionContext) {
         cartItemUserInteractionCalled = true
-        lastUserInteractionItemId = itemId
+        lastUserInteractionItemId = catalogItem.catalogItemId
         lastUserInteractionAction = action
         lastUserInteractionContext = context
     }

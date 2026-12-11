@@ -19,7 +19,7 @@ protocol EventServicing: AnyObject {
     func cartItemInstantPurchase(catalogItem: CatalogItem)
     func cartItemInstantPurchaseSuccess(itemId: String)
     func sendUserInteraction(action: UserInteraction, context: UserInteractionContext)
-    func cartItemUserInteraction(itemId: String, action: UserInteraction, context: UserInteractionContext)
+    func cartItemUserInteraction(catalogItem: CatalogItem, action: UserInteraction, context: UserInteractionContext)
     func cartItemInstantPurchaseFailure(itemId: String)
     func cartItemDevicePay(
         catalogItem: CatalogItem,

@@ -165,9 +165,15 @@ extension LayoutTransformer {
     @inline(never)
     func transformWhen(_ layout: LayoutSchemaModel, context: Context) throws -> LayoutSchemaViewModel {
         guard case .when(let model) = layout else { throw LayoutTransformerError.InvalidMapping() }
+        let children: [LayoutSchemaViewModel]?
+        if case .outer = context {
+            children = try placementDropdowns.withinBranch { try transformChildren(model.children, context: context) }
+        } else {
+            children = try transformChildren(model.children, context: context)
+        }
         return .when(
             getWhenNode(
-                children: try transformChildren(model.children, context: context),
+                children: children,
                 predicates: model.predicates,
                 transition: model.transition,
                 catalogItemContext: context.catalogItemContext,
@@ -274,10 +280,16 @@ extension LayoutTransformer {
     @inline(never)
     func transformCatalogDropdown(_ layout: LayoutSchemaModel, context: Context) throws -> LayoutSchemaViewModel {
         guard case .catalogDropdown(let model) = layout else { throw LayoutTransformerError.InvalidMapping() }
+        let dropdownIndex: Int
+        if case .outer = context {
+            dropdownIndex = placementDropdowns.appendDropdown()
+        } else {
+            dropdownIndex = layoutState.nextCatalogDropdownAttributeIndex.advanceAndReturnPrevious()
+        }
         return .catalogDropdown(
             try getCatalogDropdown(
                 model: model,
-                attributeIndex: layoutState.nextCatalogDropdownAttributeIndex.advanceAndReturnPrevious(),
+                attributeIndex: dropdownIndex,
                 context: context
             )
         )

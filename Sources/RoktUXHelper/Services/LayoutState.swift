@@ -18,6 +18,8 @@ class LayoutState: LayoutStateRepresenting {
     static let activeCatalogItemKey = "activeCatalogItem" // CatalogItem
     static let activeCatalogItemScopeKey = "activeCatalogItemScope" // String, CatalogTemplateScope.id of the publisher
     static let fullOfferKey = "fullOffer" // OfferModel
+    static let fullOfferScopeKey = "fullOfferScope" // CatalogTemplateScope of the offer in fullOfferKey
+    static let catalogDropdownScopesKey = "catalogDropdownScopes" // [Int: CatalogTemplateScope] by offer slot
     static let catalogProductProgressionKey = "catalogProductProgression"
     static let catalogDropdownSelectedIndexKey = "catalogDropdownSelectedIndex" // [Int: Int] (attributeIndex -> optionIndex)
     // Holds runtime catalog values pushed by the host SDK after API calls
@@ -251,6 +253,8 @@ extension Int {
 /// Binds the nodes of one offer's catalog template to that offer.
 struct CatalogTemplateScope {
     let offer: OfferModel
+    let offerIndex: Int?
+    let inStockItemIDs: Set<String>
     /// Layout-state key for this offer's dropdown selections (`[attributeIndex: optionIndex]`).
     let dropdownSelectionKey: String
     /// Identifies the offer slot that published the active catalog item.
@@ -258,7 +262,15 @@ struct CatalogTemplateScope {
 
     init(offer: OfferModel, offerIndex: Int?) {
         self.offer = offer
+        self.offerIndex = offerIndex
+        self.inStockItemIDs = Self.inStockItemIDs(for: offer)
         self.dropdownSelectionKey = offerIndex.map { "\(LayoutState.catalogDropdownSelectedIndexKey).\($0)" }
             ?? LayoutState.catalogDropdownSelectedIndexKey
+    }
+
+    static func inStockItemIDs(for offer: OfferModel) -> Set<String> {
+        guard let group = offer.catalogItemGroup else { return [] }
+        return Set((offer.catalogItems ?? []).filter(\.isInStock).map(\.catalogItemId))
+            .intersection(group.catalogItemIds)
     }
 }

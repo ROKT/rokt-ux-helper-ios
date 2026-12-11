@@ -83,6 +83,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
     let transactionDataMapper: TransactionMapper
     let extractor: Extractor
     let depthCounter: LayoutDepthCounter
+    let placementDropdowns: CatalogPlacementDropdowns
     private let slotOffers: [OfferModel?]
     let slotsContainNewAction: Bool
 
@@ -109,6 +110,9 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         self.layoutState = layoutState
         self.eventService = eventService
         slotOffers = layoutPlugin.slots.map(\.offer)
+        placementDropdowns = CatalogPlacementDropdowns(slotIndexes: layoutPlugin.slots.indices.filter {
+            layoutPlugin.slots[$0].layoutVariant?.layoutVariantSchema != nil
+        })
         slotsContainNewAction = SchemaInteractionValidation.containsNewAction(
             in: layoutPlugin.slots.compactMap { $0.layoutVariant?.layoutVariantSchema }
         )
@@ -152,10 +156,10 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         // of re-running every view model built so far on each write.
         let transformedUIModels = try WideStack.run(named: "com.rokt.layout-transform") {
             try layoutState.performBatchUpdates {
-                try transform(
-                    layout,
-                    context: .outer(slotOffers)
-                )
+                let transformed = try transform(layout, context: .outer(slotOffers))
+                let scopes = layoutState.items[LayoutState.catalogDropdownScopesKey] as? [Int: CatalogTemplateScope]
+                placementDropdowns.prepare(scopes: scopes ?? [:])
+                return transformed
             }
         }
 
@@ -345,13 +349,24 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         return children
     }
 
-    // attach inner layout into outer layout and transform to UI Model
-    func getOneByOne(oneByOneModel: OneByOneDistributionModel<WhenPredicate>, context: Context) throws -> OneByOneViewModel {
+    private func transformOfferSlots(context: Context) throws -> [LayoutSchemaViewModel] {
         guard case .outer = context else { throw LayoutTransformerError.InvalidMapping() }
+        let enclosingIndex = layoutState.nextCatalogDropdownAttributeIndex
+        defer { layoutState.nextCatalogDropdownAttributeIndex = enclosingIndex }
+        var templateCounts: [Int: Int] = [:]
         let children: [LayoutSchemaViewModel] = try layoutPlugin.slots.enumerated().compactMap { index, slot in
             guard let innerLayout = slot.layoutVariant?.layoutVariantSchema else { return nil }
-            return try transform(innerLayout, context: .inner(.generic(slot.offer, offerIndex: index)))
+            layoutState.nextCatalogDropdownAttributeIndex = 0
+            let child = try transform(innerLayout, context: .inner(.generic(slot.offer, offerIndex: index)))
+            templateCounts[index] = layoutState.nextCatalogDropdownAttributeIndex
+            return child
         }
+        placementDropdowns.recordDistribution(templateCounts: templateCounts)
+        return children
+    }
+
+    func getOneByOne(oneByOneModel: OneByOneDistributionModel<WhenPredicate>, context: Context) throws -> OneByOneViewModel {
+        let children = try transformOfferSlots(context: context)
         let updateStyles = try StyleTransformer.updatedStyles(oneByOneModel.styles?.elements?.own)
         return OneByOneViewModel(children: children,
                                  defaultStyle: updateStyles.compactMap {$0.default},
@@ -362,11 +377,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
     }
 
     func getCarousel(carouselModel: CarouselDistributionModel<WhenPredicate>, context: Context) throws -> CarouselViewModel {
-        guard case .outer = context else { throw LayoutTransformerError.InvalidMapping() }
-        let children: [LayoutSchemaViewModel] = try layoutPlugin.slots.enumerated().compactMap { index, slot in
-            guard let innerLayout = slot.layoutVariant?.layoutVariantSchema else { return nil }
-            return try transform(innerLayout, context: .inner(.generic(slot.offer, offerIndex: index)))
-        }
+        let children = try transformOfferSlots(context: context)
         let updateStyles = try StyleTransformer.updatedStyles(carouselModel.styles?.elements?.own)
         return CarouselViewModel(children: children,
                                  defaultStyle: updateStyles.compactMap {$0.default},
@@ -381,11 +392,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         groupedModel: GroupedDistributionModel<WhenPredicate>,
         context: Context
     ) throws -> GroupedDistributionViewModel {
-        guard case .outer = context else { throw LayoutTransformerError.InvalidMapping() }
-        let children: [LayoutSchemaViewModel] = try layoutPlugin.slots.enumerated().compactMap { index, slot in
-            guard let innerLayout = slot.layoutVariant?.layoutVariantSchema else { return nil }
-            return try transform(innerLayout, context: .inner(.generic(slot.offer, offerIndex: index)))
-        }
+        let children = try transformOfferSlots(context: context)
         let updateStyles = try StyleTransformer.updatedStyles(groupedModel.styles?.elements?.own)
         return GroupedDistributionViewModel(children: children,
                                             defaultStyle: updateStyles.compactMap {$0.default},
@@ -453,6 +460,12 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         let optionListStyles = try StyleTransformer.updatedStyles(elements?.optionList)
         let optionStyles = try StyleTransformer.updatedStyles(elements?.option)
         let errorStyles = try StyleTransformer.updatedStyles(elements?.error)
+        let placement: CatalogPlacementDropdowns?
+        if case .outer = context {
+            placement = placementDropdowns
+        } else {
+            placement = nil
+        }
 
         return CatalogDropdownViewModel(
             ownStyles: ownStyles.isEmpty ? nil : ownStyles,
@@ -467,6 +480,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
             a11yLabel: model.a11yLabel,
             attributeIndex: attributeIndex,
             templateScope: context.flatMap(catalogScope(for:)) ?? layoutState.catalogTemplateScope,
+            placementDropdowns: placement,
             layoutState: layoutState,
             eventService: eventService
         )
@@ -499,7 +513,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         switch context {
         case let .inner(.addToCart(catalogItem)):
             galleryItem = catalogItem
-            galleryItemContext = catalogItemContext(for: catalogItem, offerIndex: nil)
+            galleryItemContext = catalogItemContext(for: catalogItem, offerIndex: layoutState.catalogTemplateScope?.offerIndex)
             images = catalogItem.images
                 .sorted { $0.key < $1.key }
                 .compactMap { DataImageViewModel(
@@ -580,15 +594,11 @@ where CreativeSyntaxMapper.Context == CreativeContext,
             throw LayoutTransformerError.InvalidMapping()
         }
 
-        // Reset dropdown attribute counter for this offer's scope
-        layoutState.nextCatalogDropdownAttributeIndex = 0
-
-        // Set the first catalog item as active and store the full offer
+        // Set the first catalog item as active.
         let templateScope = CatalogTemplateScope(offer: offer, offerIndex: context.offerIndex)
         if let firstCatalogItem = offer.catalogItems?.first {
             layoutState.publishActiveCatalogItem(firstCatalogItem, scopeId: templateScope.id)
         }
-        layoutState.items[LayoutState.fullOfferKey] = offer
 
         let updateStyles = try StyleTransformer.updatedStyles(model.styles?.elements?.own)
 
@@ -636,13 +646,28 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         // the template against those, not against whatever another slot or dropdown published.
         let ownedItems = offer.catalogItems ?? []
         let childBuilder: (CatalogItem) -> [LayoutSchemaViewModel]? = { catalogItem in
-            try? WideStack.run(named: "com.rokt.layout-transform") { try buildTemplate(catalogItem) }
+            try? WideStack.run(named: "com.rokt.layout-transform") {
+                let enclosingIndex = self.layoutState.nextCatalogDropdownAttributeIndex
+                defer { self.layoutState.nextCatalogDropdownAttributeIndex = enclosingIndex }
+                return try buildTemplate(catalogItem)
+            }
         }
 
         // The initial build runs inside the transform's own wide-stack thread, so it needs no
         // second one — and it propagates, so a template that breaches the depth bound surfaces as
         // a LayoutFailure instead of rendering as an empty collection.
+        let nextSlotIndex = layoutState.nextCatalogDropdownAttributeIndex
         let initialChildren = try ownedItems.first.map(buildTemplate) ?? []
+        layoutState.nextCatalogDropdownAttributeIndex = max(nextSlotIndex, layoutState.nextCatalogDropdownAttributeIndex)
+        var updatedItems = layoutState.items
+        updatedItems[LayoutState.fullOfferKey] = offer
+        updatedItems[LayoutState.fullOfferScopeKey] = templateScope
+        if let offerIndex = templateScope.offerIndex {
+            var scopes = updatedItems[LayoutState.catalogDropdownScopesKey] as? [Int: CatalogTemplateScope] ?? [:]
+            scopes[offerIndex] = templateScope
+            updatedItems[LayoutState.catalogDropdownScopesKey] = scopes
+        }
+        layoutState.items = updatedItems
 
         return CatalogCombinedCollectionViewModel(
             children: initialChildren,

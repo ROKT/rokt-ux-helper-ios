@@ -32,6 +32,10 @@ struct CatalogItem: Codable {
     let productSku: String?
     let catalogId: String?
 
+    var isInStock: Bool {
+        inventoryStatus?.caseInsensitiveCompare("OutOfStock") != .orderedSame
+    }
+
     init(images: [String: CreativeImage],
          catalogItemId: String,
          cartItemId: String,

@@ -18,4 +18,9 @@ struct CatalogItemGroupOption: Codable {
     let label: String?
     let catalogItemIds: [String]?
     let metadata: [String: String]?
+
+    func hasStock(in inStockItemIDs: Set<String>) -> Bool {
+        guard let catalogItemIds else { return !inStockItemIDs.isEmpty }
+        return !inStockItemIDs.isDisjoint(with: catalogItemIds)
+    }
 }

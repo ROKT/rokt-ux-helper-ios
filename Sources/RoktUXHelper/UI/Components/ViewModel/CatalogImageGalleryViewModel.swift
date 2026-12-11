@@ -274,7 +274,7 @@ final class CatalogImageGalleryViewModel: ObservableObject, ScreenSizeAdaptive, 
     func handleIndicatorTap() {
         guard let catalogItem = activeCatalogItem else { return }
         eventService?.cartItemUserInteraction(
-            itemId: catalogItem.catalogItemId,
+            catalogItem: catalogItem,
             action: .ThumbnailClick,
             context: .CatalogImageGallery
         )
@@ -293,7 +293,7 @@ final class CatalogImageGalleryViewModel: ObservableObject, ScreenSizeAdaptive, 
         case (false, .right): .MainImageScrollIconRightClick
         }
         eventService?.cartItemUserInteraction(
-            itemId: catalogItem.catalogItemId,
+            catalogItem: catalogItem,
             action: action,
             context: .CatalogImageGallery
         )

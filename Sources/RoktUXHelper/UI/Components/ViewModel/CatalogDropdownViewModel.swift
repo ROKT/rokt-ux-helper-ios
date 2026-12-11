@@ -3,7 +3,7 @@ import DcuiSchema
 import Combine
 
 @available(iOS 15, *)
-class CatalogDropdownViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
+class CatalogDropdownViewModel: Identifiable, Hashable, ScreenSizeAdaptive, ObservableObject {
     let id: UUID = UUID()
 
     let ownStyles: [FormStateStylingBlock<CatalogDropdownStyles>]?
@@ -18,11 +18,13 @@ class CatalogDropdownViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
     let validatorFieldConfig: ValidatorFieldConfig?
     let a11yLabel: String?
 
-    /// Which attribute in `catalogItemGroup.attributes` this dropdown represents.
-    let attributeIndex: Int
+    /// The attribute index inside an offer, or the order of this dropdown in the placement.
+    private let attributeIndex: Int
 
-    /// The offer this dropdown belongs to. Without one it falls back to `fullOfferKey`.
+    /// A dropdown inside an offer keeps its scope as the distribution scrolls.
     private let templateScope: CatalogTemplateScope?
+    private let placementDropdowns: CatalogPlacementDropdowns?
+    private var stateSubscription: AnyCancellable?
     weak var layoutState: (any LayoutStateRepresenting)?
     weak var eventService: EventServicing?
 
@@ -48,6 +50,7 @@ class CatalogDropdownViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
         a11yLabel: String?,
         attributeIndex: Int = 0,
         templateScope: CatalogTemplateScope? = nil,
+        placementDropdowns: CatalogPlacementDropdowns? = nil,
         layoutState: (any LayoutStateRepresenting)?,
         eventService: EventServicing?
     ) {
@@ -63,33 +66,72 @@ class CatalogDropdownViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
         self.a11yLabel = a11yLabel
         self.attributeIndex = attributeIndex
         self.templateScope = templateScope
+        self.placementDropdowns = placementDropdowns
         self.layoutState = layoutState
         self.eventService = eventService
+        stateSubscription = layoutState?.itemsPublisher
+            .compactMap { [weak self] items in self?.selectionState(in: items) }
+            .removeDuplicates()
+            .dropFirst()
+            .receive(on: RunLoop.main)
+            .sink { [weak self] _ in self?.objectWillChange.send() }
     }
 
     // MARK: - Data Access
 
-    private var offer: OfferModel? {
-        templateScope?.offer ?? layoutState?.items[LayoutState.fullOfferKey] as? OfferModel
+    private struct Binding {
+        let offer: OfferModel
+        let scope: CatalogTemplateScope?
+        let attributeIndex: Int
+
+        var selectionKey: String {
+            scope?.dropdownSelectionKey ?? LayoutState.catalogDropdownSelectedIndexKey
+        }
+
+        var attribute: CatalogItemGroupAttribute? {
+            guard let attributes = offer.catalogItemGroup?.attributes,
+                  attributes.indices.contains(attributeIndex) else { return nil }
+            return attributes[attributeIndex]
+        }
     }
 
-    private var selectionKey: String {
-        templateScope?.dropdownSelectionKey ?? LayoutState.catalogDropdownSelectedIndexKey
+    private struct SelectionState: Equatable {
+        let scopeId: String?
+        let hasOffer: Bool
+        let selections: [Int: Int]
     }
 
-    var catalogItemGroup: CatalogItemGroup? {
-        offer?.catalogItemGroup
+    private func selectionState(in items: [String: Any]) -> SelectionState {
+        let binding = binding(in: items)
+        return SelectionState(
+            scopeId: binding?.scope?.id,
+            hasOffer: binding != nil,
+            selections: binding.flatMap { items[$0.selectionKey] as? [Int: Int] } ?? [:]
+        )
     }
 
-    var catalogItems: [CatalogItem]? {
-        offer?.catalogItems
+    private func binding(in items: [String: Any]) -> Binding? {
+        if let templateScope {
+            return Binding(offer: templateScope.offer, scope: templateScope, attributeIndex: attributeIndex)
+        }
+        if items[LayoutState.catalogDropdownScopesKey] != nil {
+            let restoredIndex = layoutState?.initialPluginViewState?.offerIndex ?? 0
+            guard let resolved = placementDropdowns?.resolve(attributeIndex, in: items, restoredIndex: restoredIndex) else {
+                return nil
+            }
+            return Binding(offer: resolved.scope.offer, scope: resolved.scope, attributeIndex: resolved.attributeIndex)
+        }
+        let scope = items[LayoutState.fullOfferScopeKey] as? CatalogTemplateScope
+        guard let offer = scope?.offer ?? items[LayoutState.fullOfferKey] as? OfferModel else { return nil }
+        return Binding(offer: offer, scope: scope, attributeIndex: attributeIndex)
     }
 
-    /// The attribute this dropdown is bound to.
+    var currentScopeId: String? {
+        binding(in: layoutState?.items ?? [:])?.scope?.id
+    }
+
     var attribute: CatalogItemGroupAttribute? {
-        guard let attributes = catalogItemGroup?.attributes,
-              attributeIndex < attributes.count else { return nil }
-        return attributes[attributeIndex]
+        binding(in: layoutState?.items ?? [:])?.attribute
     }
 
     var options: [CatalogItemGroupOption] {
@@ -100,107 +142,33 @@ class CatalogDropdownViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
         attribute?.label
     }
 
-    /// Returns the set of `catalogItemIds` that are still eligible based on
-    /// selections made in *other* attribute dropdowns.
-    private var eligibleCatalogItemIds: Set<String> {
-        guard let group = catalogItemGroup,
-              let attributes = group.attributes,
-              let selections = layoutState?.items[selectionKey] as? [Int: Int]
-        else {
-            // No constraints — all group items are eligible
-            return Set(catalogItemGroup?.catalogItemIds ?? [])
-        }
-
-        var eligible = Set(group.catalogItemIds)
-
-        for (attrIdx, optionIdx) in selections where attrIdx != attributeIndex {
-            guard attrIdx < attributes.count,
-                  let opts = attributes[attrIdx].options,
-                  optionIdx < opts.count,
-                  let itemIds = opts[optionIdx].catalogItemIds
-            else { continue }
-            eligible = eligible.intersection(itemIds)
-        }
-
-        return eligible
-    }
-
-    func catalogItem(for option: CatalogItemGroupOption) -> CatalogItem? {
-        guard let catalogItemId = option.catalogItemIds?.first,
-              let items = catalogItems else { return nil }
-        return items.first { $0.catalogItemId == catalogItemId }
-    }
-
-    /// An option is disabled if it has no eligible items when intersected with
-    /// the current cross-attribute selection, or if all its items are out of stock.
+    /// An option with stock remains selectable even when another attribute has a conflicting pick.
     func isOptionDisabled(at index: Int) -> Bool {
-        guard index < options.count else { return false }
-        return isOptionDisabled(
-            options[index],
-            eligibleItemIds: eligibleCatalogItemIds,
-            inStockItemIds: inStockCatalogItemIds()
-        )
+        disabledOptionIndices().contains(index)
     }
 
-    /// Computes the set of disabled option indices in a single O(M + K) pass over
-    /// catalog items and options, avoiding per-option scans of `catalogItems`.
     func disabledOptionIndices() -> Set<Int> {
-        let eligible = eligibleCatalogItemIds
-        let inStockIds = inStockCatalogItemIds()
-        var disabled: Set<Int> = []
-        for (index, option) in options.enumerated() where isOptionDisabled(
-            option,
-            eligibleItemIds: eligible,
-            inStockItemIds: inStockIds
-        ) {
-            disabled.insert(index)
+        guard let binding = binding(in: layoutState?.items ?? [:]), let options = binding.attribute?.options else {
+            return []
         }
-        return disabled
-    }
-
-    private func inStockCatalogItemIds() -> Set<String>? {
-        guard let items = catalogItems else { return nil }
-        var inStockIds: Set<String> = []
-        inStockIds.reserveCapacity(items.count)
-        for item in items where item.inventoryStatus?.caseInsensitiveCompare("OutOfStock") != .orderedSame {
-            inStockIds.insert(item.catalogItemId)
-        }
-        return inStockIds
-    }
-
-    private func isOptionDisabled(
-        _ option: CatalogItemGroupOption,
-        eligibleItemIds: Set<String>,
-        inStockItemIds: Set<String>?
-    ) -> Bool {
-        guard let optionItemIds = option.catalogItemIds else { return false }
-
-        let hasEligibleMatch = optionItemIds.contains { eligibleItemIds.contains($0) }
-        if !hasEligibleMatch { return true }
-
-        guard let inStockItemIds else { return false }
-        return !optionItemIds.contains { eligibleItemIds.contains($0) && inStockItemIds.contains($0) }
+        let inStock = binding.scope?.inStockItemIDs ?? CatalogTemplateScope.inStockItemIDs(for: binding.offer)
+        return Set(options.indices.filter {
+            !options[$0].hasStock(in: inStock)
+        })
     }
 
     // MARK: - Selection State
 
     /// Selection state keyed by attribute index: `[attributeIndex: optionIndex]`
     var persistedSelectedIndex: Int? {
-        get {
-            guard let dict = layoutState?.items[selectionKey] as? [Int: Int] else {
-                return nil
-            }
-            return dict[attributeIndex]
-        }
-        set {
-            var dict = (layoutState?.items[selectionKey] as? [Int: Int]) ?? [:]
-            dict[attributeIndex] = newValue
-            layoutState?.items[selectionKey] = dict
-        }
+        let items = layoutState?.items ?? [:]
+        guard let binding = binding(in: items) else { return nil }
+        let selections = items[binding.selectionKey] as? [Int: Int]
+        return selections?[binding.attributeIndex]
     }
 
     func displayText(for selectedIndex: Int?) -> String {
-        if let index = selectedIndex, index < options.count {
+        if let index = selectedIndex, options.indices.contains(index) {
             let option = options[index]
             if isOptionDisabled(at: index) {
                 return unavailableValue ?? option.label ?? ""
@@ -211,52 +179,36 @@ class CatalogDropdownViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
     }
 
     func selectItem(at index: Int) {
-        guard index < options.count, !isOptionDisabled(at: index) else { return }
-
-        persistedSelectedIndex = index
-
-        // Resolve the active catalog item from the intersection of all selections
-        if let resolvedItem = resolveActiveCatalogItem() {
-            layoutState?.publishActiveCatalogItem(resolvedItem, scopeId: templateScope?.id)
+        guard let layoutState else { return }
+        var items = layoutState.items
+        guard let binding = binding(in: items), let group = binding.offer.catalogItemGroup,
+              let attributes = group.attributes, let options = binding.attribute?.options,
+              options.indices.contains(index) else { return }
+        let attributeIndex = binding.attributeIndex
+        let groupIds = Set(group.catalogItemIds)
+        let candidateIds = groupIds.intersection(options[index].catalogItemIds ?? group.catalogItemIds)
+        let candidates = (binding.offer.catalogItems ?? []).filter { candidateIds.contains($0.catalogItemId) && $0.isInStock }
+        let key = binding.selectionKey
+        var selections = items[key] as? [Int: Int] ?? [:]
+        selections.removeValue(forKey: attributeIndex)
+        var selectedIds: [Int: Set<String>] = [:]
+        for (attribute, option) in selections {
+            guard attributes.indices.contains(attribute), let options = attributes[attribute].options,
+                  options.indices.contains(option), let ids = options[option].catalogItemIds else { continue }
+            selectedIds[attribute] = Set(ids)
         }
-
-        // Signal the selection, scoped to the catalog item behind the chosen option.
-        if let selectedItem = resolveActiveCatalogItem() ?? catalogItem(for: options[index]) {
-            eventService?.cartItemUserInteraction(
-                itemId: selectedItem.catalogItemId,
-                action: .DropDownItemSelected,
-                context: .CatalogDropDown
-            )
+        // Keep as many existing choices as possible, using catalog order to break ties.
+        let ranked = candidates.map { item in
+            (item: item, matches: selectedIds.values.filter { $0.contains(item.catalogItemId) }.count)
         }
-
-        layoutState?.publishStateChange()
-    }
-
-    /// Resolves the single catalog item matching all current attribute selections.
-    /// Returns `nil` if not all attributes have been selected yet.
-    private func resolveActiveCatalogItem() -> CatalogItem? {
-        guard let group = catalogItemGroup,
-              let attributes = group.attributes,
-              let selections = layoutState?.items[selectionKey] as? [Int: Int],
-              let items = catalogItems
-        else { return nil }
-
-        var candidateIds = Set(group.catalogItemIds)
-
-        for (attrIdx, optionIdx) in selections {
-            guard attrIdx < attributes.count,
-                  let opts = attributes[attrIdx].options,
-                  optionIdx < opts.count,
-                  let itemIds = opts[optionIdx].catalogItemIds
-            else { continue }
-            candidateIds = candidateIds.intersection(itemIds)
-        }
-
-        // Return the first matching in-stock item, or the first match if all are out of stock
-        let matching = items.filter { candidateIds.contains($0.catalogItemId) }
-        return matching.first {
-            $0.inventoryStatus?.caseInsensitiveCompare("OutOfStock") != .orderedSame
-        } ?? matching.first
+        guard let selectedItem = ranked.max(by: { $0.matches < $1.matches })?.item else { return }
+        selections = selections.filter { selectedIds[$0.key]?.contains(selectedItem.catalogItemId) ?? true }
+        selections[attributeIndex] = index
+        items[key] = selections
+        items[LayoutState.activeCatalogItemScopeKey] = binding.scope?.id
+        items[LayoutState.activeCatalogItemKey] = selectedItem
+        layoutState.items = items
+        eventService?.cartItemUserInteraction(catalogItem: selectedItem, action: .DropDownItemSelected, context: .CatalogDropDown)
     }
 
     // MARK: - Hashable
