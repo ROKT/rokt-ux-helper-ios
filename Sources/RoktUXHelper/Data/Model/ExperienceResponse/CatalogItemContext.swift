@@ -4,7 +4,7 @@ import Foundation
 struct CatalogItemContext {
     let slot: SlotModel
     let offer: OfferModel
-    let offers: [OfferModel?]
+    let totalOffers: Int
     let catalogItem: CatalogItem
     let offerIndex: Int
     let itemIndex: Int
@@ -19,7 +19,7 @@ struct CatalogItemContext {
 
         self.slot = slots[offerIndex]
         self.offer = offer
-        self.offers = slots.map(\.offer)
+        self.totalOffers = slots.count
         self.catalogItem = catalogItems[itemIndex]
         self.offerIndex = offerIndex
         self.itemIndex = itemIndex

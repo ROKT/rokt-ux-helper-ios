@@ -108,7 +108,7 @@ final class NumericPredicateTextExpansionTests: XCTestCase {
         ))
         XCTAssertThrowsError(try CreativeDataExtractor().extractDataRepresentedBy(
             Int.self, propertyChain: "DATA.creativeCopy.count:sliceText[Chars,1]",
-            responseKey: nil, from: context.offers[context.currentOfferIndex]
+            responseKey: nil, from: context.currentOffer
         ))
     }
 

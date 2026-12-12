@@ -4,10 +4,12 @@ import XCTest
 @available(iOS 15, *)
 final class CatalogItemContextTests: XCTestCase {
     func test_contextUsesTheSelectedSlotAndKeepsBothItemIdentities() throws {
-        let slots = try CatalogProductFixture.slots()
+        let emptySlot = SlotModel(instanceGuid: nil, offer: nil, layoutVariant: nil, jwtToken: "")
+        let slots = try CatalogProductFixture.slots() + [emptySlot]
         let first = try XCTUnwrap(CatalogItemContext(slots: slots, offerIndex: 1, itemIndex: 0))
         let second = try XCTUnwrap(CatalogItemContext(slots: slots, offerIndex: 1, itemIndex: 1))
 
+        XCTAssertEqual(first.totalOffers, slots.count)
         XCTAssertEqual(first.offerIndex, 1)
         XCTAssertEqual(first.itemIndex, 0)
         XCTAssertEqual(second.itemIndex, 1)

@@ -60,9 +60,9 @@ final class GalleryCounterTransitionViewModel: ObservableObject, PredicateHandli
         self.transition = transition
         self.layoutState = layoutState
         self.globalBreakPoints = globalBreakPoints
-        self.offers = offers
-        self.catalogItemContext = catalogItemContext
-        self.predicateOfferIndex = predicateOfferIndex
+        self.offers = transition == nil ? [] : offers
+        self.catalogItemContext = transition == nil ? nil : catalogItemContext
+        self.predicateOfferIndex = transition == nil ? nil : predicateOfferIndex
 
         guard transition != nil else { return }
         refresh()

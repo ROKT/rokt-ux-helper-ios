@@ -101,6 +101,7 @@ extension CatalogItem {
         catalogItemId: String = "catalogItemId",
         images: [String: CreativeImage]? = nil,
         inventoryStatus: String? = nil,
+        copy: [String: String] = ["key1": "value1", "key2": "value2"],
         instanceGuid: String = "catalogInstanceGuid",
         token: String = "catalog1Token"
     ) -> Self {
@@ -134,7 +135,7 @@ extension CatalogItem {
             positiveResponseText: "Add to order",
             negativeResponseText: "Dismiss",
             addOns: ["addon1", "addon2"],
-            copy: ["key1": "value1", "key2": "value2"],
+            copy: copy,
             inventoryStatus: inventoryStatus,
             linkedProductId: "linked",
             token: token

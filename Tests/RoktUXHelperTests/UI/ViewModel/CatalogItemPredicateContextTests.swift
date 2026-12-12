@@ -94,19 +94,125 @@ final class CatalogItemPredicateContextTests: XCTestCase {
         XCTAssertFalse(counter(nil).animate)
     }
 
+    func test_counterWithoutTransitionDoesNotKeepPredicateInputs() throws {
+        let slots = try CatalogProductFixture.slots()
+        let card = try XCTUnwrap(CatalogItemContext(slots: slots, offerIndex: 1, itemIndex: 0))
+        let counter = GalleryCounterTransitionViewModel(
+            transition: nil,
+            layoutState: LayoutState(),
+            globalBreakPoints: nil,
+            offers: slots.map(\.offer),
+            catalogItemContext: card,
+            predicateOfferIndex: card.offerIndex
+        )
+
+        XCTAssertTrue(counter.offers.isEmpty)
+        XCTAssertNil(counter.catalogItemContext)
+        XCTAssertNil(counter.predicateOfferIndex)
+        XCTAssertFalse(counter.animate)
+    }
+
     // A gallery made for one catalog item reads that item for its counter's style predicates, even
     // while another item is the layout's active one.
     func test_transformedGalleryCounterReadsTheItemItShows() throws {
-        let slots = try CatalogProductFixture.slots()
-        let first = try XCTUnwrap(CatalogItemContext(slots: slots, offerIndex: 1, itemIndex: 0))
-        let second = try XCTUnwrap(CatalogItemContext(slots: slots, offerIndex: 1, itemIndex: 1))
+        let first = galleryItem("first", copy: ["firstCardOnly": "shown"])
+        let second = galleryItem("second")
+        let offer = OfferModel.mock(catalogItems: [first, second])
+        let slot = SlotModel(instanceGuid: nil, offer: offer, layoutVariant: nil, jwtToken: "")
         let state = LayoutState()
-        state.items[LayoutState.activeCatalogItemKey] = second.catalogItem
+        state.items[LayoutState.activeCatalogItemKey] = second
         let transformer = LayoutTransformer(
-            layoutPlugin: get_mock_layout_plugin(slots: slots),
+            layoutPlugin: get_mock_layout_plugin(slots: [slot]),
             layoutState: state,
             eventService: get_mock_event_processor()
         )
+        func gallery(for item: CatalogItem, indicator: CatalogImageGalleryIndicatorType = .counter,
+                     showIndicators: Bool = true, hasTransition: Bool = true) throws -> CatalogImageGalleryViewModel {
+            let model = makeGalleryModel(indicator: indicator, showIndicators: showIndicators, hasTransition: hasTransition)
+            return try transformer.getCatalogImageGallery(model: model, context: .inner(.addToCart(item)))
+        }
+
+        let firstGallery = try gallery(for: first)
+        XCTAssertTrue(firstGallery.showsCounter)
+        XCTAssertTrue(firstGallery.counterTransition.animate)
+        XCTAssertEqual(firstGallery.counterTransition.catalogItemContext?.offerIndex, 0)
+        XCTAssertEqual(firstGallery.counterTransition.catalogItemContext?.itemIndex, 0)
+        XCTAssertFalse(try gallery(for: second).counterTransition.animate)
+        state.items[LayoutState.activeCatalogItemKey] = first
+        XCTAssertFalse(try gallery(for: second).counterTransition.animate)
+
+        let inactiveGalleries = [
+            try gallery(for: first, indicator: .dots),
+            try gallery(for: first, showIndicators: false),
+            try gallery(for: first, hasTransition: false)
+        ]
+        let imageURLs: [String?] = ["https://example.com/first.png", "https://example.com/second.png"]
+        for inactiveGallery in inactiveGalleries {
+            XCTAssertEqual(inactiveGallery.images.map { $0.image?.light }, imageURLs)
+            XCTAssertNil(inactiveGallery.counterTransition.transition)
+            XCTAssertNil(inactiveGallery.counterTransition.catalogItemContext)
+            XCTAssertTrue(inactiveGallery.counterTransition.offers.isEmpty)
+        }
+    }
+
+    func test_hiddenCounterDoesNotKeepPredicateContext() throws {
+        let id = "gallery-item"
+        let offer = OfferModel.mock(catalogItems: [galleryItem(id)])
+        let slot = SlotModel(instanceGuid: nil, offer: offer, layoutVariant: nil, jwtToken: "")
+        let transformer = LayoutTransformer(layoutPlugin: get_mock_layout_plugin(slots: [slot]))
+        let singleImage = CreativeImage(light: "https://example.com/first.png", dark: nil, alt: nil, title: nil)
+        let imageSets: [[String: CreativeImage]] = [[:], ["catalogItemImage0": singleImage]]
+        let model = makeGalleryModel()
+        for images in imageSets {
+            let item = CatalogItem.mock(catalogItemId: id, images: images)
+            let gallery = try transformer.getCatalogImageGallery(model: model, context: .inner(.addToCart(item)))
+            XCTAssertEqual(gallery.images.count, images.count)
+            XCTAssertFalse(gallery.showsCounter)
+            XCTAssertNil(gallery.counterTransition.transition)
+            XCTAssertNil(gallery.counterTransition.catalogItemContext)
+            XCTAssertTrue(gallery.counterTransition.offers.isEmpty)
+        }
+    }
+
+    func test_galleryItemLookupKeepsTheFirstMatchAndRespectsTheOfferIndex() throws {
+        let repeated = galleryItem("repeated")
+        let last = galleryItem("last")
+        let firstOffer = OfferModel.mock(catalogItems: [.mock(catalogItemId: "first"), repeated, repeated])
+        let secondOffer = OfferModel.mock(catalogItems: [last, repeated])
+        let slots = [firstOffer, secondOffer].map {
+            SlotModel(instanceGuid: nil, offer: $0, layoutVariant: nil, jwtToken: "")
+        }
+        let transformer = LayoutTransformer(layoutPlugin: get_mock_layout_plugin(slots: slots))
+        let model = makeGalleryModel()
+
+        let lastGallery = try transformer.getCatalogImageGallery(model: model, context: .inner(.addToCart(last)))
+        XCTAssertEqual(lastGallery.counterTransition.catalogItemContext?.offerIndex, 1)
+        let firstMatch = try transformer.getCatalogImageGallery(model: model, context: .inner(.addToCart(repeated)))
+        XCTAssertEqual(firstMatch.counterTransition.catalogItemContext?.offerIndex, 0)
+        XCTAssertEqual(firstMatch.counterTransition.catalogItemContext?.itemIndex, 1)
+
+        let scopedOffer = OfferModel.mock(catalogItems: [repeated])
+        let scopedMatch = try transformer.getCatalogImageGallery(
+            model: model,
+            context: .inner(.generic(scopedOffer, offerIndex: 1))
+        )
+        XCTAssertEqual(scopedMatch.counterTransition.catalogItemContext?.offerIndex, 1)
+        XCTAssertEqual(scopedMatch.counterTransition.catalogItemContext?.itemIndex, 1)
+    }
+
+    private func galleryItem(_ id: String, copy: [String: String] = [:]) -> CatalogItem {
+        let images = [
+            "catalogItemImage1": CreativeImage(light: "https://example.com/second.png", dark: nil, alt: nil, title: nil),
+            "catalogItemImage0": CreativeImage(light: "https://example.com/first.png", dark: nil, alt: nil, title: nil)
+        ]
+        return CatalogItem.mock(catalogItemId: id, images: images, copy: copy)
+    }
+
+    private func makeGalleryModel(
+        indicator: CatalogImageGalleryIndicatorType = .counter,
+        showIndicators: Bool = true,
+        hasTransition: Bool = true
+    ) -> CatalogImageGalleryModel<WhenPredicate> {
         let transition = ConditionalStyleTransition<CatalogImageGalleryTransitions, WhenPredicate>(
             predicates: [.creativeCopy(.init(condition: .exists, value: "firstCardOnly"))],
             duration: 0,
@@ -118,22 +224,14 @@ final class CatalogItemPredicateContextTests: XCTestCase {
                 )
             )
         )
-        let model = CatalogImageGalleryModel<WhenPredicate>(
-            styles: LayoutStyle(elements: nil, conditionalTransitions: transition),
-            showIndicators: true,
-            indicatorType: .counter,
+        return CatalogImageGalleryModel<WhenPredicate>(
+            styles: LayoutStyle(elements: nil, conditionalTransitions: hasTransition ? transition : nil),
+            showIndicators: showIndicators,
+            indicatorType: indicator,
             backwardImage: nil,
             forwardImage: nil,
             a11yLabel: nil
         )
-        func counter(for item: CatalogItem) throws -> GalleryCounterTransitionViewModel {
-            try transformer.getCatalogImageGallery(model: model, context: .inner(.addToCart(item))).counterTransition
-        }
-
-        XCTAssertTrue(try counter(for: first.catalogItem).animate)
-        XCTAssertFalse(try counter(for: second.catalogItem).animate)
-        state.items[LayoutState.activeCatalogItemKey] = first.catalogItem
-        XCTAssertFalse(try counter(for: second.catalogItem).animate)
     }
 
     private func makeModel(predicates: [WhenPredicate], slots: [SlotModel], state: LayoutState,

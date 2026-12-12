@@ -1,16 +1,23 @@
 import Foundation
 
 struct PlaceholderResolutionContext {
-    let offers: [OfferModel?]
+    let currentOffer: OfferModel?
+    let totalOffers: Int
     let currentOfferIndex: Int
     let activeCatalogItem: CatalogItem?
-}
 
-extension PlaceholderResolutionContext {
+    init(offers: [OfferModel?], currentOfferIndex: Int, activeCatalogItem: CatalogItem?) {
+        self.currentOffer = offers[safe: currentOfferIndex] ?? nil
+        self.totalOffers = offers.count
+        self.currentOfferIndex = currentOfferIndex
+        self.activeCatalogItem = activeCatalogItem
+    }
+
     init(catalogItemContext: CatalogItemContext) {
-        self.init(offers: catalogItemContext.offers,
-                  currentOfferIndex: catalogItemContext.offerIndex,
-                  activeCatalogItem: catalogItemContext.catalogItem)
+        self.currentOffer = catalogItemContext.offer
+        self.totalOffers = catalogItemContext.totalOffers
+        self.currentOfferIndex = catalogItemContext.offerIndex
+        self.activeCatalogItem = catalogItemContext.catalogItem
     }
 }
 
@@ -96,7 +103,7 @@ final class PlaceholderPredicateResolver {
             do {
                 switch keyAndNamespace.namespace {
                 case .dataCreativeCopy, .dataCreativeLink, .dataImageCarousel:
-                    guard let offer = context.offers[safe: context.currentOfferIndex] ?? nil else { continue }
+                    guard let offer = context.currentOffer else { continue }
                     let result = try creativeExtractor.extractDataRepresentedBy(String.self,
                                                                                 propertyChain: keyAndNamespace
                                                                                 .withNamespaceAndOperations,
@@ -117,7 +124,7 @@ final class PlaceholderPredicateResolver {
                         return try keyAndNamespace.applyingTextOperations(to: String(context.currentOfferIndex))
                     }
                     if keyAndNamespace.key == DataBindingStateKeys.totalOffers {
-                        return try keyAndNamespace.applyingTextOperations(to: String(context.offers.count))
+                        return try keyAndNamespace.applyingTextOperations(to: String(context.totalOffers))
                     }
                 case .dataCreativeResponse:
                     // This context has no response key with which to select a response option.

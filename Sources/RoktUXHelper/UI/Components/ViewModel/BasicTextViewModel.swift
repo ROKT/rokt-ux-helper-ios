@@ -69,7 +69,7 @@ class BasicTextViewModel: Hashable, Identifiable, ObservableObject, DataBindingI
     var viewableItems: Binding<Int> = .constant(1)
 
     var totalOffer: Int {
-        catalogItemContext?.offers.count ?? layoutState?.items[LayoutState.totalItemsKey] as? Int ?? 1
+        catalogItemContext?.totalOffers ?? layoutState?.items[LayoutState.totalItemsKey] as? Int ?? 1
     }
 
     init(

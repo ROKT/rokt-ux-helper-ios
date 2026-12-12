@@ -33,7 +33,7 @@ class RichTextViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAda
 
     var viewableItems: Binding<Int>
     var currentIndex: Binding<Int>
-    lazy var totalOffer: Int = catalogItemContext?.offers.count ?? layoutState?.items[LayoutState.totalItemsKey] as? Int ?? 1
+    lazy var totalOffer: Int = catalogItemContext?.totalOffers ?? layoutState?.items[LayoutState.totalItemsKey] as? Int ?? 1
     private var cancellable: AnyCancellable?
 
     var totalPages: Int {
