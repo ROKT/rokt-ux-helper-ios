@@ -5,6 +5,8 @@ import DcuiSchema
 struct OneByOneDistributionComponent: View {
     @SwiftUI.Environment(\.colorScheme) var colorScheme
     @SwiftUI.Environment(\.useContentHeightForPercentages) private var useContentHeightForPercentages
+    @SwiftUI.Environment(\.useContentWidthForPercentages) private var useContentWidthForPercentages
+    @SwiftUI.Environment(\.widthOfferFollowsContent) private var widthOfferFollowsContent
 
     var style: OneByOneDistributionStyles? {
         return model.defaultStyle?.count ?? -1 > breakpointIndex ? model.defaultStyle?[breakpointIndex] : nil
@@ -95,6 +97,18 @@ struct OneByOneDistributionComponent: View {
         }
     }
 
+    // This forwards its parent's measured width, so it forwards a wrapping row's content-width sizing
+    // too, unless its own width is bounded from outside and so cannot follow the child.
+    private var childrenUseContentWidthForPercentages: Bool {
+        useContentWidthForPercentages && !ContentWidthPolicy.isBoundedFromOutside(
+            dimension: dimensionStyle,
+            flex: flexStyle,
+            parent: config.parent,
+            parentOverride: parentOverride,
+            offerFollowsContent: widthOfferFollowsContent
+        )
+    }
+
     var body: some View {
         if let children = model.children, !children.isEmpty {
             let safeCurrentOffer = currentOffer
@@ -108,6 +122,7 @@ struct OneByOneDistributionComponent: View {
                 // Give each offer its own view state, so nothing carries over from the previous offer.
                 .id(safeCurrentOffer)
                 .environment(\.useContentHeightForPercentages, useContentHeightForPercentages)
+                .environment(\.useContentWidthForPercentages, childrenUseContentWidthForPercentages)
                 .applyLayoutModifier(verticalAlignmentProperty: verticalAlignment,
                                      horizontalAlignmentProperty: horizontalAlignment,
                                      spacing: spacingStyle,

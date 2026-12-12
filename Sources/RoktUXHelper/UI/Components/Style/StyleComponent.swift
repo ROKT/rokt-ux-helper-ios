@@ -9,6 +9,8 @@ internal extension View {
         parent: ComponentParentType,
         defaultWidth: WidthFitProperty,
         parentWidth: CGFloat?,
+        useContentWidthForPercentages: Bool = false,
+        hasPercentageWidthSubtree: Bool = false,
         defaultHeight: HeightFitProperty,
         parentHeight: CGFloat?,
         useContentHeightForPercentages: Bool = false,
@@ -44,12 +46,15 @@ internal extension View {
             }
             if let frameMaxWidth = width.frameMaxWidth {
                 maxWidth = frameMaxWidth
+                if case .fit(.fitWidth) = dimension?.width, hasPercentageWidthSubtree {
+                    minWidth = minWidth ?? 0
+                }
                 alignment.horizontal = width.alignmentAsHorizontalType
             }
         }
 
         // update with percentage width values
-        let percentageWidth = PercentageWidthModifier(width: parentWidth,
+        let percentageWidth = PercentageWidthModifier(width: useContentWidthForPercentages ? nil : parentWidth,
                                                       percentage: dimension?.width,
                                                       horizontalAxisAlignment: horizontalAxisAlignment,
                                                       margin: margin)
@@ -108,6 +113,9 @@ internal extension View {
 
         if let frameMaxWidth = weight.frameMaxWidth {
             // Growing to fill the parent must not lift an explicit upper bound.
+            if hasPercentageWidthSubtree {
+                minWidth = minWidth ?? 0
+            }
             maxWidth = min(frameMaxWidth, authoredMaxWidth)
             alignment.horizontal = weight.alignment.asHorizontalType ?? WeightModifier.Constant.defaultHorizontalAlignment
         }
@@ -125,6 +133,9 @@ internal extension View {
                                                         parentOverride: parentOverride)
         if let frameMaxWidth = alignSelfStretch.frameMaxWidth {
             // Stretching to fill the parent must not lift an explicit upper bound.
+            if hasPercentageWidthSubtree {
+                minWidth = minWidth ?? 0
+            }
             maxWidth = min(frameMaxWidth, authoredMaxWidth)
             alignment.horizontal = alignSelfStretch.wrapperAlignment?.asHorizontalType ??
             AlignSelfStretchModifier.Constant.defaultHorizontalAlignment

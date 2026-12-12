@@ -110,10 +110,238 @@ final class TestPercentageDimension: XCTestCase {
         XCTAssertEqual(try renderedRedHeight(.zStack(stack)), 120, accuracy: 1)
     }
 
+    /// A wrapping row is as wide as its children together. A share of its measured width could feed
+    /// back into that width, a possible sizing feedback loop. To prevent it, its percentage-width
+    /// children keep their content width. The rule does not inspect the fraction or the siblings,
+    /// so it intentionally changes rendering even for percentage layouts not shown to diverge.
+    func test_wrappingRow_keepsPercentageWidthsAtContentWidth() throws {
+        let content =
+            try styledColumn(#"{"dimension":{"width":{"type":"fixed","value":30},"height":{"type":"fixed","value":20}}}"#)
+        let child = try styledColumn("""
+        {"dimension":{"width":{"type":"percentage","value":100}},
+         "background":{"backgroundColor":{"light":"#D92D20"}}}
+        """, children: [.column(content)])
+        let sibling =
+            try styledColumn(#"{"dimension":{"width":{"type":"fixed","value":1},"height":{"type":"fixed","value":20}}}"#)
+        let row = try styledRow(#"{"dimension":{"width":{"type":"fit","value":"wrap-content"}}}"#,
+                                children: [.column(child), .column(sibling)])
+        XCTAssertEqual(try renderedRedSize(.row(row)).width, 30, accuracy: 1)
+    }
+
+    func test_fixedWidthRow_preservesPercentageWidths() throws {
+        let child = try styledColumn("""
+        {"dimension":{"width":{"type":"percentage","value":50},"height":{"type":"fixed","value":20}},
+         "background":{"backgroundColor":{"light":"#D92D20"}}}
+        """)
+        let row = try styledRow(#"{"dimension":{"width":{"type":"fixed","value":200}}}"#, children: [.column(child)])
+        XCTAssertEqual(try renderedRedSize(.row(row)).width, 100, accuracy: 1)
+    }
+
+    /// A wrapping row stretched across a fixed column is as wide as the column, not its content,
+    /// so a 50% child takes half the column rather than its 30-point content.
+    func test_stretchedWrappingRow_inFixedColumn_preservesPercentageWidths() throws {
+        let stretches = [
+            ("align-self", #"{"dimension":{"width":{"type":"fit","value":"wrap-content"}},"flexChild":{"alignSelf":"stretch"}}"#,
+             #"{"dimension":{"width":{"type":"fixed","value":200}}}"#),
+            ("align-items", #"{"dimension":{"width":{"type":"fit","value":"wrap-content"}}}"#,
+             #"{"dimension":{"width":{"type":"fixed","value":200}},"container":{"alignItems":"stretch"}}"#)
+        ]
+        for (name, rowStyle, columnStyle) in stretches {
+            let row = try styledRow(rowStyle, children: [.column(percentageWidthColumn(50))])
+            let column = try styledColumn(columnStyle, children: [.row(row)])
+            XCTAssertEqual(try renderedRedSize(.column(column)).width, 100, accuracy: 1, name)
+        }
+    }
+
+    func test_weightedWrappingRow_inFixedRow_preservesPercentageWidths() throws {
+        let row = try styledRow(#"{"dimension":{"width":{"type":"fit","value":"wrap-content"}},"flexChild":{"weight":1}}"#,
+                                children: [.column(percentageWidthColumn(50))])
+        let parent = try styledRow(#"{"dimension":{"width":{"type":"fixed","value":200}}}"#, children: [.row(row)])
+        XCTAssertEqual(try renderedRedSize(.row(parent)).width, 100, accuracy: 1)
+    }
+
+    func test_fillingWrappingRows_withOverflowingPercentageChildren_doNotRegrow() throws {
+        let stretched = try styledRow(
+            #"{"dimension":{"width":{"type":"fit","value":"wrap-content"}},"flexChild":{"alignSelf":"stretch"}}"#,
+            children: [.column(percentageWidthColumn(100)), .column(onePointSibling())]
+        )
+        let fixedColumn = try styledColumn(#"{"dimension":{"width":{"type":"fixed","value":200}}}"#, children: [.row(stretched)])
+        XCTAssertEqual(try renderedRedSize(.column(fixedColumn)).width, 200, accuracy: 1, "stretched")
+
+        let weighted = try styledRow(#"{"dimension":{"width":{"type":"fit","value":"wrap-content"}},"flexChild":{"weight":1}}"#,
+                                     children: [.column(percentageWidthColumn(100)), .column(onePointSibling())])
+        let fixedRow = try styledRow(#"{"dimension":{"width":{"type":"fixed","value":200}}}"#, children: [.row(weighted)])
+        XCTAssertEqual(try renderedRedSize(.row(fixedRow)).width, 200, accuracy: 1, "weighted")
+
+        let fits = #"{"dimension":{"width":{"type":"fit","value":"fit-width"}}}"#
+        for (name, wrapper) in try forwardingLayouts(.column(percentageWidthColumn(100)), state: LayoutState(), style: fits) {
+            let row = try styledRow(#"{"dimension":{"width":{"type":"fit","value":"wrap-content"}}}"#,
+                                    children: [wrapper, .column(onePointSibling())])
+            let column = try styledColumn(#"{"dimension":{"width":{"type":"fixed","value":200}}}"#, children: [.row(row)])
+            XCTAssertEqual(try renderedRedSize(.column(column)).width, 200, accuracy: 1, "fit-width: \(name)")
+        }
+    }
+
+    /// Filling frames without percentage children keep base sizing: a weighted frame widens to fit
+    /// inflexible content, while fit-width and column-stretched frames stay at the offered width.
+    func test_fillingFrames_withoutPercentageChildren_keepBaseWidths() throws {
+        let wideContent =
+            try styledColumn(#"{"dimension":{"width":{"type":"fixed","value":150},"height":{"type":"fixed","value":20}}}"#)
+
+        let weighted = try styledColumn("""
+        {"flexChild":{"weight":1},"background":{"backgroundColor":{"light":"#D92D20"}}}
+        """, children: [.column(wideContent)])
+        let sibling =
+            try styledColumn(#"{"dimension":{"width":{"type":"fixed","value":100},"height":{"type":"fixed","value":20}}}"#)
+        let weightedRow = try styledRow(#"{"dimension":{"width":{"type":"fixed","value":200}}}"#,
+                                        children: [.column(weighted), .column(sibling)])
+        XCTAssertEqual(try renderedRedSize(.row(weightedRow)).width, 150, accuracy: 1, "weighted")
+
+        let fitWidth = try styledColumn("""
+        {"dimension":{"width":{"type":"fit","value":"fit-width"}},"background":{"backgroundColor":{"light":"#D92D20"}}}
+        """, children: [.column(wideContent)])
+        let fitWidthColumn = try styledColumn(#"{"dimension":{"width":{"type":"fixed","value":100}}}"#,
+                                              children: [.column(fitWidth)])
+        XCTAssertEqual(try renderedRedSize(.column(fitWidthColumn)).width, 100, accuracy: 1, "fit-width")
+
+        let stretched = try styledColumn("""
+        {"flexChild":{"alignSelf":"stretch"},"background":{"backgroundColor":{"light":"#D92D20"}}}
+        """, children: [.column(wideContent)])
+        let stretchedColumn = try styledColumn(#"{"dimension":{"width":{"type":"fixed","value":100}}}"#,
+                                               children: [.column(stretched)])
+        XCTAssertEqual(try renderedRedSize(.column(stretchedColumn)).width, 100, accuracy: 1, "stretched")
+    }
+
+    /// A percentage-width row inside a wrap-content row falls back to content width, so its own
+    /// percentage children must also keep their content width instead of regrowing it.
+    func test_nestedPercentageRow_inWrappingRow_keepsPercentageWidthsAtContentWidth() throws {
+        let nestedRow = try styledRow(#"{"dimension":{"width":{"type":"percentage","value":50}}}"#,
+                                      children: [.column(percentageWidthColumn(100)), .column(onePointSibling())])
+        let outerRow = try styledRow(#"{"dimension":{"width":{"type":"fit","value":"wrap-content"}}}"#,
+                                     children: [.row(nestedRow)])
+        XCTAssertEqual(try renderedRedSize(.row(outerRow)).width, 30, accuracy: 1)
+    }
+
+    /// A percentage-width row inside a bounded row has a resolved width, so its percentage children
+    /// retain their percentage widths.
+    func test_nestedPercentageRow_inBoundedRow_retainsPercentageWidths() throws {
+        let nestedRow = try styledRow(#"{"dimension":{"width":{"type":"percentage","value":50}}}"#,
+                                      children: [.column(percentageWidthColumn(50))])
+        let outerRow = try styledRow(#"{"dimension":{"width":{"type":"fixed","value":200}}}"#,
+                                     children: [.row(nestedRow)])
+        XCTAssertEqual(try renderedRedSize(.row(outerRow)).width, 50, accuracy: 1)
+    }
+
+    /// A stretch in a row and a weight in a column size the height, so the row still wraps its content.
+    func test_wrappingRow_fillingTheOtherAxis_keepsPercentageWidthsAtContentWidth() throws {
+        let fills = [
+            (
+                "stretch in a row",
+                #"{"flexChild":{"alignSelf":"stretch"},"dimension":{"width":{"type":"fit","value":"wrap-content"}}}"#
+            ),
+            ("weight in a column", #"{"flexChild":{"weight":1},"dimension":{"width":{"type":"fit","value":"wrap-content"}}}"#)
+        ]
+        for (name, rowStyle) in fills {
+            let row = try styledRow(rowStyle, children: [.column(percentageWidthColumn(100)), .column(onePointSibling())])
+            let fixed = #"{"dimension":{"width":{"type":"fixed","value":200}}}"#
+            let parent: LayoutSchemaViewModel
+            if name == "stretch in a row" {
+                parent = .row(try styledRow(fixed, children: [.row(row)]))
+            } else {
+                parent = .column(try styledColumn(fixed, children: [.row(row)]))
+            }
+            XCTAssertEqual(try renderedRedSize(parent).width, 30, accuracy: 1, name)
+        }
+    }
+
+    /// A scroll view and a stretching column offer no width of their own, so a filling wrapping row
+    /// inside them is as wide as its content and keeps its percentage children at content width.
+    func test_fillingWrappingRow_withNoOutsideWidth_keepsPercentageWidthsAtContentWidth() throws {
+        let weighted = try styledRow(#"{"dimension":{"width":{"type":"fit","value":"wrap-content"}},"flexChild":{"weight":1}}"#,
+                                     children: [.column(percentageWidthColumn(100)), .column(onePointSibling())])
+        let scrollable = try styledRow("{}", children: [.row(weighted)])
+        XCTAssertEqual(try renderedRedSize(.scrollableRow(scrollable)).width, 30, accuracy: 1, "scroll view")
+
+        let stretched = try styledRow(#"{"dimension":{"width":{"type":"fit","value":"wrap-content"}}}"#,
+                                      children: [.column(percentageWidthColumn(100)), .column(onePointSibling())])
+        let column = try styledColumn(#"{"container":{"alignItems":"stretch"}}"#, children: [.row(stretched)])
+        XCTAssertEqual(try renderedRedSize(.column(column)).width, 30, accuracy: 1, "stretching column")
+    }
+
+    /// A wrapper with no width of its own still follows the wrapping row's content, so the row's
+    /// content-width sizing passes through it to the percentage child.
+    func test_forwardingContainers_keepWrappingRowPercentageWidthsAtContentWidth() throws {
+        for (name, wrapper) in try forwardingLayouts(.column(percentageWidthColumn(100)), state: LayoutState()) {
+            let row = try styledRow(#"{"dimension":{"width":{"type":"fit","value":"wrap-content"}}}"#,
+                                    children: [wrapper, .column(onePointSibling())])
+            XCTAssertEqual(try renderedRedSize(.row(row)).width, 30, accuracy: 1, name)
+        }
+    }
+
+    /// A fixed-width wrapper does not grow with its child, so the sizing stops there and a 50% child
+    /// takes half of the 200-point row the wrapper makes.
+    func test_fixedWidthForwardingContainers_preservePercentageWidthsInWrappingRow() throws {
+        let fixed = #"{"dimension":{"width":{"type":"fixed","value":200}}}"#
+        for (name, wrapper) in try forwardingLayouts(.column(percentageWidthColumn(50)), state: LayoutState(), style: fixed) {
+            let row = try styledRow(#"{"dimension":{"width":{"type":"fit","value":"wrap-content"}}}"#, children: [wrapper])
+            XCTAssertEqual(try renderedRedSize(.row(row)).width, 100, accuracy: 1, name)
+        }
+    }
+
+    /// An explicit fit-width wrapper fills the 200 points a fixed column offers its wrapping row, as a
+    /// weight would, so the sizing stops there and a 50% child takes half of that measured width.
+    func test_fitWidthForwardingContainers_preservePercentageWidthsInWrappingRow() throws {
+        let fits = #"{"dimension":{"width":{"type":"fit","value":"fit-width"}}}"#
+        for (name, wrapper) in try forwardingLayouts(.column(percentageWidthColumn(50)), state: LayoutState(), style: fits) {
+            let row = try styledRow(#"{"dimension":{"width":{"type":"fit","value":"wrap-content"}}}"#, children: [wrapper])
+            let column = try styledColumn(#"{"dimension":{"width":{"type":"fixed","value":200}}}"#, children: [.row(row)])
+            XCTAssertEqual(try renderedRedSize(.column(column)).width, 100, accuracy: 1, name)
+        }
+    }
+
+    /// A scroll view offers no width, so a fit-width wrapper inside it follows content and the
+    /// wrapping row's content-width sizing still passes through it.
+    func test_fitWidthForwardingContainers_withNoOutsideWidth_keepPercentageWidthsAtContentWidth() throws {
+        let fits = #"{"dimension":{"width":{"type":"fit","value":"fit-width"}}}"#
+        for (name, wrapper) in try forwardingLayouts(.column(percentageWidthColumn(100)), state: LayoutState(), style: fits) {
+            let row = try styledRow(#"{"dimension":{"width":{"type":"fit","value":"wrap-content"}}}"#,
+                                    children: [wrapper, .column(onePointSibling())])
+            let scrollable = try styledRow("{}", children: [.row(row)])
+            XCTAssertEqual(try renderedRedSize(.scrollableRow(scrollable)).width, 30, accuracy: 1, name)
+        }
+    }
+
+    func test_nestedForwardingContainers_stopAtTheFirstFixedWidth() throws {
+        let fixed = #"{"dimension":{"width":{"type":"fixed","value":200}}}"#
+        let wraps = #"{"dimension":{"width":{"type":"fit","value":"wrap-content"}}}"#
+        let cases = [
+            NestedForwardingCase(name: "transparent around fixed", outerStyle: nil, innerStyle: fixed,
+                                 percentage: 50, expectedWidth: 100),
+            NestedForwardingCase(name: "fixed around transparent", outerStyle: fixed, innerStyle: nil,
+                                 percentage: 50, expectedWidth: 100),
+            NestedForwardingCase(name: "transparent around transparent", outerStyle: nil, innerStyle: nil,
+                                 percentage: 100, expectedWidth: 30)
+        ]
+        for testCase in cases {
+            for (innerName, inner) in try forwardingLayouts(.column(percentageWidthColumn(testCase.percentage)),
+                                                            state: LayoutState(), style: testCase.innerStyle) {
+                let outer = try forwardingLayouts(inner, state: LayoutState(), style: testCase.outerStyle)[0].1
+                var children = [outer]
+                if testCase.percentage == 100 {
+                    // A full-width child beside a sibling would widen a row that measured it.
+                    children.append(.column(try onePointSibling()))
+                }
+                let row = try styledRow(wraps, children: children)
+                XCTAssertEqual(try renderedRedSize(.row(row)).width, testCase.expectedWidth, accuracy: 1,
+                               "\(testCase.name): \(innerName)")
+            }
+        }
+    }
+
     func test_forwardingContainers_preservePercentageHeightFromFixedParent() throws {
         let state = LayoutState()
         let child = try percentageColumn(100)
-        for (name, wrapper) in forwardingLayouts(.column(child), state: state) {
+        for (name, wrapper) in try forwardingLayouts(.column(child), state: state) {
             let parent = try styledColumn(#"{"dimension":{"height":{"type":"fixed","value":300}}}"#,
                                           children: [wrapper])
             XCTAssertEqual(try renderedRedHeight(.column(parent)), 300, accuracy: 1, name)
@@ -125,7 +353,7 @@ final class TestPercentageDimension: XCTestCase {
         let content = try styledColumn(#"{"dimension":{"height":{"type":"fixed","value":20}}}"#)
         let child = try percentageColumn(100)
         child.children = [.column(content)]
-        for (_, wrapper) in forwardingLayouts(.column(child), state: state) {
+        for (_, wrapper) in try forwardingLayouts(.column(child), state: state) {
             let sibling = try styledColumn(#"{"dimension":{"height":{"type":"fixed","value":40}}}"#)
             let parent = try styledColumn("{}", children: [wrapper, .column(sibling)])
             try assertEmbeddedHeightSettles(parent, in: 59...61)
@@ -148,18 +376,46 @@ final class TestPercentageDimension: XCTestCase {
                                layoutState: LayoutState())
     }
 
-    private func forwardingLayouts(_ child: LayoutSchemaViewModel, state: LayoutState) -> [(String, LayoutSchemaViewModel)] {
+    /// A red column at a percentage width around 30 points of content.
+    private func percentageWidthColumn(_ percentage: Int) throws -> ColumnViewModel {
+        let content =
+            try styledColumn(#"{"dimension":{"width":{"type":"fixed","value":30},"height":{"type":"fixed","value":20}}}"#)
+        return try styledColumn("""
+        {"dimension":{"width":{"type":"percentage","value":\(percentage)}},
+         "background":{"backgroundColor":{"light":"#D92D20"}}}
+        """, children: [.column(content)])
+    }
+
+    private func onePointSibling() throws -> ColumnViewModel {
+        try styledColumn(#"{"dimension":{"width":{"type":"fixed","value":1},"height":{"type":"fixed","value":20}}}"#)
+    }
+
+    private func styles<Style: Decodable>(_ json: String?) throws -> [Style]? {
+        try json.map { [try JSONDecoder().decode(Style.self, from: Data($0.utf8))] }
+    }
+
+    private func styledRow(_ json: String, children: [LayoutSchemaViewModel]) throws -> RowViewModel {
+        let styles = try JSONDecoder().decode(
+            LayoutStyle<RowElements, ConditionalStyleTransition<RowTransitions, WhenPredicate>>.self,
+            from: Data(#"{"elements":{"own":[{"default":\#(json)}]}}"#.utf8)
+        )
+        let transformer = LayoutTransformer(layoutPlugin: get_mock_layout_plugin())
+        return try transformer.getRow(styles, children: children)
+    }
+
+    private func forwardingLayouts(_ child: LayoutSchemaViewModel, state: LayoutState,
+                                   style: String? = nil) throws -> [(String, LayoutSchemaViewModel)] {
         [
-            ("one-by-one", .oneByOne(OneByOneViewModel(children: [child], defaultStyle: nil, transition: nil,
+            ("one-by-one", .oneByOne(OneByOneViewModel(children: [child], defaultStyle: try styles(style), transition: nil,
                                                        eventService: nil, slots: [], layoutState: state))),
             ("grouped", .groupDistribution(GroupedDistributionViewModel(children: [child],
-                                                                        defaultStyle: nil,
+                                                                        defaultStyle: try styles(style),
                                                                         viewableItems: [1],
                                                                         transition: .fadeInOut(
                                                                             FadeInOutTransitionSettings(duration: 0)
                                                                         ),
                                                                         eventService: nil, slots: [], layoutState: state))),
-            ("progress control", .progressControl(ProgressControlViewModel(children: [child], defaultStyle: nil,
+            ("progress control", .progressControl(ProgressControlViewModel(children: [child], defaultStyle: try styles(style),
                                                                            pressedStyle: nil, hoveredStyle: nil,
                                                                            disabledStyle: nil, direction: .forward,
                                                                            layoutState: state)))
@@ -167,6 +423,10 @@ final class TestPercentageDimension: XCTestCase {
     }
 
     private func renderedRedHeight(_ layout: LayoutSchemaViewModel) throws -> CGFloat {
+        try renderedRedSize(layout).height
+    }
+
+    private func renderedRedSize(_ layout: LayoutSchemaViewModel) throws -> CGSize {
         let host = UIHostingController(rootView: TestPlaceHolder(layout: layout).frame(width: 350, height: 350))
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = host
@@ -187,21 +447,22 @@ final class TestPercentageDimension: XCTestCase {
         let width = cgImage.width
         let height = cgImage.height
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
-        let redRows = try pixels.withUnsafeMutableBytes { buffer in
+        let (redRows, redColumns) = try pixels.withUnsafeMutableBytes { buffer -> (Int, Int) in
             let context = try XCTUnwrap(CGContext(data: buffer.baseAddress, width: width, height: height,
                                                   bitsPerComponent: 8, bytesPerRow: width * 4,
                                                   space: CGColorSpaceCreateDeviceRGB(),
                                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
             context.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
             let bytes = buffer.bindMemory(to: UInt8.self)
-            return (0..<height).filter { y in
-                (0..<width).contains { x in
-                    let index = (y * width + x) * 4
-                    return bytes[index] > 180 && bytes[index + 1] < 80 && bytes[index + 2] < 80
-                }
-            }.count
+            func isRed(_ x: Int, _ y: Int) -> Bool {
+                let index = (y * width + x) * 4
+                return bytes[index] > 180 && bytes[index + 1] < 80 && bytes[index + 2] < 80
+            }
+            let rows = (0..<height).filter { y in (0..<width).contains { x in isRed(x, y) } }.count
+            let columns = (0..<width).filter { x in (0..<height).contains { y in isRed(x, y) } }.count
+            return (rows, columns)
         }
-        return CGFloat(redRows)/screenshot.scale
+        return CGSize(width: CGFloat(redColumns)/screenshot.scale, height: CGFloat(redRows)/screenshot.scale)
     }
 
     private func heightModifier(
@@ -267,4 +528,12 @@ final class TestPercentageDimension: XCTestCase {
         XCTAssertTrue(heights.allSatisfy { $0 <= range.upperBound }, "reported heights: \(heights)", file: file, line: line)
         XCTAssertEqual(heights.count, reportCount, "the height was still changing", file: file, line: line)
     }
+}
+
+private struct NestedForwardingCase {
+    let name: String
+    let outerStyle: String?
+    let innerStyle: String?
+    let percentage: Int
+    let expectedWidth: CGFloat
 }

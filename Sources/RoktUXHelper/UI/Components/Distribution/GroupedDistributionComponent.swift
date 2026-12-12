@@ -5,6 +5,8 @@ import DcuiSchema
 struct GroupedDistributionComponent: View {
     @SwiftUI.Environment(\.colorScheme) var colorScheme
     @SwiftUI.Environment(\.useContentHeightForPercentages) private var useContentHeightForPercentages
+    @SwiftUI.Environment(\.useContentWidthForPercentages) private var useContentWidthForPercentages
+    @SwiftUI.Environment(\.widthOfferFollowsContent) private var widthOfferFollowsContent
 
     var style: GroupedDistributionStyles? {
         return model.defaultStyle?.count ?? -1 > breakpointIndex ? model.defaultStyle?[breakpointIndex] : nil
@@ -141,6 +143,18 @@ struct GroupedDistributionComponent: View {
         return pages[currentGroup]
     }
 
+    // This forwards its parent's measured width, so it forwards a wrapping row's content-width sizing
+    // too, unless its own width is bounded from outside and so cannot follow the children.
+    private var childrenUseContentWidthForPercentages: Bool {
+        useContentWidthForPercentages && !ContentWidthPolicy.isBoundedFromOutside(
+            dimension: dimensionStyle,
+            flex: flexStyle,
+            parent: config.parent,
+            parentOverride: parentOverride,
+            offerFollowsContent: widthOfferFollowsContent
+        )
+    }
+
     var body: some View {
         if !children.isEmpty {
             build(page: getViewableChildren())
@@ -206,6 +220,7 @@ struct GroupedDistributionComponent: View {
                                           styleState: $styleState,
                                           parentOverride: parentOverride?.updateBackground(passableBackgroundStyle))
                     .environment(\.useContentHeightForPercentages, useContentHeightForPercentages)
+                    .environment(\.useContentWidthForPercentages, childrenUseContentWidthForPercentages)
                     .opacity(getOpacity())
                     .onLoad {
                         toggleTransition = true

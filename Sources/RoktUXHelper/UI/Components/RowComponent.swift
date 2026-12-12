@@ -4,6 +4,8 @@ import DcuiSchema
 @available(iOS 15, *)
 struct RowComponent: View {
     @SwiftUI.Environment(\.colorScheme) var colorScheme
+    @SwiftUI.Environment(\.useContentWidthForPercentages) private var useContentWidthForPercentages
+    @SwiftUI.Environment(\.widthOfferFollowsContent) private var widthOfferFollowsContent
 
     var style: BaseStyles? {
         switch styleState {
@@ -95,6 +97,33 @@ struct RowComponent: View {
             && !stretchesHorizontally
     }
 
+    // A wrapping row is as wide as its children together. A child sized as a percentage of that
+    // measured width could feed back into the row's width, a possible sizing feedback loop.
+    // To prevent it, such a child keeps its content width. The rule does not inspect the fraction
+    // or the siblings, so it intentionally changes rendering even for percentage layouts not shown
+    // to diverge.
+    // A percentage-width row inside a wrapping row (or without a parent width) also follows its
+    // content, so its own percentage children keep their content width too.
+    // A row that fills a width offered from outside (a weight in a row, a stretch in a column)
+    // is as wide as that offer, so its children keep their percentage widths.
+    private var childrenUseContentWidthForPercentages: Bool {
+        if ContentWidthPolicy.isBoundedFromOutside(dimension: dimensionStyle,
+                                                   flex: flexStyle,
+                                                   parent: config.parent,
+                                                   parentOverride: parentOverride,
+                                                   offerFollowsContent: widthOfferFollowsContent) {
+            return false
+        }
+        switch dimensionStyle?.width {
+        case .fit(.wrapContent):
+            return true
+        case .percentage:
+            return useContentWidthForPercentages || parentWidth == nil
+        default:
+            return false
+        }
+    }
+
     private var mainAxisAlignment: Alignment {
         rowPrimaryAxisAlignment(justifyContent: containerStyle?.justifyContent)
     }
@@ -170,6 +199,8 @@ struct RowComponent: View {
         if isScrollable {
             ScrollView(.horizontal) {
                 stack().frame(minWidth: scrollContentMinWidth, alignment: mainAxisAlignment)
+                    // A scroll view offers its content no width, so a fill inside it follows content.
+                    .environment(\.widthOfferFollowsContent, true)
             }
             .fixedSize(horizontal: scrollViewWrapsContent, vertical: false)
             .readFrameSize { scrollViewportWidth = $0.width }
@@ -202,6 +233,7 @@ struct RowComponent: View {
                             )
                     )
                     .environment(\.useContentHeightForPercentages, false)
+                    .environment(\.useContentWidthForPercentages, childrenUseContentWidthForPercentages)
                 }
             }
         }

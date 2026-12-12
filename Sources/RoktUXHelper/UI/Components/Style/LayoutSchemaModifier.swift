@@ -12,9 +12,71 @@ extension EnvironmentValues {
     }
 }
 
+private struct ContentWidthForPercentagesKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// Set by a wrapping row on its children. Ordinary layout components reset it for their content.
+    /// The three transparent forwarding containers (OneByOne distribution, Grouped distribution and
+    /// ProgressControl) pass it on, until a wrapper whose width is set from outside stops it.
+    var useContentWidthForPercentages: Bool {
+        get { self[ContentWidthForPercentagesKey.self] }
+        set { self[ContentWidthForPercentagesKey.self] = newValue }
+    }
+}
+
+private struct WidthOfferFollowsContentKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private struct ResolvedPercentageWidthKey: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) {
+        value = value || nextValue()
+    }
+}
+
+extension EnvironmentValues {
+    /// True where the width offered to a component comes from content, not an outside bound: inside a
+    /// horizontal scroll view or a stretching column, until a fixed or resolved percentage width bounds it.
+    var widthOfferFollowsContent: Bool {
+        get { self[WidthOfferFollowsContentKey.self] }
+        set { self[WidthOfferFollowsContentKey.self] = newValue }
+    }
+}
+
+/// Whether a component's own width is set from outside its content, so percentage-width children
+/// can share its measured width without that share feeding back into the width.
+enum ContentWidthPolicy {
+    /// A fixed width, or a fill of a width offered from outside: an explicit fit-width in any parent, a
+    /// weight in a row or a stretch in a column, as `frame(dimension:...)` applies them. A stretch in a
+    /// row or a weight in a column sizes the height only, and a fill of an offer that follows content
+    /// follows content too.
+    static func isBoundedFromOutside(dimension: DimensionStylingProperties?,
+                                     flex: FlexChildStylingProperties?,
+                                     parent: ComponentParentType,
+                                     parentOverride: ComponentParentOverride?,
+                                     offerFollowsContent: Bool) -> Bool {
+        if case .fixed = dimension?.width {
+            return true
+        }
+        if case .fit(.fitWidth) = dimension?.width {
+            // `WidthModifier` gives an explicit fit-width `maxWidth: .infinity`, as a weight in a row does.
+            return !offerFollowsContent
+        }
+        let fillsWidth = (parent == .row && (flex?.weight ?? 0) != 0)
+            || (parent == .column && (flex?.alignSelf == .stretch || parentOverride?.stretchChildren == true))
+        return fillsWidth && !offerFollowsContent
+    }
+}
+
 @available(iOS 15, *)
 struct LayoutSchemaModifier: ViewModifier, SpacingStyleable {
     @SwiftUI.Environment(\.useContentHeightForPercentages) private var useContentHeightForPercentages
+    @SwiftUI.Environment(\.useContentWidthForPercentages) private var useContentWidthForPercentages
+    @SwiftUI.Environment(\.widthOfferFollowsContent) private var widthOfferFollowsContent
+    @State private var hasPercentageWidthSubtree = false
     let verticalAlignmentProperty: VerticalAlignmentProperty
     let horizontalAlignmentProperty: HorizontalAlignmentProperty
 
@@ -68,10 +130,38 @@ struct LayoutSchemaModifier: ViewModifier, SpacingStyleable {
         }
     }
 
+    private var contentWidthOfferFollowsContent: Bool {
+        switch dimension?.width {
+        case .fixed:
+            return false
+        case .percentage where parentWidth != nil && !useContentWidthForPercentages:
+            return false
+        default:
+            break
+        }
+        // `EqualStretchModifier` fixes a stretching column to its ideal width, so it offers none.
+        if isContainer && container?.alignItems == .stretch && containerType != .row {
+            return true
+        }
+        return widthOfferFollowsContent
+    }
+
     func body(content: Content) -> some View {
+        let resolvesOwnPercentageWidth = PercentageWidthModifier(
+            width: useContentWidthForPercentages ? nil : parentWidth,
+            percentage: dimension?.width,
+            horizontalAxisAlignment: horizontalAlignmentProperty.getAlignment(),
+            margin: getMargin()
+        ).frameWidth != nil
+
         content
+            .onPreferenceChange(ResolvedPercentageWidthKey.self) { hasPercentageWidthSubtree = $0 }
             // Wrapping columns need content-height children to avoid a sizing feedback loop.
             .environment(\.useContentHeightForPercentages, usesContentHeightForPercentages)
+            // Ordinary layout components reset this for their content. The three transparent forwarding
+            // containers pass it on instead, until a wrapper whose width is set from outside stops it.
+            .environment(\.useContentWidthForPercentages, false)
+            .environment(\.widthOfferFollowsContent, contentWidthOfferFollowsContent)
             .padding(frame: getPadding())
             // HAS TO BE APPLIED BEFORE BACKGROUND
             .frame(dimension: dimension,
@@ -79,6 +169,8 @@ struct LayoutSchemaModifier: ViewModifier, SpacingStyleable {
                    parent: parent,
                    defaultWidth: defaultWidth,
                    parentWidth: parentWidth,
+                   useContentWidthForPercentages: useContentWidthForPercentages,
+                   hasPercentageWidthSubtree: hasPercentageWidthSubtree,
                    defaultHeight: defaultHeight,
                    parentHeight: parentHeight,
                    useContentHeightForPercentages: useContentHeightForPercentages,
@@ -128,6 +220,13 @@ struct LayoutSchemaModifier: ViewModifier, SpacingStyleable {
                           breakpointIndex: $frameChangeIndex)
             .margin(spacing: spacing,
                     applyMargin: applyMargin)
+            .transformPreference(ResolvedPercentageWidthKey.self) { value in
+                if case .fixed = dimension?.width {
+                    value = false
+                } else {
+                    value = value || resolvesOwnPercentageWidth
+                }
+            }
     }
 }
 

@@ -8,6 +8,8 @@ private let kPreviousButtonAnnouncement = "Previous"
 struct ProgressControlComponent: View {
     @SwiftUI.Environment(\.colorScheme) var colorScheme
     @SwiftUI.Environment(\.useContentHeightForPercentages) private var useContentHeightForPercentages
+    @SwiftUI.Environment(\.useContentWidthForPercentages) private var useContentWidthForPercentages
+    @SwiftUI.Environment(\.widthOfferFollowsContent) private var widthOfferFollowsContent
 
     @State var styleState: StyleState = .default
     @State var isHovered: Bool = false
@@ -79,6 +81,18 @@ struct ProgressControlComponent: View {
         } else {
             return .start
         }
+    }
+
+    // This forwards its parent's measured width, so it forwards a wrapping row's content-width sizing
+    // too, unless its own width is bounded from outside and so cannot follow the children.
+    private var childrenUseContentWidthForPercentages: Bool {
+        useContentWidthForPercentages && !ContentWidthPolicy.isBoundedFromOutside(
+            dimension: dimensionStyle,
+            flex: flexStyle,
+            parent: config.parent,
+            parentOverride: parentOverride,
+            offerFollowsContent: widthOfferFollowsContent
+        )
     }
 
     var body: some View {
@@ -189,6 +203,7 @@ struct ProgressControlComponent: View {
                                             ),
                                           expandsToContainerOnSelfAlign: shouldExpandToContainerOnSelfAlign())
                         .environment(\.useContentHeightForPercentages, useContentHeightForPercentages)
+                        .environment(\.useContentWidthForPercentages, childrenUseContentWidthForPercentages)
                 }
             }
         }
