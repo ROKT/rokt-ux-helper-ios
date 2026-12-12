@@ -107,11 +107,234 @@ final class BNFExpanderTests: XCTestCase {
         XCTAssertEqual(result.truncation, .expandedLength)
     }
 
+    func test_expand_lengthCapPreservesAuthoredSuffix() {
+        let result = expand("Buy %^a^% today", maxLength: 17, ["a": "carrots and potatoes"])
+
+        XCTAssertEqual(result.text, "Buy carrots today")
+        XCTAssertEqual(result.truncation, .expandedLength)
+    }
+
+    func test_expand_creditsShorterReplacementsBeforeClipping() {
+        let result = expand("%^a^% %^b^%", maxLength: 11, ["a": "pineapple", "b": "x"])
+
+        XCTAssertEqual(result.text, "pineapple x")
+        XCTAssertNil(result.truncation)
+    }
+
+    func test_expand_spendsSharedHeadroomOnlyOnce() {
+        let result = expand("%^a^% %^b^% %^c^%", maxLength: 17, ["a": "pineapple", "b": "blueberry", "c": "x"])
+
+        XCTAssertEqual(result.text, "pineapple blueb x")
+        XCTAssertEqual(result.truncation, .expandedLength)
+    }
+
+    func test_expand_reusesAllowanceAfterClippingAtACharacterBoundary() {
+        let result = expand("%^a^% %^b^%", maxLength: 12, ["a": "first🥇 for delivery", "b": "second"])
+
+        XCTAssertEqual(result.text, "first second")
+        XCTAssertEqual(result.truncation, .expandedLength)
+    }
+
+    func test_expand_reusesAllowanceWhileKeepingLookaheadForAPartialPrefix() {
+        let result = expand("%^a^% %^b^%", maxLength: 12, ["a": "first🥇 for delivery", "b": "second delivery option"])
+
+        XCTAssertEqual(result.text, "first second")
+        XCTAssertEqual(result.truncation, .expandedLength)
+    }
+
+    func test_richTextNeverReturnsPartiallyExpandedMarkup() {
+        let template = #"<a href="%^a^%">See details</a>"#
+        let model = RichTextViewModel(
+            value: template,
+            defaultStyle: nil,
+            openLinks: nil,
+            layoutState: nil,
+            eventService: nil,
+            textBudget: BNFPlacementTextBudget(limit: 3)
+        )
+
+        let capped = model.expandMappedText { limit in
+            expand(template, maxLength: limit, ["a": "https://example.com/details"])
+        }
+        XCTAssertEqual(capped.text, "")
+        XCTAssertEqual(capped.truncation, .expandedLength)
+
+        let intact = model.expandMappedText { limit in
+            expand(template, maxLength: limit, ["a": "/about"])
+        }
+        XCTAssertEqual(intact.text, #"<a href="/about">See details</a>"#)
+        XCTAssertNil(intact.truncation)
+    }
+
+    func test_placementBudgetReturnsSpaceWhenAFieldIsReleased() {
+        let budget = BNFPlacementTextBudget(limit: 4)
+        var first: BNFPlacementTextBudget.Reservation? = .init(budget)
+        let second = BNFPlacementTextBudget.Reservation(budget)
+        let template = "%^a^%"
+        func resolve(_ limit: Int) -> BNFExpander.Result {
+            expand(template, maxLength: limit, ["a": "pineapple"])
+        }
+
+        XCTAssertEqual(first?.expand(base: template, resolve).text, "pineapple")
+        XCTAssertEqual(second.expand(base: template, resolve).text, "pinea")
+        first = nil
+        XCTAssertEqual(second.expand(base: template, resolve).text, "pineapple")
+    }
+
+    func test_replacingCardReusesItsAllowanceWithoutRefundingItTwice() throws {
+        let budget = BNFPlacementTextBudget(limit: 10)
+        let sibling = BNFPlacementTextBudget.Reservation(budget)
+        XCTAssertTrue(sibling.retainDisplay(length: 2, baseLength: 0))
+        var outgoing: BNFPlacementTextBudget.Reservation?
+        let (_, card) = try budget.buildCard {
+            _ = try budget.buildCard {
+                let display = BNFPlacementTextBudget.Reservation(budget)
+                XCTAssertTrue(display.retainDisplay(length: 8, baseLength: 0))
+                outgoing = display
+            }
+        }
+
+        let (replacement, _) = try budget.buildCard(replacing: card) {
+            let display = BNFPlacementTextBudget.Reservation(budget)
+            XCTAssertEqual(display.displayLimit(baseLength: 0), 8)
+            XCTAssertTrue(display.retainDisplay(length: 6, baseLength: 0))
+            return display
+        }
+
+        withExtendedLifetime(replacement) {
+            XCTAssertEqual(outgoing?.displayLimit(baseLength: 0), 0)
+            XCTAssertEqual(outgoing?.retainDisplay(length: 1, baseLength: 0), false)
+            outgoing = nil
+            XCTAssertEqual(sibling.displayLimit(baseLength: 0), 4)
+        }
+    }
+
+    func test_failedCardBuildRestoresTheOutgoingAllowance() throws {
+        enum BuildError: Error { case invalidLayout }
+        let budget = BNFPlacementTextBudget(limit: 8)
+        let (outgoing, card) = try budget.buildCard {
+            let display = BNFPlacementTextBudget.Reservation(budget)
+            XCTAssertTrue(display.retainDisplay(length: 6, baseLength: 0))
+            return display
+        }
+        var discarded: BNFPlacementTextBudget.Reservation?
+        let sibling = BNFPlacementTextBudget.Reservation(budget)
+
+        func buildReplacement() throws -> BNFPlacementTextBudget.Reservation {
+            let display = BNFPlacementTextBudget.Reservation(budget)
+            XCTAssertTrue(display.retainDisplay(length: 8, baseLength: 0))
+            discarded = display
+            throw BuildError.invalidLayout
+        }
+        XCTAssertThrowsError(try budget.buildCard(replacing: card, buildReplacement))
+
+        XCTAssertEqual(outgoing.displayLimit(baseLength: 0), 8)
+        XCTAssertEqual(discarded?.displayLimit(baseLength: 0), 0)
+        discarded = nil
+        XCTAssertEqual(sibling.displayLimit(baseLength: 0), 2)
+    }
+
+    func test_cardCannotBeReplacedByAnotherPlacement() throws {
+        let owner = BNFPlacementTextBudget(limit: 8)
+        let other = BNFPlacementTextBudget(limit: 0)
+        let (display, card) = try owner.buildCard {
+            let display = BNFPlacementTextBudget.Reservation(owner)
+            XCTAssertTrue(display.retainDisplay(length: 6, baseLength: 0))
+            return display
+        }
+
+        XCTAssertThrowsError(try other.buildCard(replacing: card) { XCTFail("foreign card must not build") })
+        XCTAssertEqual(display.displayLimit(baseLength: 0), 8)
+        XCTAssertEqual(BNFPlacementTextBudget.Reservation(other).displayLimit(baseLength: 0), 0)
+    }
+
+    func test_placementBudgetReturnsOnlyTheDiscardedGrowthForAFinalLabel() {
+        let budget = BNFPlacementTextBudget(limit: 8)
+        let label = BNFPlacementTextBudget.Field(budget)
+        let sibling = BNFPlacementTextBudget.Reservation(budget)
+        let base = "Name"
+        let mapped = label.template.expand(base: base) { _ in .init(text: "  Name", truncation: nil) }
+        let output = label.runtime.expand(base: mapped.text) { _ in .init(text: "  Name + ", truncation: nil) }
+        let trimmed = output.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        label.retainFinalOutput(trimmed, base: base)
+
+        _ = sibling.expand(base: base) { length in
+            XCTAssertEqual(length, base.utf16.count + 6)
+            return .init(text: base, truncation: nil)
+        }
+    }
+
+    func test_placementBudgetReturnsSpaceWhenFinalLabelResolutionShortensTheTemplate() {
+        let budget = BNFPlacementTextBudget(limit: 8)
+        let label = BNFPlacementTextBudget.Field(budget)
+        let sibling = BNFPlacementTextBudget.Reservation(budget)
+        let base = "Name"
+        let mapped = label.template.expand(base: base) { _ in .init(text: "Given name", truncation: nil) }
+        let resolved = label.runtime.expand(base: mapped.text) { _ in .init(text: "Name", truncation: nil) }
+        label.retainFinalOutput(resolved.text, base: base)
+
+        _ = sibling.expand(base: base) { length in
+            XCTAssertEqual(length, base.utf16.count + 8)
+            return .init(text: base, truncation: nil)
+        }
+    }
+
+    func test_placementBudgetKeepsOnlyNetFinalLabelGrowthAfterMapperShortening() {
+        let budget = BNFPlacementTextBudget(limit: 8)
+        let label = BNFPlacementTextBudget.Field(budget)
+        let sibling = BNFPlacementTextBudget.Reservation(budget)
+        let base = "Name"
+        let mapped = label.template.expand(base: base) { _ in .init(text: "Hi", truncation: nil) }
+        let output = label.runtime.expand(base: mapped.text) { _ in .init(text: "Hi 🌱", truncation: nil) }
+        label.retainFinalOutput(output.text, base: base)
+
+        _ = sibling.expand(base: base) { length in
+            // The final string is one UTF-16 unit longer than the authored text.
+            XCTAssertEqual(length, base.utf16.count + 7)
+            return .init(text: base, truncation: nil)
+        }
+    }
+
     func test_expand_lengthCapNeverSplitsACharacter() {
         // Each flag is four UTF-16 units; a cut at 6 would land inside the second one.
         let result = expand("%^a^%", maxLength: 6, ["a": "🇦🇺🇦🇺"])
 
         XCTAssertEqual(result.text, "🇦🇺")
+        XCTAssertEqual(result.truncation, .expandedLength)
+    }
+
+    func test_expand_lengthCapUsesTheGraphemeBoundaryAcrossTheSplice() {
+        let result = expand("🇦%^a^%", maxLength: 7, ["a": "🇺🇳🇿"])
+
+        XCTAssertEqual(result.text, "🇦🇺")
+        XCTAssertEqual(result.truncation, .expandedLength)
+    }
+
+    func test_expand_lengthCapDoesNotSplitAJoinedEmoji() {
+        let result = expand("%^a^%", maxLength: 7, ["a": "a👩🏽‍🚀b"])
+
+        XCTAssertEqual(result.text, "a")
+        XCTAssertEqual(result.truncation, .expandedLength)
+    }
+
+    func test_expand_lengthCapDoesNotSplitACRLF() {
+        let result = expand("%^a^%", maxLength: 6, ["a": "Hello\r\nworld"])
+
+        XCTAssertEqual(result.text, "Hello")
+        XCTAssertEqual(result.truncation, .expandedLength)
+    }
+
+    func test_expand_replacementEndingAtLengthCap_isNotTruncated() {
+        let result = expand("ab %^a^%", maxLength: 10, ["a": "1234567"])
+
+        XCTAssertEqual(result.text, "ab 1234567")
+        XCTAssertNil(result.truncation)
+    }
+
+    func test_expand_lengthCapChecksCombiningMarkBeyondCutoff() {
+        let result = expand("abcdE%^a^%", maxLength: 10, ["a": "fghiX\u{301}jkl"])
+
+        XCTAssertEqual(result.text, "abcdEfghi")
         XCTAssertEqual(result.truncation, .expandedLength)
     }
 
@@ -139,6 +362,33 @@ final class BNFExpanderTests: XCTestCase {
     }
 
     // MARK: - Attributed strings
+
+    func test_expand_plainAndAttributedPreserveUnicodeAroundAdjacentReplacements() {
+        let template = "👩🏽‍🚀%^a^%%^b^%\u{301} café"
+        let values = ["a": "", "b": "e"]
+        let plain = expand(template, values)
+        let attributed = BNFExpander.expand(NSAttributedString(string: template), matching: regex) {
+            values[$0.chain]
+        }
+
+        XCTAssertTrue(plain.text.utf8.elementsEqual("👩🏽‍🚀e\u{301} café".utf8))
+        XCTAssertTrue(attributed.text.string.utf8.elementsEqual(plain.text.utf8))
+        XCTAssertEqual(attributed.truncation, plain.truncation)
+    }
+
+    func test_expandAttributed_unownedPlaceholderKeepsOriginalText() {
+        let text = NSAttributedString(string: "Price %^amount^%", attributes: [.kern: 2])
+        var seen: [String] = []
+
+        let result = BNFExpander.expand(text, matching: regex) { token in
+            seen.append(token.chain)
+            return nil
+        }
+
+        XCTAssertTrue(result.text === text)
+        XCTAssertEqual(seen, ["amount"])
+        XCTAssertNil(result.truncation)
+    }
 
     func test_expandAttributed_replacementTakesTheTokensAttributes() {
         let text = NSMutableAttributedString(string: "x ")
@@ -198,7 +448,30 @@ final class BNFExpanderTests: XCTestCase {
         model.finalizePlaceholders()
 
         XCTAssertEqual(model.boundValue, "ok")
+        guard case .value(let retainedText) = model.dataBinding else {
+            return XCTFail("Expected the finalized text binding")
+        }
+        XCTAssertEqual(retainedText, "ok")
         XCTAssertTrue(diagnostics.events.isEmpty)
+    }
+
+    func test_finalizedRichTextReplacesItsRetainedBinding() {
+        let template = "<b>%^DATA.creativeLink.foo | ok^%</b>"
+        let model = RichTextViewModel(
+            value: template,
+            defaultStyle: nil,
+            openLinks: nil,
+            layoutState: nil,
+            eventService: nil
+        )
+        model.updateDataBinding(dataBinding: .value(template))
+        model.finalizePlaceholders()
+
+        guard case .value(let retainedText) = model.dataBinding else {
+            return XCTFail("Expected the finalized rich text binding")
+        }
+        XCTAssertEqual(retainedText, "<b>ok</b>")
+        XCTAssertEqual(model.boundValue, retainedText)
     }
 }
 

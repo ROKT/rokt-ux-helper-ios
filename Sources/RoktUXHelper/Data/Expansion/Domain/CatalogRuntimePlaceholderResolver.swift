@@ -22,11 +22,13 @@ enum CatalogRuntimePlaceholderResolver {
 
     /// `resolve(text:catalogRuntimeData:)` plus why the text was truncated, if it hit an expansion cap
     /// (see `BNFExpander`).
-    static func expand(text: String, catalogRuntimeData: [String: String]?) -> BNFExpander.Result {
+    static func expand(
+        text: String, catalogRuntimeData: [String: String]?, maxLength: Int = BNFExpansionLimits.maxExpandedLength
+    ) -> BNFExpander.Result {
         guard let regex = BNFExpander.deferredRegex else { return BNFExpander.Result(text: text, truncation: nil) }
         let prefix = BNFNamespace.dataCatalogRuntime.withNamespaceSeparator
         do {
-            return try BNFExpander.expand(text, matching: regex) { token in
+            return try BNFExpander.expand(text, matching: regex, maxLength: maxLength) { token in
                 // Skip placeholders that don't reference DATA.catalogRuntime.* in any alternative.
                 guard token.chain.contains(prefix) else { return nil }
                 guard let resolved = resolveChain(token.chain, prefix: prefix, runtimeData: catalogRuntimeData) else {

@@ -11,15 +11,15 @@ struct CatalogMapper<Extractor: DataExtracting>: SyntaxMapping where Extractor.M
     func map(consumer: LayoutSchemaViewModel, context: CatalogItem) {
         switch consumer {
         case .richText(let textModel):
-            let originalText = textModel.currentTemplateText
-
-            let expansion = resolveDataExpansion(originalText, context: context)
-            textModel.updateDataBinding(dataBinding: .value(expansion.text))
-            textModel.reportExpansionTruncation(expansion.truncation)
+            textModel.applyMappedText { originalText, limit in
+                self.resolveDataExpansion(originalText, context: context, maxLength: limit)
+            }
         case .basicText(let textModel):
             let originalText = textModel.currentTemplateText
 
-            let expansion = resolveDataExpansion(originalText, context: context)
+            let expansion = textModel.expandMappedText { limit in
+                resolveDataExpansion(originalText, context: context, maxLength: limit)
+            }
             textModel.updateDataBinding(dataBinding: .value(expansion.text))
             textModel.reportExpansionTruncation(expansion.truncation)
         case .progressIndicator(let indicatorModel):
@@ -35,10 +35,12 @@ struct CatalogMapper<Extractor: DataExtracting>: SyntaxMapping where Extractor.M
         }
     }
 
-    private func resolveDataExpansion(_ fullText: String, context: CatalogItem) -> BNFExpander.Result {
+    private func resolveDataExpansion(_ fullText: String, context: CatalogItem, maxLength: Int) -> BNFExpander.Result {
         do {
             guard let regex = BNFExpander.standardRegex else { return BNFExpander.Result(text: fullText, truncation: nil) }
-            return try BNFExpander.expand(fullText, matching: regex, replaceAfterUnresolvedOverlap: true) { token in
+            return try BNFExpander.expand(
+                fullText, matching: regex, maxLength: maxLength, replaceAfterUnresolvedOverlap: true
+            ) { token in
                 // Only resolve placeholders that belong to this mapper's namespace; leave others
                 // intact so subsequent mappers (or reactive resolution) can handle them.
                 guard token.chain.contains(BNFNamespace.dataCatalogItem.withNamespaceSeparator) else { return nil }

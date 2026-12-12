@@ -103,6 +103,7 @@ final class InlineContainerViewModel: ObservableObject, BaseStyleAdaptive, Ident
     let children: [InlineContainerChild]
     let stylingProperties: [BasicStateStylingBlock<BaseStyles>]?
     let accessibilityLabel: String?
+    private let accessibilityLabelExpansion: BNFPlacementTextBudget.Field?
     let conditionalStyle: ConditionalStyleBinding?
     let childConditionalStyles: [UUID: ConditionalStyleBinding]
     weak var layoutState: (any LayoutStateRepresenting)?
@@ -112,12 +113,14 @@ final class InlineContainerViewModel: ObservableObject, BaseStyleAdaptive, Ident
     init(children: [InlineContainerChild],
          stylingProperties: [BasicStateStylingBlock<BaseStyles>]? = nil,
          accessibilityLabel: String? = nil,
+         accessibilityLabelExpansion: BNFPlacementTextBudget.Field? = nil,
          layoutState: (any LayoutStateRepresenting)? = nil,
          conditionalStyle: ConditionalStyleBinding? = nil,
          childConditionalStyles: [UUID: ConditionalStyleBinding] = [:]) {
         self.children = children
         self.stylingProperties = stylingProperties
         self.accessibilityLabel = accessibilityLabel
+        self.accessibilityLabelExpansion = accessibilityLabelExpansion
         self.layoutState = layoutState
         self.conditionalStyle = conditionalStyle
         self.childConditionalStyles = childConditionalStyles
@@ -168,10 +171,8 @@ final class InlineContainerViewModel: ObservableObject, BaseStyleAdaptive, Ident
             let resolved = child.texts.compactMap { model -> (value: String, style: BasicTextStyle?)? in
                 let style = textStyle(model, position: position, colorScheme: colorScheme)
                 let pages = Int(ceil(Double(model.totalOffer)/Double(max(1, model.viewableItems.wrappedValue))))
-                let expanded = TextComponentBNFHelper.replaceStates(model.inlineResolvedValue,
-                                                                    currentOffer: "\(model.currentIndex.wrappedValue + 1)",
-                                                                    totalOffers: "\(pages)")
-                let value = BasicTextViewModel.transform(expanded, using: style?.text?.textTransform)
+                let value = model.inlineDisplay(currentOffer: "\(model.currentIndex.wrappedValue + 1)",
+                                                totalOffers: "\(pages)", style: style?.text?.textTransform)
                 return value.isEmpty ? nil : (value, style)
             }
             guard !resolved.isEmpty else { continue }

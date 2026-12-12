@@ -3,6 +3,7 @@ import XCTest
 @testable import RoktUXHelper
 
 final class StateTextOperationBindingTests: XCTestCase {
+    @MainActor
     func test_creativeStateBindingsPreserveOperationsUntilTextRendering() {
         let offer = OfferModel(campaignId: nil,
                                creative: CreativeModel(referralCreativeId: "creative", instanceGuid: "instance",
@@ -14,6 +15,7 @@ final class StateTextOperationBindingTests: XCTestCase {
         }
     }
 
+    @MainActor
     func test_catalogStateBindingsPreserveOperationsUntilTextRendering() {
         let item = CatalogItem.mock(catalogItemId: "fallback", images: nil)
         assertRenderedStateBindings(namespace: "DATA.catalogItem", fallbackKey: "catalogItemId") {
@@ -21,6 +23,7 @@ final class StateTextOperationBindingTests: XCTestCase {
         }
     }
 
+    @MainActor
     private func assertRenderedStateBindings(namespace: String, fallbackKey: String,
                                              map: (LayoutSchemaViewModel) -> Void,
                                              file: StaticString = #filePath, line: UInt = #line) {
@@ -56,6 +59,12 @@ final class StateTextOperationBindingTests: XCTestCase {
                                                expandsToContainerOnSelfAlign: false)
             XCTAssertEqual(component.stateReplacedValue, "Before \(expected) after", chain, file: file, line: line)
             XCTAssertEqual(rich.stateReplacedText, "Before \(expected) after", chain, file: file, line: line)
+
+            // The view supplies the color scheme; attributed rendering happens on the main queue.
+            rich.updateAttributedString(.light)
+            let rendered = expectation(description: "Attributed render for \(chain)")
+            DispatchQueue.main.async { rendered.fulfill() }
+            wait(for: [rendered], timeout: 2)
             XCTAssertEqual(rich.stateReplacedAttributedString.string, "Before \(expected) after", chain, file: file, line: line)
         }
     }

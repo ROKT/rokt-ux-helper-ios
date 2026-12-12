@@ -165,8 +165,10 @@ final class TestProductCarouselIntegration: XCTestCase {
                                                                    context: .inner(.catalogItem(context)),
                                                                    accessibilityLabel: "%^DATA.catalogItem.copy.missing|^%")
         XCTAssertNil(button.accessibilityLabel)
-        XCTAssertEqual(try transformer.resolveAccessibilityLabel("%^DATA.catalogItem.copy.provider.productName|^%",
-                                                                 context: .inner(.catalogItem(context))), "Example product B")
+        let resolvedLabel = try transformer.resolveAccessibilityLabel(
+            "%^DATA.catalogItem.copy.provider.productName|^%", context: .inner(.catalogItem(context))
+        )
+        XCTAssertEqual(resolvedLabel?.text, "Example product B")
     }
 
     func testUnboundCollectionRejectsInlineDataConditionsWithADiagnostic() throws {

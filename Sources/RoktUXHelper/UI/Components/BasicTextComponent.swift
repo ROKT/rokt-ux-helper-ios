@@ -39,9 +39,7 @@ struct BasicTextComponent: View {
     }
 
     var stateReplacedValue: String {
-        TextComponentBNFHelper.replaceStates(model.boundValue,
-                                             currentOffer: "\(currentIndex + 1)",
-                                             totalOffers: "\(totalPages)")
+        model.stateReplacedText
     }
 
     let parentOverride: ComponentParentOverride?
@@ -114,10 +112,17 @@ struct BasicTextComponent: View {
                 .onChange(of: styleState) { styleState in
                     model.styleState = styleState
                 }
+                .onChange(of: currentIndex) { newIndex in
+                    model.refreshStateDisplay(currentIndex: newIndex, viewableItems: viewableItems)
+                }
+                .onChange(of: viewableItems) { newViewableItems in
+                    model.refreshStateDisplay(currentIndex: currentIndex, viewableItems: newViewableItems)
+                }
                 .onChange(of: style?.text) { _ in
                     model.validateFont(textStyle: style?.text)
                 }
                 .onAppear {
+                    model.refreshStateDisplay(currentIndex: currentIndex, viewableItems: viewableItems)
                     model.validateFont(textStyle: style?.text)
                 }
                 .onGlobalScreenWidthChange(globalScreenSize.width) { newSize in

@@ -7,6 +7,7 @@ class ToggleButtonViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
     var children: [LayoutSchemaViewModel]?
     let customStateKey: String
     let accessibilityLabel: String?
+    private let accessibilityLabelExpansion: BNFPlacementTextBudget.Field?
     let defaultStyle: [ToggleButtonStateTriggerStyle]?
     let pressedStyle: [ToggleButtonStateTriggerStyle]?
     let hoveredStyle: [ToggleButtonStateTriggerStyle]?
@@ -25,10 +26,12 @@ class ToggleButtonViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
          disabledStyle: [ToggleButtonStateTriggerStyle]?,
          eventService: EventDiagnosticServicing? = nil,
          layoutState: (any LayoutStateRepresenting)?,
-         accessibilityLabel: String? = nil) {
+         accessibilityLabel: String? = nil,
+         accessibilityLabelExpansion: BNFPlacementTextBudget.Field? = nil) {
         self.children = children
         self.customStateKey = customStateKey
         self.accessibilityLabel = accessibilityLabel
+        self.accessibilityLabelExpansion = accessibilityLabelExpansion
         self.defaultStyle = defaultStyle
         self.pressedStyle = pressedStyle
         self.hoveredStyle = hoveredStyle

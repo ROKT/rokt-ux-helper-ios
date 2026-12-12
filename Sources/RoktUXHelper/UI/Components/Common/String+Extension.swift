@@ -10,7 +10,10 @@ internal extension StringProtocol {
         textTransform: TextTransform? = nil,
         linkStyles: InlineTextStylingProperties?,
         colorScheme: ColorScheme,
-        blockSpacerHeight: CGFloat? = nil
+        blockSpacerHeight: CGFloat? = nil,
+        maximumStyledLength: Int = .max,
+        retainDisplay: (Int) -> Bool = { _ in true },
+        onOverflow: () -> Void = {}
     ) -> NSAttributedString {
         var convertedText = String(self)
 
@@ -24,37 +27,60 @@ internal extension StringProtocol {
             blockSpacerHeight: blockSpacerHeight
         )
 
-        let transformed = transformAttributedText(
-            parsed,
-            using: textTransform,
-            linkTransform: linkStyles?.textTransform
-        )
-        return updateLinkStyles(linkStyles, attrStr: transformed, colorScheme: colorScheme)
+        guard parsed.length > 0 else { return parsed }
+
+        let needsTransform = textTransform != nil || linkStyles?.textTransform != nil
+        if needsTransform {
+            if let transformed = transformAttributedText(
+                parsed,
+                using: textTransform,
+                linkTransform: linkStyles?.textTransform,
+                maxLength: maximumStyledLength
+            ), retainDisplay(transformed.length) {
+                return updateLinkStyles(linkStyles, attrStr: transformed, colorScheme: colorScheme)
+            }
+            onOverflow()
+        }
+
+        // Drop casing before dropping markup. In particular, keep the original link targets.
+        guard retainDisplay(parsed.length) else {
+            if !needsTransform { onOverflow() }
+            return NSAttributedString(string: "")
+        }
+        return updateLinkStyles(linkStyles, attrStr: NSMutableAttributedString(attributedString: parsed),
+                                colorScheme: colorScheme)
     }
 
-    /// Transforms each attribute run on its own, so every style stays on the text it
-    /// covered even when case conversion changes the length (e.g. "ß" → "SS"). As in
-    /// CSS, a link's own `linkTransform` replaces the inherited `transform`.
+    /// Transforms each attribute run on its own so styles stay on the same text even when
+    /// casing changes length. A link's own transform replaces the inherited transform.
     private func transformAttributedText(
         _ attrStr: NSAttributedString,
         using transform: TextTransform?,
-        linkTransform: TextTransform?
-    ) -> NSMutableAttributedString {
-        guard transform != nil || linkTransform != nil else {
-            return NSMutableAttributedString(attributedString: attrStr)
-        }
-
+        linkTransform: TextTransform?,
+        maxLength: Int
+    ) -> NSMutableAttributedString? {
         let result = NSMutableAttributedString()
         let original = attrStr.string as NSString
-        // Carried across runs, links included, so a word split by inline tags or
-        // links is capitalized once.
+        // Carried across runs, links included, so a word split by inline tags or links is capitalized once.
         var inWord = false
-        attrStr.enumerateAttributes(in: NSRange(location: 0, length: attrStr.length), options: []) { attributes, range, _ in
+        var overflowed = false
+        attrStr.enumerateAttributes(in: NSRange(location: 0, length: attrStr.length), options: []) { attributes, range, stop in
+            let remaining = maxLength - result.length
+            guard range.length <= remaining else {
+                overflowed = true
+                stop.pointee = true
+                return
+            }
             let runTransform = attributes[.link] != nil ? linkTransform ?? transform : transform
             let run = BasicTextViewModel.transform(original.substring(with: range), using: runTransform, inWord: &inWord)
+            guard run.utf16.count <= remaining else {
+                overflowed = true
+                stop.pointee = true
+                return
+            }
             result.append(NSAttributedString(string: run, attributes: attributes))
         }
-        return result
+        return overflowed ? nil : result
     }
 
     private func updateLinkStyles(_ linkStyles: InlineTextStylingProperties?,

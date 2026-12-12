@@ -19,7 +19,7 @@ final class CatalogCombinedCollectionViewModel: Identifiable, Hashable, ScreenSi
     private let scopeId: String?
     /// The owned item the current children were built for.
     private(set) var activeCatalogItem: CatalogItem?
-    private var lastPublishedItemId: String?
+    private var isRebuilding = false
     private var hasSentImpression = false
 
     var activeCatalogItemId: String? { activeCatalogItem?.catalogItemId }
@@ -45,7 +45,6 @@ final class CatalogCombinedCollectionViewModel: Identifiable, Hashable, ScreenSi
         self.ownedItems = ownedItems
         self.scopeId = scopeId
         self.activeCatalogItem = ownedItems.first
-        self.lastPublishedItemId = ownedItems.first?.catalogItemId
         self.childBuilder = childBuilder
     }
 
@@ -56,13 +55,10 @@ final class CatalogCombinedCollectionViewModel: Identifiable, Hashable, ScreenSi
         sendImpression(for: activeCatalogItem)
     }
 
-    /// Handles a publish of the shared active catalog item. Publishes by another offer slot, repeat
-    /// publishes of the same id, and publishes of the item already shown, do nothing.
+    /// Ignores other slots and the item already shown. A failed build does not consume a selection.
     @discardableResult
     func activeCatalogItemDidChange(to catalogItem: CatalogItem, publishedBy publisher: String? = nil) -> Bool {
         if let publisher, let scopeId, publisher != scopeId { return false }
-        guard catalogItem.catalogItemId != lastPublishedItemId else { return false }
-        lastPublishedItemId = catalogItem.catalogItemId
         guard catalogItem.catalogItemId != activeCatalogItemId else { return false }
         return rebuildChildren(for: catalogItem)
     }
@@ -71,8 +67,12 @@ final class CatalogCombinedCollectionViewModel: Identifiable, Hashable, ScreenSi
     /// requested one, which can come from another offer sharing the id). Refuses ids it does not own.
     @discardableResult
     func rebuildChildren(for requested: CatalogItem) -> Bool {
-        guard let owned = ownedItems.first(where: { $0.catalogItemId == requested.catalogItemId }),
-              let newChildren = childBuilder?(owned) else { return false }
+        guard !isRebuilding,
+              let owned = ownedItems.first(where: { $0.catalogItemId == requested.catalogItemId }),
+              let childBuilder else { return false }
+        isRebuilding = true
+        defer { isRebuilding = false }
+        guard let newChildren = childBuilder(owned) else { return false }
         activeCatalogItem = owned
 
         newChildren.forEach { child in

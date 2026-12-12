@@ -11,6 +11,7 @@ class CatalogResponseButtonViewModel: Identifiable, Hashable, ScreenSizeAdaptive
     let catalogItemContext: CatalogItemContext?
     let responseKey: String?
     let accessibilityLabel: String?
+    private let accessibilityLabelExpansion: BNFPlacementTextBudget.Field?
     var productResponse: ((CatalogItemContext, String?) -> Void)?
     var children: [LayoutSchemaViewModel]?
     weak var eventService: EventDiagnosticServicing?
@@ -45,11 +46,13 @@ class CatalogResponseButtonViewModel: Identifiable, Hashable, ScreenSizeAdaptive
          transactionData: TransactionData? = nil,
          catalogItemContext: CatalogItemContext? = nil,
          responseKey: String? = nil,
-         accessibilityLabel: String? = nil) {
+         accessibilityLabel: String? = nil,
+         accessibilityLabelExpansion: BNFPlacementTextBudget.Field? = nil) {
         self.catalogItem = catalogItemContext?.catalogItem ?? catalogItem
         self.catalogItemContext = catalogItemContext
         self.responseKey = responseKey
         self.accessibilityLabel = accessibilityLabel
+        self.accessibilityLabelExpansion = accessibilityLabelExpansion
         self.children = children
         self.defaultStyle = defaultStyle
         self.pressedStyle = pressedStyle

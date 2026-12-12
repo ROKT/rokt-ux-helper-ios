@@ -25,7 +25,7 @@ enum OrphanedPlaceholderResolver {
     }
 
     /// `resolve(text:)` plus why the text was truncated, if it hit an expansion cap (see `BNFExpander`).
-    static func expand(text: String) -> BNFExpander.Result? {
+    static func expand(text: String, maxLength: Int = BNFExpansionLimits.maxExpandedLength) -> BNFExpander.Result? {
         guard let regex = BNFExpander.deferredRegex else { return BNFExpander.Result(text: text, truncation: nil) }
 
         let parser = PropertyChainDataParser()
@@ -35,7 +35,7 @@ enum OrphanedPlaceholderResolver {
         ]
 
         do {
-            return try BNFExpander.expand(text, matching: regex) { token in
+            return try BNFExpander.expand(text, matching: regex, maxLength: maxLength) { token in
                 if deferredPrefixes.contains(where: { token.chain.contains($0) }) { return nil }
                 // Mandatory and unresolved → fail-loud, even for a token that overlaps its
                 // neighbor's delimiter and so cannot itself be spliced (see BNFTokenScanner).

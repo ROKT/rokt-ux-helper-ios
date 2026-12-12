@@ -293,9 +293,11 @@ final class TestInlineContainerComponent: XCTestCase {
     }
 
     func testMixedStylesDarkModeAndDynamicType() throws {
-        let style = try JSONDecoder().decode(BasicTextStyle.self,
-                                             from: Data(##"{"text":{"fontSize":18,"fontWeight":"700","fontStyle":"italic","baselineTextAlign":"super","letterSpacing":2,"textDecoration":"underline","textColor":{"light":"#000000","dark":"#ffffff"}}}"##
-                                             .utf8))
+        let fixture = ##"""
+        {"text":{"fontSize":18,"fontWeight":"700","fontStyle":"italic","baselineTextAlign":"super",
+                 "letterSpacing":2,"textDecoration":"underline","textColor":{"light":"#000000","dark":"#ffffff"}}}
+        """##
+        let style = try JSONDecoder().decode(BasicTextStyle.self, from: Data(fixture.utf8))
         let model = InlineContainerViewModel(children: [.text(text("Plain ")), .text(text("Styled", style: style))])
         let normal = model.textContent(position: nil, colorScheme: .light, contentSize: .large, layoutDirection: .leftToRight)
         let large = model.textContent(position: nil, colorScheme: .dark,
@@ -314,6 +316,23 @@ final class TestInlineContainerComponent: XCTestCase {
                        UIColor(hexString: "#000000"))
         XCTAssertEqual(large.text.attribute(.foregroundColor, at: index, effectiveRange: nil) as? UIColor,
                        UIColor(hexString: "#ffffff"))
+    }
+
+    func testInlineDisplayAndAccessibilityLabelUseAdmittedCopy() throws {
+        let style = try JSONDecoder().decode(BasicTextStyle.self,
+                                             from: Data(#"{"text":{"textTransform":"uppercase"}}"#.utf8))
+        let budget = BNFPlacementTextBudget(limit: 1)
+        func makeText() -> BasicTextViewModel {
+            BasicTextViewModel(value: "Straße", defaultStyle: [style], pressedStyle: nil, hoveredStyle: nil,
+                               disabledStyle: nil, layoutState: nil, diagnosticService: nil,
+                               textBudget: budget, rendersInline: true)
+        }
+        let first = makeText()
+        let second = makeText()
+        let model = InlineContainerViewModel(children: [.text(first), .toggle(toggle(), label: [second])])
+        let content = model.textContent(position: nil, colorScheme: .light, contentSize: .large, layoutDirection: .leftToRight)
+        XCTAssertEqual(content.runs.map(\.label), ["STRASSE", "Straße"])
+        XCTAssertEqual(content.runs.map { content.text.attributedSubstring(from: $0.range).string }, ["STRASSE", "Straße"])
     }
 
     func testNaturalLineMetricsFitMixedFontsAndLargeDynamicType() throws {
@@ -438,9 +457,11 @@ final class TestInlineContainerComponent: XCTestCase {
     }
 
     func testActionPaddingBorderAndOpacityUseNativeRangesWithoutChangingAccessibleText() throws {
-        let styles = try JSONDecoder().decode([BasicStateStylingBlock<InlineSpanStyle>].self,
-                                              from: Data(##"[{"default":{"spacing":{"padding":"20 8","margin":"0 6"},"backgroundColor":{"light":"#eeeeee"},"border":{"borderColor":{"light":"#0000ff"},"borderWidth":"2","borderRadius":4},"opacity":0.5}}]"##
-                                              .utf8))
+        let fixture = ##"""
+        [{"default":{"spacing":{"padding":"20 8","margin":"0 6"},"backgroundColor":{"light":"#eeeeee"},
+                     "border":{"borderColor":{"light":"#0000ff"},"borderWidth":"2","borderRadius":4},"opacity":0.5}}]
+        """##
+        let styles = try JSONDecoder().decode([BasicStateStylingBlock<InlineSpanStyle>].self, from: Data(fixture.utf8))
         let plain = InlineContainerViewModel(children: [.toggle(toggle(), label: [text("Change")])])
         let decorated = InlineContainerViewModel(children: [.toggle(toggle(), label: [text("Change")], styles: styles)])
         let plainView = render(plain, width: 240)
@@ -493,12 +514,16 @@ final class TestInlineContainerComponent: XCTestCase {
     /// Copy and decorated action text wrap together without a separate button row.
     func testSnapshot_narrowWrappingTextAndAction() throws {
         let copyStyle = try JSONDecoder().decode(BasicTextStyle.self, from: Data(#"{"text":{"fontSize":17}}"#.utf8))
-        let actionStyle = try JSONDecoder().decode(BasicTextStyle.self,
-                                                   from: Data(##"{"text":{"fontSize":17,"fontWeight":"700","textColor":{"light":"#154caa"},"textDecoration":"underline"}}"##
-                                                   .utf8))
+        let actionFixture = ##"""
+        {"text":{"fontSize":17,"fontWeight":"700","textColor":{"light":"#154caa"},"textDecoration":"underline"}}
+        """##
+        let actionStyle = try JSONDecoder().decode(BasicTextStyle.self, from: Data(actionFixture.utf8))
+        let decoratorFixture = ##"""
+        [{"default":{"spacing":{"padding":"2 3","margin":"0 2"},"backgroundColor":{"light":"#f1f5fa"},
+                     "border":{"borderColor":{"light":"#154caa"},"borderWidth":"2 0 0 0","borderStyle":"dashed"}}}]
+        """##
         let styles = try JSONDecoder().decode([BasicStateStylingBlock<InlineSpanStyle>].self,
-                                              from: Data(##"[{"default":{"spacing":{"padding":"2 3","margin":"0 2"},"backgroundColor":{"light":"#f1f5fa"},"border":{"borderColor":{"light":"#154caa"},"borderWidth":"2 0 0 0","borderStyle":"dashed"}}}]"##
-                                              .utf8))
+                                              from: Data(decoratorFixture.utf8))
         let model = InlineContainerViewModel(children: [
             .text(text("A concise description with enough detail to wrap naturally beside the action. ", style: copyStyle)),
             .toggle(toggle(), label: [text("Show more information", style: actionStyle)], styles: styles)
@@ -512,9 +537,11 @@ final class TestInlineContainerComponent: XCTestCase {
     /// Expanded right-to-left copy and its action retain their dark-mode contrast.
     func testSnapshot_expandedRightToLeftInDarkMode() throws {
         let style = try JSONDecoder().decode(BasicTextStyle.self, from: Data(#"{"text":{"fontSize":18}}"#.utf8))
-        let actionStyle = try JSONDecoder().decode(BasicTextStyle.self,
-                                                   from: Data(##"{"text":{"fontSize":18,"fontWeight":"700","textColor":{"light":"#154caa","dark":"#99c2ff"},"textDecoration":"underline"}}"##
-                                                   .utf8))
+        let actionFixture = ##"""
+        {"text":{"fontSize":18,"fontWeight":"700","textColor":{"light":"#154caa","dark":"#99c2ff"},
+                 "textDecoration":"underline"}}
+        """##
+        let actionStyle = try JSONDecoder().decode(BasicTextStyle.self, from: Data(actionFixture.utf8))
         let copy = text("وصف قصير ", style: style)
         let model = InlineContainerViewModel(children: [
             .text(copy), .toggle(toggle(), label: [text("عرض أقل", style: actionStyle)])
@@ -524,7 +551,8 @@ final class TestInlineContainerComponent: XCTestCase {
         copy
             .updateDataBinding(
                 dataBinding: .value(
-                    "وصف المنتج الكامل يقدم معلومات إضافية واضحة عن المزايا والتفاصيل. يمكن قراءة النص الكامل هنا قبل اختيار المتابعة، مع بقاء الإجراء في نهاية النص. "
+                    "وصف المنتج الكامل يقدم معلومات إضافية واضحة عن المزايا والتفاصيل. "
+                        + "يمكن قراءة النص الكامل هنا قبل اختيار المتابعة، مع بقاء الإجراء في نهاية النص. "
                 )
             )
         update(view, model: model, width: 230, direction: .rightToLeft, colorScheme: .dark)

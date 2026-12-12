@@ -104,10 +104,9 @@ private extension SelectCreative {
         var positive: SelectResponseOption?
         var negative: SelectResponseOption?
         for option in map.values.sorted(by: { ($0.id ?? "") < ($1.id ?? "") }) {
-            if option.isPositive {
-                positive = positive ?? option
-            } else {
-                negative = negative ?? option
+            switch option.creativeResponseKey {
+            case .positive: positive = positive ?? option
+            case .negative: negative = negative ?? option
             }
         }
         guard positive != nil || negative != nil else { return nil }

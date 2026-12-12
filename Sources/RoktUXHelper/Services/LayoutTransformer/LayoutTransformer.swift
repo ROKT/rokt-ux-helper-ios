@@ -77,6 +77,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
 
     let layoutPlugin: LayoutPlugin
     let layoutState: LayoutState
+    private let textBudget: BNFPlacementTextBudget
     let eventService: EventDiagnosticServicing?
     let creativeMapper: CreativeSyntaxMapper
     let addToCartMapper: AddToCartMapper
@@ -99,9 +100,11 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         extractor: Extractor = CreativeDataExtractor(),
         layoutState: LayoutState = LayoutState(),
         eventService: EventDiagnosticServicing? = nil,
-        depthCounter: LayoutDepthCounter = LayoutDepthCounter()
+        depthCounter: LayoutDepthCounter = LayoutDepthCounter(),
+        textBudget: BNFPlacementTextBudget = BNFPlacementTextBudget()
     ) {
         self.layoutPlugin = layoutPlugin
+        self.textBudget = textBudget
         self.depthCounter = depthCounter
         self.creativeMapper = creativeMapper
         self.addToCartMapper = addToCartMapper
@@ -419,7 +422,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
                        styles: LayoutStyle<StaticLinkElements,
                                            ConditionalStyleTransition<StaticLinkTransitions, WhenPredicate>>?,
                        children: [LayoutSchemaViewModel]?,
-                       accessibilityLabel: String? = nil) throws -> StaticLinkViewModel {
+                       accessibilityLabel: ResolvedAccessibilityLabel? = nil) throws -> StaticLinkViewModel {
         let updateStyles = try StyleTransformer.updatedStyles(styles?.elements?.own)
         return StaticLinkViewModel(children: children,
                                    src: src,
@@ -430,7 +433,8 @@ where CreativeSyntaxMapper.Context == CreativeContext,
                                    disabledStyle: updateStyles.compactMap {$0.disabled},
                                    layoutState: layoutState,
                                    eventService: eventService,
-                                   accessibilityLabel: accessibilityLabel)
+                                   accessibilityLabel: accessibilityLabel?.text,
+                                   accessibilityLabelExpansion: accessibilityLabel?.expansion)
     }
 
     func getCloseButton(styles: LayoutStyle<CloseButtonElements,
@@ -640,26 +644,32 @@ where CreativeSyntaxMapper.Context == CreativeContext,
             }
         }
 
-        // Rebuilds at render time, on the main thread, long after `transform()` returned, so this
-        // descent needs a wide stack of its own. It must not throw: there is already a rendered
-        // tree, and keeping it is better than tearing down a working layout.
-        // The view model only ever hands this its offer's own items: the layout budget charged
-        // the template against those, not against whatever another slot or dropdown published.
+        // The initial build already runs on the transform's wide stack and propagates failure.
         let ownedItems = offer.catalogItems ?? []
+        let nextSlotIndex = layoutState.nextCatalogDropdownAttributeIndex
+        let (initialChildren, initialCard) = try textBudget.buildCard {
+            try ownedItems.first.map(buildTemplate) ?? []
+        }
+        layoutState.nextCatalogDropdownAttributeIndex = max(
+            nextSlotIndex,
+            layoutState.nextCatalogDropdownAttributeIndex
+        )
+        var activeCard = initialCard
+
+        // The view model only passes this offer's own items. A rebuild has its own wide stack
+        // and spends the outgoing card's allowance only if the replacement succeeds.
         let childBuilder: (CatalogItem) -> [LayoutSchemaViewModel]? = { catalogItem in
-            try? WideStack.run(named: "com.rokt.layout-transform") {
+            let outgoingCard = activeCard
+            let rebuilt = try? WideStack.run(named: "com.rokt.layout-transform") {
                 let enclosingIndex = self.layoutState.nextCatalogDropdownAttributeIndex
                 defer { self.layoutState.nextCatalogDropdownAttributeIndex = enclosingIndex }
-                return try buildTemplate(catalogItem)
+                return try self.textBudget.buildCard(replacing: outgoingCard) { try buildTemplate(catalogItem) }
             }
+            guard let (children, card) = rebuilt else { return nil }
+            activeCard = card
+            return children
         }
 
-        // The initial build runs inside the transform's own wide-stack thread, so it needs no
-        // second one — and it propagates, so a template that breaches the depth bound surfaces as
-        // a LayoutFailure instead of rendering as an empty collection.
-        let nextSlotIndex = layoutState.nextCatalogDropdownAttributeIndex
-        let initialChildren = try ownedItems.first.map(buildTemplate) ?? []
-        layoutState.nextCatalogDropdownAttributeIndex = max(nextSlotIndex, layoutState.nextCatalogDropdownAttributeIndex)
         var updatedItems = layoutState.items
         updatedItems[LayoutState.fullOfferKey] = offer
         updatedItems[LayoutState.fullOfferScopeKey] = templateScope
@@ -745,7 +755,8 @@ where CreativeSyntaxMapper.Context == CreativeContext,
                                   layoutState: layoutState)
     }
 
-    func getBasicText(_ basicTextModel: BasicTextModel<WhenPredicate>, context: Context) throws -> BasicTextViewModel {
+    func getBasicText(_ basicTextModel: BasicTextModel<WhenPredicate>, context: Context,
+                      rendersInline: Bool = false) throws -> BasicTextViewModel {
         let updateStyles = try StyleTransformer.updatedStyles(basicTextModel.styles?.elements?.own)
         let vm = BasicTextViewModel(value: basicTextModel.value,
                                     defaultStyle: updateStyles.compactMap {$0.default},
@@ -754,7 +765,9 @@ where CreativeSyntaxMapper.Context == CreativeContext,
                                     disabledStyle: updateStyles.compactMap {$0.disabled},
                                     layoutState: layoutState,
                                     diagnosticService: eventService,
-                                    catalogItemContext: context.catalogItemContext)
+                                    catalogItemContext: context.catalogItemContext,
+                                    textBudget: textBudget,
+                                    rendersInline: rendersInline)
         if case .inner = context, let bnfContext = context.mapToCreativeContext {
             creativeMapper.map(consumer: .basicText(vm), context: bnfContext)
         }
@@ -782,7 +795,8 @@ where CreativeSyntaxMapper.Context == CreativeContext,
                                    openLinks: richTextModel.openLinks,
                                    layoutState: layoutState,
                                    eventService: eventService,
-                                   catalogItemContext: context.catalogItemContext)
+                                   catalogItemContext: context.catalogItemContext,
+                                   textBudget: textBudget)
 
         if case .inner = context, let bnfContext = context.mapToCreativeContext {
             creativeMapper.map(consumer: .richText(vm), context: bnfContext)
@@ -1055,6 +1069,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
 
         let transactionData = transactionData(for: context)
         let updateStyles = try StyleTransformer.updatedStyles(style?.elements?.own)
+        let label = try resolveAccessibilityLabel(accessibilityLabel, context: context)
         let model = CatalogResponseButtonViewModel(
             catalogItem: catalogItem,
             children: children,
@@ -1067,7 +1082,8 @@ where CreativeSyntaxMapper.Context == CreativeContext,
             transactionData: transactionData,
             catalogItemContext: context.catalogItemContext,
             responseKey: responseKey,
-            accessibilityLabel: try resolveAccessibilityLabel(accessibilityLabel, context: context)
+            accessibilityLabel: label?.text,
+            accessibilityLabelExpansion: label?.expansion
         )
         if let context = context.catalogItemContext {
             let response = CatalogProductResponseViewModel(context: context, responseKey: responseKey,
@@ -1101,7 +1117,8 @@ where CreativeSyntaxMapper.Context == CreativeContext,
             startPosition: progressIndicatorModel.startPosition,
             accessibilityHidden: progressIndicatorModel.accessibilityHidden,
             layoutState: layoutState,
-            eventService: eventService
+            eventService: eventService,
+            textBudget: textBudget
         )
         if let bnfContext = context.mapToCreativeContext {
             creativeMapper.map(consumer: .progressIndicator(vm), context: bnfContext)
@@ -1131,7 +1148,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
                                              ConditionalStyleTransition<ToggleButtonStateTriggerTransitions, WhenPredicate>>?,
                          children: [LayoutSchemaViewModel]?,
                          eventService: EventDiagnosticServicing? = nil,
-                         accessibilityLabel: String? = nil) throws -> ToggleButtonViewModel {
+                         accessibilityLabel: ResolvedAccessibilityLabel? = nil) throws -> ToggleButtonViewModel {
         let updateStyles = try StyleTransformer.updatedStyles(styles?.elements?.own)
         return ToggleButtonViewModel(children: children,
                                      customStateKey: customStateKey,
@@ -1141,7 +1158,8 @@ where CreativeSyntaxMapper.Context == CreativeContext,
                                      disabledStyle: updateStyles.compactMap {$0.disabled},
                                      eventService: eventService ?? self.eventService,
                                      layoutState: layoutState,
-                                     accessibilityLabel: accessibilityLabel)
+                                     accessibilityLabel: accessibilityLabel?.text,
+                                     accessibilityLabelExpansion: accessibilityLabel?.expansion)
     }
 
     func getDataImageCarousel(_ dataImageCarouselModel: DataImageCarouselModel<WhenPredicate>,

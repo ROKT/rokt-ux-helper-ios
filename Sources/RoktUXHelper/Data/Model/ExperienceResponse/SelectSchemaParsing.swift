@@ -8,49 +8,237 @@ import DcuiSchema
 @available(iOS 13, *)
 enum SelectSchemaParsing {
 
-    /// Decodes the `outer_layout_schema` field — a JSON string — into the typed
-    /// ``OuterLayoutSchemaNetworkModel``. Returns `nil` when the field is absent
-    /// or an empty string.
-    static func decodeOuterLayoutSchema<Key: CodingKey>(
-        from container: KeyedDecodingContainer<Key>,
-        forKey key: Key,
-        slotExpansions: [LayoutExpansion],
-        nodeLimit: Int
-    ) throws -> OuterLayoutSchemaNetworkModel? {
-        guard let schemaString = try container.decodeIfPresent(String.self, forKey: key),
-              !schemaString.isEmpty,
-              let schemaData = schemaString.data(using: .utf8)
-        else { return nil }
-        let model = try JSONDecoder().decode(OuterLayoutSchemaNetworkModel.self, from: schemaData)
-        if let layout = model.layout {
-            try validatePlacement(layout, slotExpansions: slotExpansions, breakpoints: model.breakpoints, nodeLimit: nodeLimit)
-        }
-        return model
+    struct DecodedOuterLayout {
+        let schema: OuterLayoutSchemaNetworkModel
+        let cost: Int
+        let dropdownOptionWork: Int
     }
 
-    private static func validatePlacement(
-        _ layout: LayoutSchemaModel,
+    struct DecodedSlotLayout {
+        let schema: LayoutSchemaModel
+        let cost: Int
+        let dropdownOptionWork: Int
+        let fallbackDropdowns: [FallbackDropdownText]
+        let canSetFallbackDropdownOffer: Bool
+        let expansion: LayoutExpansion
+    }
+
+    struct DropdownOfferCost {
+        let textBytes: Int
+        let workUnits: Int
+
+        static let none = Self(textBytes: 0, workUnits: 0)
+
+        fileprivate func textUnits(authoredBytes: Int) -> Int {
+            let bytes = SelectDecodeLimits.expandedCost(authoredBytes, units: textBytes)
+            return SelectSchemaParsing.textUnits(bytes: bytes)
+        }
+
+        fileprivate func isRankedHigherByText(than other: Self) -> Bool {
+            // Adding the same authored bytes preserves this ordering, up to ties at a unit boundary.
+            let rank = (textUnits(authoredBytes: 0), textRemainder)
+            let otherRank = (other.textUnits(authoredBytes: 0), other.textRemainder)
+            return rank > otherRank
+        }
+
+        private var textRemainder: Int {
+            textBytes == 0 ? -1 : (textBytes - 1) % SelectSchemaParsing.textUnitSize
+        }
+    }
+
+    struct FallbackDropdownText {
+        let authoredBytes: Int
+        let usesAttributeLabel: Bool
+        let weight: Int
+
+        func addingCost(to total: Int, offer: DropdownOfferCost) -> Int {
+            SelectDecodeLimits.expandedCost(total, units: offer.textUnits(authoredBytes: authoredBytes), weight: weight)
+        }
+
+        func addingWork(to total: Int, offer: DropdownOfferCost) -> Int {
+            SelectDecodeLimits.expandedCost(total, units: offer.workUnits, weight: weight)
+        }
+
+        func addingCost(to total: Int, offer: FallbackOfferText) -> Int {
+            let cost = offer.cost(authoredBytes: authoredBytes, usesAttributeLabel: usesAttributeLabel, weight: weight)
+            return SelectDecodeLimits.expandedCost(total, units: cost)
+        }
+
+        func addingWork(to total: Int, offer: FallbackOfferText) -> Int {
+            let work = offer.work(weight: weight)
+            return SelectDecodeLimits.expandedCost(total, units: work)
+        }
+    }
+
+    /// Upper bounds for a dropdown whose offer can change after its layout is built.
+    struct FallbackOfferText {
+        private var offers: [FallbackOfferCosts] = []
+
+        fileprivate init(texts: [DropdownText] = []) {
+            if let offer = FallbackOfferCosts(texts: texts) {
+                offers.append(offer)
+            }
+        }
+
+        init?(slots: [SelectSlot]) {
+            for slot in slots {
+                guard slot.layoutVariant?.canSetFallbackDropdownOffer == true,
+                      let offer = slot.offer else { continue }
+                let texts = DropdownText.byAttribute(
+                    group: offer.catalogItemGroup, itemCount: offer.catalogItems?.count ?? 0
+                ).compactMap { $0 }
+                if let offerCosts = FallbackOfferCosts(texts: texts) {
+                    offers.append(offerCosts)
+                }
+            }
+            guard !offers.isEmpty else { return nil }
+        }
+
+        func cost(authoredBytes: Int, usesAttributeLabel: Bool, weight: Int) -> Int {
+            offers.reduce(0) { worst, offer in
+                max(
+                    worst,
+                    offer.cost(authoredBytes: authoredBytes, usesAttributeLabel: usesAttributeLabel, weight: weight)
+                )
+            }
+        }
+
+        func work(weight: Int) -> Int {
+            offers.reduce(0) { worst, offer in
+                max(worst, offer.work(weight: weight))
+            }
+        }
+
+        func maxSingleCost(usesAttributeLabel: Bool) -> DropdownOfferCost {
+            let bestText = offers.reduce(DropdownOfferCost.none) { best, offer in
+                let candidate = (usesAttributeLabel ? offer.withLabel : offer.withoutLabel).first ?? .none
+                return candidate.isRankedHigherByText(than: best) ? candidate : best
+            }
+            let bestWork = offers.reduce(0) { max($0, $1.byWork.first ?? 0) }
+            return DropdownOfferCost(textBytes: bestText.textBytes, workUnits: bestWork)
+        }
+    }
+
+    /// A text-bearing node's structural charge covers its first 256 UTF-8 bytes.
+    fileprivate static let textUnitSize = 256
+
+    fileprivate static func textUnits(bytes: Int) -> Int {
+        max(bytes - 1, 0)/textUnitSize
+    }
+
+    /// Decodes an outer layout after the caller checks the placement's schema byte budget.
+    /// Each distribution renders the placement's slot layouts once.
+    static func decodeOuterLayoutSchema(
+        _ schema: String?,
+        slotLayoutCost: Int = 0,
+        slots: [SelectSlot] = [],
+        slotExpansions: [LayoutExpansion] = [],
+        limit: Int = SelectDecodeLimits.maxExpandedLayoutCost,
+        dropdownWorkLimit: Int = SelectDecodeLimits.maxDropdownOptionWork
+    ) throws -> DecodedOuterLayout? {
+        guard let schema, !schema.isEmpty else { return nil }
+        let model = try JSONDecoder().decode(OuterLayoutSchemaNetworkModel.self, from: Data(schema.utf8))
+        guard let layout = model.layout else {
+            return DecodedOuterLayout(schema: model, cost: 0, dropdownOptionWork: 0)
+        }
+        let totals = try expandedLayoutTotals(
+            of: layout,
+            slotLayoutCost: slotLayoutCost,
+            slots: slots,
+            slotExpansions: slotExpansions,
+            breakpoints: model.breakpoints,
+            limit: limit,
+            dropdownWorkLimit: dropdownWorkLimit
+        )
+        return DecodedOuterLayout(schema: model, cost: totals.cost, dropdownOptionWork: totals.dropdownOptionWork)
+    }
+
+    /// Decodes a size-checked slot schema and calculates its cost for this offer.
+    static func decodeLayoutVariantSchema(
+        _ schema: String?, offer: SelectOffer?, limit: Int
+    ) throws -> DecodedSlotLayout? {
+        guard let schema, !schema.isEmpty else { return nil }
+        let model = try JSONDecoder().decode(LayoutSchemaModel.self, from: Data(schema.utf8))
+        var counter = LayoutNodeCounter(offer: offer, limit: limit)
+        try counter.validate(model)
+        // Keep validating slot nodes even when unused. The outer layout only pays for their text
+        // when it renders the slots through a distribution.
+        return DecodedSlotLayout(
+            schema: model,
+            cost: counter.expandedLayoutCost,
+            dropdownOptionWork: counter.dropdownOptionWork,
+            fallbackDropdowns: counter.fallbackDropdowns,
+            canSetFallbackDropdownOffer: counter.canSetFallbackDropdownOffer,
+            expansion: counter.expansion
+        )
+    }
+
+    /// Accounts for the outer layout's own work and each distribution's slot work.
+    static func expandedLayoutCost(
+        of layout: LayoutSchemaModel,
+        slotLayoutCost: Int,
+        slots: [SelectSlot] = [],
+        limit: Int = SelectDecodeLimits.maxExpandedLayoutCost
+    ) throws -> Int {
+        try expandedLayoutTotals(
+            of: layout,
+            slotLayoutCost: slotLayoutCost,
+            slots: slots,
+            slotExpansions: [],
+            breakpoints: nil,
+            limit: limit,
+            dropdownWorkLimit: SelectDecodeLimits.maxDropdownOptionWork
+        ).cost
+    }
+
+    private static func expandedLayoutTotals(
+        of layout: LayoutSchemaModel,
+        slotLayoutCost: Int,
+        slots: [SelectSlot],
         slotExpansions: [LayoutExpansion],
         breakpoints: BreakPoint?,
-        nodeLimit: Int
-    ) throws {
-        var counter = LayoutNodeCounter(isOuter: true)
+        limit: Int,
+        dropdownWorkLimit: Int
+    ) throws -> (cost: Int, dropdownOptionWork: Int) {
+        var counter = LayoutNodeCounter(isOuter: true, limit: limit)
         try counter.validate(layout)
         let distributions = counter.distributionCount
-        let outer = counter.expansion
-        let slotNodes = slotExpansions.reduce(0) { $0 + $1.nodeCount }
-        let baseNodes = outer.nodeCount + distributions * slotNodes
-        guard baseNodes <= nodeLimit else {
-            throw SelectDecodeLimits.Exceeded.expandedLayoutNodes(
-                count: baseNodes, distributions: distributions, limit: nodeLimit
-            )
+        let rendersSlots = distributions > 0
+        let needsFallback = rendersSlots && (!counter.fallbackDropdowns.isEmpty || slots.contains {
+            $0.layoutVariant?.hasFallbackDropdowns == true
+        })
+        let fallbackOffer = needsFallback ? FallbackOfferText(slots: slots) : nil
+        var outerCost = counter.expandedLayoutCost
+        var outerWork = counter.dropdownOptionWork
+        if let fallbackOffer {
+            outerCost = counter.fallbackDropdowns.reduce(outerCost) { $1.addingCost(to: $0, offer: fallbackOffer) }
+            outerWork = counter.fallbackDropdowns.reduce(outerWork) { $1.addingWork(to: $0, offer: fallbackOffer) }
         }
-        let total = baseNodes + progressViews(outer: outer, slots: slotExpansions,
-                                              distributions: counter.distributions, breakpoints: breakpoints,
-                                              nodeLimit: nodeLimit)
-        guard total <= nodeLimit else {
-            throw SelectDecodeLimits.Exceeded.expandedLayoutNodes(count: total, distributions: distributions, limit: nodeLimit)
-        }
+        let innerCost = rendersSlots ? slots.reduce(slotLayoutCost) { total, slot in
+            let cost = slot.layoutVariant?.cost(fallbackOffer: fallbackOffer) ?? 0
+            return SelectDecodeLimits.expandedCost(total, units: cost)
+        } : 0
+        let innerWork = rendersSlots ? slots.reduce(0) { total, slot in
+            let work = slot.layoutVariant?.dropdownOptionWork(fallbackOffer: fallbackOffer) ?? 0
+            return SelectDecodeLimits.expandedCost(total, units: work)
+        } : 0
+        let baseCost = try SelectDecodeLimits.addExpandedCost(
+            outerCost, units: innerCost, weight: distributions, distributions: distributions, limit: limit
+        )
+        let progressCost = progressViews(
+            outer: counter.expansion,
+            slots: slotExpansions,
+            distributions: counter.distributions,
+            breakpoints: breakpoints,
+            nodeLimit: limit
+        )
+        let totalCost = try SelectDecodeLimits.addExpandedCost(
+            baseCost, units: progressCost, weight: 1, distributions: distributions, limit: limit
+        )
+        let totalWork = try SelectDecodeLimits.addDropdownOptionWork(
+            outerWork, units: innerWork, weight: distributions, distributions: distributions, limit: dropdownWorkLimit
+        )
+        return (cost: totalCost, dropdownOptionWork: totalWork)
     }
 
     private static let maxSampledBreakpointTargets = 64
@@ -606,7 +794,10 @@ enum SelectSchemaParsing {
                 budget: &budget
             ) else { return nil }
             if isActive {
-                weights[indicator.startIndex, default: 0] += indicator.weight
+                weights[indicator.startIndex] = SelectDecodeLimits.expandedCost(
+                    weights[indicator.startIndex, default: 0],
+                    units: indicator.weight
+                )
             }
         }
         return weights
@@ -615,7 +806,11 @@ enum SelectSchemaParsing {
     private static func progressViews(for weights: [Int: Int], maxPages: Int, currentPage: Int = .max) -> Int {
         weights.reduce(0) { total, indicator in
             guard indicator.key <= currentPage else { return total }
-            return total + max(0, maxPages - indicator.key) * indicator.value
+            return SelectDecodeLimits.expandedCost(
+                total,
+                units: indicator.value,
+                weight: max(0, maxPages - indicator.key)
+            )
         }
     }
 
@@ -876,23 +1071,6 @@ enum SelectSchemaParsing {
         return outerViews + totalFree + bestDelta
     }
 
-    /// Decodes the `layout_variant_schema` field — a JSON string — into the typed
-    /// `LayoutSchemaModel` and its node accounting for the slot's `offer`.
-    /// Returns `nil` when the field is absent or an empty string.
-    static func decodeLayoutVariantSchema<Key: CodingKey>(
-        from container: KeyedDecodingContainer<Key>,
-        forKey key: Key,
-        offer: SelectOffer?
-    ) throws -> (schema: LayoutSchemaModel, expansion: LayoutExpansion)? {
-        guard let schemaString = try container.decodeIfPresent(String.self, forKey: key),
-              !schemaString.isEmpty,
-              let schemaData = schemaString.data(using: .utf8)
-        else { return nil }
-        let model = try JSONDecoder().decode(LayoutSchemaModel.self, from: schemaData)
-        var counter = LayoutNodeCounter(offer: offer)
-        try counter.validate(model)
-        return (model, counter.expansion)
-    }
 }
 
 struct LayoutExpansion {
@@ -1152,8 +1330,84 @@ private struct BranchState {
     }
 }
 
-/// Counts decoded nodes before mapping them to view models. Walk the original typed
-/// children, without recursively adapting catalog templates or allocating a second tree.
+private struct DropdownText {
+    let optionWork: Int
+    let optionBytes: Int
+    let longestOptionBytes: Int
+    let attributeLabelBytes: Int
+
+    static func byAttribute(group: SelectCatalogItemGroup?, itemCount: Int) -> [Self?] {
+        guard let group, let attributes = group.attributes else { return [] }
+        let maxSelectedReferences = attributes.map { attribute in
+            attribute.options?.lazy.map { $0.catalogItemIds?.count ?? 0 }.max() ?? 0
+        }
+        let selectedReferences = maxSelectedReferences.reduce(0) { SelectDecodeLimits.expandedCost($0, units: $1) }
+        let baseWork = SelectDecodeLimits.expandedCost(group.catalogItemIds?.count ?? 0, units: itemCount)
+        return attributes.enumerated().map { index, attribute in
+            // The eligibility scan excludes the dropdown's own selected option.
+            let otherReferences = selectedReferences == Int.max
+                ? Int.max
+                : selectedReferences - maxSelectedReferences[index]
+            let eligibilityWork = SelectDecodeLimits.expandedCost(baseWork, units: otherReferences)
+            return Self(attribute, eligibilityWork: eligibilityWork)
+        }
+    }
+
+    private init?(_ attribute: SelectCatalogItemGroupAttribute, eligibilityWork: Int) {
+        guard let options = attribute.options, options.count >= 2 else { return nil }
+        var optionBytes = 0
+        var longestOptionBytes = 0
+        var optionWork = SelectDecodeLimits.expandedCost(eligibilityWork, units: options.count)
+        for option in options {
+            let bytes = option.label?.utf8.count ?? 0
+            optionBytes = SelectDecodeLimits.expandedCost(optionBytes, units: bytes)
+            longestOptionBytes = max(longestOptionBytes, bytes)
+            optionWork = SelectDecodeLimits.expandedCost(optionWork, units: option.catalogItemIds?.count ?? 0)
+        }
+        self.optionWork = optionWork
+        self.optionBytes = optionBytes
+        self.longestOptionBytes = longestOptionBytes
+        attributeLabelBytes = attribute.label?.utf8.count ?? 0
+    }
+
+    func cost(usesAttributeLabel: Bool) -> SelectSchemaParsing.DropdownOfferCost {
+        let headBytes = max(longestOptionBytes, usesAttributeLabel ? attributeLabelBytes : 0)
+        let bytes = SelectDecodeLimits.expandedCost(optionBytes, units: headBytes)
+        return .init(textBytes: bytes, workUnits: optionWork)
+    }
+}
+
+private struct FallbackOfferCosts {
+    let withLabel: [SelectSchemaParsing.DropdownOfferCost]
+    let withoutLabel: [SelectSchemaParsing.DropdownOfferCost]
+    let byWork: [Int]
+
+    init?(texts: [DropdownText]) {
+        guard !texts.isEmpty else { return nil }
+        withLabel = texts
+            .map { $0.cost(usesAttributeLabel: true) }
+            .sorted { $0.isRankedHigherByText(than: $1) }
+        withoutLabel = texts
+            .map { $0.cost(usesAttributeLabel: false) }
+            .sorted { $0.isRankedHigherByText(than: $1) }
+        byWork = texts.map(\.optionWork).sorted(by: >)
+    }
+
+    func cost(authoredBytes: Int, usesAttributeLabel: Bool, weight: Int) -> Int {
+        let costs = usesAttributeLabel ? withLabel : withoutLabel
+        return costs.prefix(weight).reduce(0) { total, offer in
+            SelectDecodeLimits.expandedCost(total, units: offer.textUnits(authoredBytes: authoredBytes))
+        }
+    }
+
+    func work(weight: Int) -> Int {
+        byWork.prefix(weight).reduce(0) { total, units in
+            SelectDecodeLimits.expandedCost(total, units: units)
+        }
+    }
+}
+
+/// Walks the original typed children without adapting catalog templates or allocating a second tree.
 private struct LayoutNodeCounter {
     private enum Node {
         case layout(LayoutSchemaModel)
@@ -1163,58 +1417,113 @@ private struct LayoutNodeCounter {
         case catalogAction(CatalogCarouselCollectionNonInteractableChildren)
     }
 
+    private enum ImageSource {
+        case creative
+        case catalogCombined
+        case catalogPerItem
+    }
+
+    private struct Weight {
+        // Structural work is counted even when a template renders no text.
+        var nodes = 1
+        var text = 1
+        var renders = true
+        var allowsCreativeResponse = true
+        var canUseScopedDropdownOffer = true
+        var combinedDropdownScope: Int?
+        var imageSource: ImageSource = .creative
+    }
+
     private struct PendingNode {
         let node: Node
-        let weight: Int
-        let renders: Bool
+        let weight: Weight
         let predicateNode: Int?
     }
 
     private var remaining = SelectDecodeLimits.maxLayoutNodeCount
     private var predicateBudget = SelectDecodeLimits.maxLayoutNodeCount
     private var pending: [PendingNode] = []
-    /// How many times the transform builds or walks the node being visited: at least once, and once per
-    /// catalog item of each enclosing catalog template (plus one for a carousel's template check).
-    private var weight = 1
-    private var renders = true
+    private var nextCombinedDropdownIndices: [Int] = []
+    // Node weight is bounded before each visit; text weight never exceeds it.
+    private var weight = Weight()
     private var predicateNode: Int?
     private var predicatePool = PredicatePool()
     private let isOuter: Bool
-    private let hasCreative: Bool
-    private let catalogItemCount: Int
-    /// The most images on one catalog item; a gallery builds one view per image of its item.
-    private let catalogItemImageCount: Int
-    private let creativeImageCount: Int
-    private let longestCreativeImageKey: Int
+    private let catalogItems: [SelectCatalogItem]
+    private var catalogItemCount: Int { catalogItems.count }
+    private lazy var maxCatalogImages = catalogItems.lazy.map { $0.images?.count ?? 0 }.max() ?? 0
+    private let creativeImages: [String: SelectImage]?
+    private lazy var hasOversizedCreativeImageKey = creativeImages?.keys.contains {
+        !$0.utf8.dropFirst(SelectDecodeLimits.maxImageKeyLength).isEmpty
+    } ?? false
+    private let hasRenderableOffer: Bool
+    private let catalogItemGroup: SelectCatalogItemGroup?
+    private lazy var dropdownTextByAttribute = DropdownText.byAttribute(
+        group: catalogItemGroup, itemCount: catalogItemCount
+    )
+    private lazy var maxDropdownOffer = SelectSchemaParsing.FallbackOfferText(
+        texts: dropdownTextByAttribute.compactMap { $0 }
+    )
+    // Outside combined templates the renderer can inherit an attribute index from earlier nodes.
+    // Without a known index, only exempt copy if the scoped offer has no visible dropdowns.
+    private lazy var scopedOfferHidesDropdowns = hasRenderableOffer && !(catalogItemGroup?.attributes?.contains {
+        ($0.options?.count ?? 0) >= 2
+    } ?? false)
+    private let responseOptions: [String: SelectResponseOption]?
+    private lazy var creativeResponseKeys: Set<String> = Self.availableResponseKeys(responseOptions)
+    private let limit: Int
+    /// Distribution nodes are counted as one node here; the caller charges their slot expansion.
     private(set) var distributionCount = 0
     private(set) var distributions: [LayoutDistribution] = []
-    private var expandedNodeCount = 0
+    private var expandedNodeCost = 0
+    private var expandedContentCost = 0
+    private(set) var dropdownOptionWork = 0
+    /// Work deferred until the placement knows which offers may supply visible choices.
+    private(set) var fallbackDropdowns: [SelectSchemaParsing.FallbackDropdownText] = []
     private var progressIndicators: [ProgressIndicatorEntry] = []
+    private(set) var canSetFallbackDropdownOffer = false
+
+    var expandedLayoutCost: Int {
+        SelectDecodeLimits.expandedCost(expandedNodeCost, units: expandedContentCost)
+    }
 
     var expansion: LayoutExpansion {
         LayoutExpansion(
-            nodeCount: expandedNodeCount,
+            nodeCount: expandedNodeCost,
             progressIndicators: progressIndicators,
             predicatePool: predicatePool
         )
     }
 
-    /// `offer` is the slot's offer; nil for an outer layout, where catalog templates and images do not expand.
-    init(isOuter: Bool = false, offer: SelectOffer? = nil) {
+    private var renderableCatalogItemCount: Int { hasRenderableOffer ? catalogItemCount : 0 }
+
+    init(isOuter: Bool = false, offer: SelectOffer? = nil, limit: Int) {
         self.isOuter = isOuter
-        hasCreative = offer?.creative != nil
-        let items = offer?.catalogItems ?? []
-        catalogItemCount = items.count
-        catalogItemImageCount = items.map { $0.images?.count ?? 0 }.max() ?? 0
-        creativeImageCount = offer?.creative?.images?.count ?? 0
-        longestCreativeImageKey = offer?.creative?.images?.keys.map(\.utf8.count).max() ?? 0
+        catalogItems = offer?.catalogItems ?? []
+        let creative = offer?.creative
+        creativeImages = creative?.images
+        // The slot adapter drops offers without a creative.
+        hasRenderableOffer = creative != nil
+        weight.canUseScopedDropdownOffer = creative != nil
+        catalogItemGroup = offer?.catalogItemGroup
+        responseOptions = creative?.responseOptionsMap
+        self.limit = limit
+    }
+
+    private static func availableResponseKeys(_ options: [String: SelectResponseOption]?) -> Set<String> {
+        guard let options else { return [] }
+        var keys: Set<String> = []
+        for option in options.values {
+            keys.insert(option.creativeResponseKey.rawValue)
+            if keys.count == 2 { break }
+        }
+        return keys
     }
 
     mutating func validate(_ root: LayoutSchemaModel) throws {
         try enqueue([root], as: Node.layout)
         while let entry = pending.popLast() {
             weight = entry.weight
-            renders = entry.renders
             predicateNode = entry.predicateNode
             switch entry.node {
             case .layout(let model): try visitLayout(model)
@@ -1229,21 +1538,123 @@ private struct LayoutNodeCounter {
     private mutating func charge(_ count: Int) throws {
         guard remaining >= count else { throw SelectDecodeLimits.Exceeded.layoutNodes }
         remaining -= count
-        try chargeExpanded(count)
+        try chargeExpandedNodes(count)
     }
 
-    private mutating func chargeExpanded(_ count: Int) throws {
-        expandedNodeCount += count * weight
-        guard expandedNodeCount <= SelectDecodeLimits.maxExpandedLayoutNodeCount else {
-            throw SelectDecodeLimits.Exceeded.expandedLayoutNodes(count: expandedNodeCount,
-                                                                  distributions: distributionCount)
+    private mutating func chargeExpandedNodes(_ units: Int) throws {
+        expandedNodeCost = try SelectDecodeLimits.addExpandedCost(
+            expandedNodeCost,
+            units: units,
+            weight: weight.nodes,
+            distributions: distributionCount,
+            limit: limit
+        )
+    }
+
+    private mutating func chargeText(_ value: String?) {
+        guard weight.text > 0, let value else { return }
+        chargeText(bytes: value.utf8.count)
+    }
+
+    private mutating func chargeText(bytes byteCount: Int) {
+        guard weight.text > 0 else { return }
+        let units = SelectSchemaParsing.textUnits(bytes: byteCount)
+        expandedContentCost = SelectDecodeLimits.expandedCost(expandedContentCost, units: units, weight: weight.text)
+    }
+
+    private mutating func chargeStaticImage<Predicates: Decodable>(_ image: StaticImageModel<Predicates>) {
+        if image.accessibilityHidden != true { chargeText(image.alt) }
+    }
+
+    private static func findImage(for key: String, in images: [String: SelectImage]?) -> SelectImage? {
+        guard let images, !images.isEmpty else { return nil }
+        for part in key.split(separator: "|") {
+            let imageKey = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            if let image = images[imageKey] {
+                return image
+            }
+        }
+        return nil
+    }
+
+    private mutating func chargeDataImage<Predicates: Decodable>(_ image: DataImageModel<Predicates>) {
+        guard image.accessibilityHidden != true, weight.text > 0 else { return }
+        switch weight.imageSource {
+        case .creative:
+            chargeText(Self.findImage(for: image.imageKey, in: creativeImages)?.alt)
+        case .catalogCombined:
+            let maxBytes = catalogItems.lazy.map {
+                Self.findImage(for: image.imageKey, in: $0.images)?.alt?.utf8.count ?? 0
+            }.max() ?? 0
+            chargeText(bytes: maxBytes)
+        case .catalogPerItem:
+            guard renderableCatalogItemCount > 0 else { return }
+            let outerWeight = max(weight.text/renderableCatalogItemCount, 1)
+            let units = catalogItems.reduce(0) { total, item in
+                let bytes = Self.findImage(for: image.imageKey, in: item.images)?.alt?.utf8.count ?? 0
+                return SelectDecodeLimits.expandedCost(total, units: SelectSchemaParsing.textUnits(bytes: bytes))
+            }
+            expandedContentCost = SelectDecodeLimits.expandedCost(expandedContentCost, units: units, weight: outerWeight)
+        }
+    }
+
+    private mutating func chargeCatalogImageGalleryAltText() {
+        guard weight.text > 0 else { return }
+        func itemUnits(_ item: SelectCatalogItem) -> Int {
+            guard let images = item.images else { return 0 }
+            return images.values.reduce(0) { total, image in
+                SelectDecodeLimits.expandedCost(
+                    total, units: SelectSchemaParsing.textUnits(bytes: image.alt?.utf8.count ?? 0)
+                )
+            }
+        }
+        switch weight.imageSource {
+        case .creative:
+            guard let first = catalogItems.first else { return }
+            expandedContentCost = SelectDecodeLimits.expandedCost(
+                expandedContentCost, units: itemUnits(first), weight: weight.text
+            )
+        case .catalogCombined:
+            let maxUnits = catalogItems.lazy.map(itemUnits).max() ?? 0
+            expandedContentCost = SelectDecodeLimits.expandedCost(
+                expandedContentCost, units: maxUnits, weight: weight.text
+            )
+        case .catalogPerItem:
+            guard renderableCatalogItemCount > 0 else { return }
+            let outerWeight = max(weight.text/renderableCatalogItemCount, 1)
+            let units = catalogItems.reduce(0) { total, item in
+                SelectDecodeLimits.expandedCost(total, units: itemUnits(item))
+            }
+            expandedContentCost = SelectDecodeLimits.expandedCost(
+                expandedContentCost, units: units, weight: outerWeight
+            )
+        }
+    }
+
+    private mutating func chargeInlineText(_ children: [NonInteractableInlineChildren]) throws {
+        try charge(children.count)
+        for child in children {
+            switch child {
+            case .basicText(let model): chargeText(model.value)
+            }
+        }
+    }
+
+    private mutating func chargeInlineText(_ children: [LayoutVariantNonInteractableInlineChildren]) throws {
+        try charge(children.count)
+        for child in children {
+            switch child {
+            case .basicText(let model): chargeText(model.value)
+            }
         }
     }
 
     private mutating func enqueue<Child>(_ children: [Child], as wrap: (Child) -> Node) throws {
         try charge(children.count)
-        for child in children {
-            pending.append(PendingNode(node: wrap(child), weight: weight, renders: renders, predicateNode: predicateNode))
+        for index in children.indices {
+            // The stack runs combined templates in renderer order to assign the same attributes.
+            let childIndex = weight.combinedDropdownScope == nil ? index : children.count - 1 - index
+            pending.append(PendingNode(node: wrap(children[childIndex]), weight: weight, predicateNode: predicateNode))
         }
     }
 
@@ -1289,9 +1700,23 @@ private struct LayoutNodeCounter {
 
     private mutating func recordDistribution(_ kind: LayoutDistributionKind) {
         distributionCount += 1
-        if renders {
+        if weight.renders {
             distributions.append(LayoutDistribution(kind: kind, predicateNode: predicateNode))
         }
+    }
+
+    /// A nil cost means the component will not show choices.
+    private mutating func dropdownOfferCost(usesAttributeLabel: Bool) -> SelectSchemaParsing.DropdownOfferCost? {
+        guard weight.canUseScopedDropdownOffer else { return SelectSchemaParsing.DropdownOfferCost.none }
+        guard let scope = weight.combinedDropdownScope else {
+            guard !scopedOfferHidesDropdowns else { return nil }
+            return maxDropdownOffer.maxSingleCost(usesAttributeLabel: usesAttributeLabel)
+        }
+        let index = nextCombinedDropdownIndices[scope]
+        nextCombinedDropdownIndices[scope] += 1
+        guard dropdownTextByAttribute.indices.contains(index),
+              let text = dropdownTextByAttribute[index] else { return nil }
+        return text.cost(usesAttributeLabel: usesAttributeLabel)
     }
 
     private mutating func visitLayout(_ node: LayoutSchemaModel) throws {
@@ -1310,50 +1735,89 @@ private struct LayoutNodeCounter {
             predicateBudget -= model.predicates.count
             let fadesOut = Self.hasFadeOut(model.transition)
             if !fadesOut, !Self.staticPredicatesSatisfied(model.predicates, isOuter: isOuter) {
-                renders = false
+                weight.renders = false
             }
             let tracked = model.predicates.filter {
                 Self.isTrackedBranchPredicate($0, isOuter: isOuter, hasFadeOut: fadesOut)
             }
             predicateNode = predicatePool.append(tracked, parent: predicateNode)
             try enqueue(model.children, as: Node.layout)
-        case .staticLink(let model): try enqueue(model.children, as: Node.layout)
+        case .staticLink(let model):
+            chargeText(model.a11yLabel)
+            try enqueue(model.children, as: Node.layout)
         case .closeButton(let model): try enqueue(model.children, as: Node.layout)
         case .progressControl(let model): try enqueue(model.children, as: Node.layout)
-        case .creativeResponse(let model): try enqueue(model.children, as: Node.layout)
-        case .toggleButtonStateTrigger(let model): try enqueue(model.children, as: Node.layout)
-        case .catalogResponseButton(let model): try enqueue(model.children, as: Node.layout)
-        case .catalogDevicePayButton(let model): try enqueue(model.children, as: Node.layout)
+        case .creativeResponse(let model):
+            if !weight.allowsCreativeResponse || weight.text == 0 || !creativeResponseKeys.contains(model.responseKey) {
+                weight.text = 0
+            }
+            weight.allowsCreativeResponse = false
+            try enqueue(model.children, as: Node.layout)
+        case .toggleButtonStateTrigger(let model):
+            chargeText(model.a11yLabel)
+            try enqueue(model.children, as: Node.layout)
+        case .catalogResponseButton(let model):
+            chargeText(model.a11yLabel)
+            try enqueue(model.children, as: Node.layout)
+        case .catalogDevicePayButton(let model):
+            // The renderer builds the children but does not use the button's authored label.
+            try enqueue(model.children, as: Node.layout)
         case .accessibilityGrouped(let model): try enqueue([model.child], as: Node.accessibility)
         case .catalogStackedCollection(let model):
-            weight *= max(catalogItemCount, 1)
-            renders = renders && hasCreative && catalogItemCount > 0
-            try charge(1)
+            weight.nodes *= max(catalogItemCount, 1)
+            weight.text *= renderableCatalogItemCount
+            weight.renders = weight.renders && hasRenderableOffer && catalogItemCount > 0
+            weight.allowsCreativeResponse = false
+            // Unlike combined templates, stacked templates can use the last offer in layout state.
+            weight.canUseScopedDropdownOffer = false
+            weight.combinedDropdownScope = nil
+            weight.imageSource = .catalogPerItem
+            try charge(1) // Template root.
             switch model.template {
             case .row(let row): try enqueue(row.children, as: Node.layout)
             case .column(let column): try enqueue(column.children, as: Node.layout)
             }
         case .catalogCombinedCollection(let model):
-            renders = renders && hasCreative && catalogItemCount > 0
+            // Combined collections write the fallback offer only in a generic slot context.
+            if weight.allowsCreativeResponse && weight.canUseScopedDropdownOffer {
+                canSetFallbackDropdownOffer = true
+            }
+            if renderableCatalogItemCount == 0 { weight.text = 0 }
+            weight.renders = weight.renders && hasRenderableOffer && catalogItemCount > 0
+            weight.allowsCreativeResponse = false
+            weight.imageSource = .catalogCombined
             try charge(1)
+            if weight.text > 0, weight.canUseScopedDropdownOffer, !scopedOfferHidesDropdowns {
+                // The renderer resets the index each time it builds a combined template.
+                weight.combinedDropdownScope = nextCombinedDropdownIndices.count
+                nextCombinedDropdownIndices.append(0)
+            }
             switch model.template {
             case .row(let row): try enqueue(row.children, as: Node.layout)
             case .column(let column): try enqueue(column.children, as: Node.layout)
             }
         case .catalogCarouselCollection(let model):
-            weight *= catalogItemCount + 1
+            // Adaptation counts as structural work; only the rendered cards carry text.
+            weight.nodes *= catalogItemCount + 1
+            weight.text *= renderableCatalogItemCount
+            weight.imageSource = .catalogPerItem
             try charge(1)
             switch model.template {
             case .row(let row): try enqueue(row.children, as: Node.catalogCard)
             case .column(let column): try enqueue(column.children, as: Node.catalogCard)
             }
         case .inlineContainer(let model):
+            chargeText(model.a11yLabel)
             try charge(model.children.count)
             for child in model.children {
                 switch child {
-                case .basicText: break
-                case .staticLink(let link): try charge(link.children.count)
-                case .toggleButtonStateTrigger(let toggle): try charge(toggle.children.count)
+                case .basicText(let text): chargeText(text.value)
+                case .staticLink(let link):
+                    chargeText(link.a11yLabel)
+                    try chargeInlineText(link.children)
+                case .toggleButtonStateTrigger(let toggle):
+                    chargeText(toggle.a11yLabel)
+                    try chargeInlineText(toggle.children)
                 }
             }
         case .oneByOneDistribution:
@@ -1362,20 +1826,67 @@ private struct LayoutNodeCounter {
             recordDistribution(.grouped(model.viewableItems))
         case .carouselDistribution(let model):
             recordDistribution(.carousel(model.viewableItems))
-        case .catalogImageGallery: try chargeExpanded(catalogItemImageCount)
+        case .catalogImageGallery(let model):
+            let images = maxCatalogImages
+            try chargeExpandedNodes(images)
+            if hasRenderableOffer {
+                chargeText(model.a11yLabel)
+                chargeCatalogImageGalleryAltText()
+            }
         case .dataImageCarousel(let model):
             guard model.imageKey.utf8.count <= SelectDecodeLimits.maxImageKeyLength,
-                  longestCreativeImageKey <= SelectDecodeLimits.maxImageKeyLength
+                  !hasOversizedCreativeImageKey
             else { throw SelectDecodeLimits.Exceeded.imageKey }
-            try chargeExpanded(creativeImageCount * max(model.imageKey.split(separator: "|").count, 1))
+            let alternatives = max(model.imageKey.split(separator: "|").count, 1)
+            let comparisons = SelectDecodeLimits.expandedCost(0, units: creativeImages?.count ?? 0, weight: alternatives)
+            try chargeExpandedNodes(comparisons)
+            if weight.text > 0, weight.imageSource == .creative, let creativeImages, !creativeImages.isEmpty {
+                let imageKeys = model.imageKey.split(separator: "|").map {
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+                for (key, image) in creativeImages where imageKeys.contains(where: { key.contains($0) }) {
+                    chargeText(image.alt)
+                }
+            }
+        case .richText(let model): chargeText(model.value)
+        case .basicText(let model): chargeText(model.value)
+        case .catalogDropdown(let model):
+            let usesAttributeLabel = model.placeholderValue == nil
+            guard let offer = dropdownOfferCost(usesAttributeLabel: usesAttributeLabel), weight.text > 0 else { return }
+            var textBytes = 0
+            for copy in [model.a11yLabel, model.placeholderValue, model.unavailableValue] {
+                textBytes = SelectDecodeLimits.expandedCost(textBytes, units: copy?.utf8.count ?? 0)
+            }
+            // The component registers only keyed fields and displays the first required message.
+            if let field = model.validatorFieldConfig, !field.validationFieldKey.isEmpty,
+               case .required(let validation)? = field.validators.first {
+                textBytes = SelectDecodeLimits.expandedCost(textBytes, units: validation.message.utf8.count)
+            }
+            let dropdown = SelectSchemaParsing.FallbackDropdownText(
+                authoredBytes: textBytes, usesAttributeLabel: usesAttributeLabel, weight: weight.text
+            )
+            if weight.canUseScopedDropdownOffer {
+                expandedContentCost = dropdown.addingCost(to: expandedContentCost, offer: offer)
+                dropdownOptionWork = dropdown.addingWork(to: dropdownOptionWork, offer: offer)
+            } else {
+                fallbackDropdowns.append(dropdown)
+            }
+        case .staticImage(let model): chargeStaticImage(model)
+        case .dataImage(let model): chargeDataImage(model)
         case .progressIndicator(let model):
             let startIndex = max(1, Int(model.startPosition ?? 1)) - 1
-            if renders, startIndex < SelectDecodeLimits.maxSlotCount {
-                progressIndicators.append(ProgressIndicatorEntry(startIndex: startIndex, weight: weight,
-                                                                 predicateNode: predicateNode))
+            if weight.renders, startIndex < SelectDecodeLimits.maxSlotCount {
+                let textUnits = weight.text > 0 && !model.indicator.isEmpty
+                    ? SelectSchemaParsing.textUnits(bytes: model.indicator.utf8.count)
+                    : 0
+                let rawWeight = SelectDecodeLimits.expandedCost(weight.nodes, units: textUnits, weight: weight.text)
+                let pageWeight = min(rawWeight, limit + 1)
+                progressIndicators.append(ProgressIndicatorEntry(
+                    startIndex: startIndex,
+                    weight: pageWeight,
+                    predicateNode: predicateNode
+                ))
             }
-        case .staticImage, .dataImage, .richText, .basicText, .catalogDropdown:
-            break
         }
     }
 
@@ -1393,7 +1904,9 @@ private struct LayoutNodeCounter {
         case .column(let model): try enqueue(model.children, as: Node.accessibilityContent)
         case .zStack(let model): try enqueue(model.children, as: Node.accessibilityContent)
         case .when(let model): try enqueue(model.children, as: Node.accessibilityContent)
-        case .staticImage, .dataImage, .basicText: break
+        case .basicText(let model): chargeText(model.value)
+        case .staticImage(let model): chargeStaticImage(model)
+        case .dataImage(let model): chargeDataImage(model)
         }
     }
 
@@ -1403,19 +1916,33 @@ private struct LayoutNodeCounter {
         case .column(let model): try enqueue(model.children, as: Node.catalogCard)
         case .zStack(let model): try enqueue(model.children, as: Node.catalogCard)
         case .when(let model): try enqueue(model.children, as: Node.catalogCard)
-        case .staticLink(let model): try enqueue(model.children, as: Node.catalogAction)
-        case .toggleButtonStateTrigger(let model): try enqueue(model.children, as: Node.catalogAction)
-        case .catalogResponseButton(let model): try enqueue(model.children, as: Node.catalogAction)
+        case .staticLink(let model):
+            chargeText(model.a11yLabel)
+            try enqueue(model.children, as: Node.catalogAction)
+        case .toggleButtonStateTrigger(let model):
+            chargeText(model.a11yLabel)
+            try enqueue(model.children, as: Node.catalogAction)
+        case .catalogResponseButton(let model):
+            chargeText(model.a11yLabel)
+            try enqueue(model.children, as: Node.catalogAction)
         case .inlineContainer(let model):
+            chargeText(model.a11yLabel)
             try charge(model.children.count)
             for child in model.children {
                 switch child {
-                case .basicText: break
-                case .staticLink(let link): try charge(link.children.count)
-                case .toggleButtonStateTrigger(let toggle): try charge(toggle.children.count)
+                case .basicText(let text): chargeText(text.value)
+                case .staticLink(let link):
+                    chargeText(link.a11yLabel)
+                    try chargeInlineText(link.children)
+                case .toggleButtonStateTrigger(let toggle):
+                    chargeText(toggle.a11yLabel)
+                    try chargeInlineText(toggle.children)
                 }
             }
-        case .staticImage, .dataImage, .richText, .basicText: break
+        case .richText(let model): chargeText(model.value)
+        case .basicText(let model): chargeText(model.value)
+        case .staticImage(let model): chargeStaticImage(model)
+        case .dataImage(let model): chargeDataImage(model)
         }
     }
 
@@ -1425,8 +1952,13 @@ private struct LayoutNodeCounter {
         case .column(let model): try enqueue(model.children, as: Node.catalogAction)
         case .zStack(let model): try enqueue(model.children, as: Node.catalogAction)
         case .when(let model): try enqueue(model.children, as: Node.catalogAction)
-        case .inlineContainer(let model): try charge(model.children.count)
-        case .staticImage, .dataImage, .richText, .basicText: break
+        case .inlineContainer(let model):
+            chargeText(model.a11yLabel)
+            try chargeInlineText(model.children)
+        case .richText(let model): chargeText(model.value)
+        case .basicText(let model): chargeText(model.value)
+        case .staticImage(let model): chargeStaticImage(model)
+        case .dataImage(let model): chargeDataImage(model)
         }
     }
 }

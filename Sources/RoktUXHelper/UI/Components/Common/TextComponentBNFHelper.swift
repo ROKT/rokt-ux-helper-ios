@@ -6,10 +6,11 @@ class TextComponentBNFHelper {
     static func replaceStates(
         _ originalString: String,
         currentOffer: String,
-        totalOffers: String
+        totalOffers: String,
+        maxLength: Int = BNFExpansionLimits.maxExpandedLength
     ) -> String {
         guard let regex = BNFExpander.standardRegex else { return originalString }
-        return BNFExpander.expand(originalString, matching: regex, replaceAfterUnresolvedOverlap: true) {
+        return BNFExpander.expand(originalString, matching: regex, maxLength: maxLength, replaceAfterUnresolvedOverlap: true) {
             resolveState($0, currentOffer: currentOffer, totalOffers: totalOffers)
         }.text
     }

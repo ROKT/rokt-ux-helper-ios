@@ -47,6 +47,10 @@ class AttributedStringTransformer {
             model.cards.forEach { convertRichTextHTMLIfExists(uiModel: $0.layout, config: config) }
         case .catalogCombinedCollection(let parentModel):
             convertRichTextHTMLInChildren(parent: parentModel, config: config)
+        case .staticLink(let model):
+            model.children?.forEach { convertRichTextHTMLIfExists(uiModel: $0, config: config) }
+        case .closeButton(let model):
+            model.children?.forEach { convertRichTextHTMLIfExists(uiModel: $0, config: config) }
         case .richText(let richTextUIModel):
             richTextUIModel.transformValueToAttributedString(config?.colorMode, colorScheme: nil)
         default:

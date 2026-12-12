@@ -44,15 +44,18 @@ struct RichTextComponent: View {
 
     @State private var hasValidated = false
 
-    var textView: Text {
-        if model.attributedString.description.contains(BNFSeparator.startDelimiter.rawValue) ||
-            model.attributedString.description.contains(BNFSeparator.endDelimiter.rawValue) {
-            Text(AttributedString(model.stateReplacedAttributedString))
-        } else if model.attributedString.description.isEmpty {
-            Text(model.stateReplacedText)
-        } else {
-            Text(AttributedString(model.attributedString))
+    var textView: Text? {
+        let attributed = model.attributedString
+        guard attributed.length > 0 else {
+            let fallback = model.stateReplacedText
+            return fallback.isEmpty ? nil : Text(fallback)
         }
+        guard model.hasDisplayText else { return nil }
+        let source = attributed.string
+        let needsStateReplacement = source.contains(BNFSeparator.startDelimiter.rawValue) ||
+            source.contains(BNFSeparator.endDelimiter.rawValue)
+        let display = needsStateReplacement ? model.stateReplacedAttributedString : attributed
+        return display.length == 0 ? nil : Text(AttributedString(display))
     }
 
     var verticalAlignment: VerticalAlignmentProperty {
@@ -88,61 +91,62 @@ struct RichTextComponent: View {
     }
 
     var body: some View {
-        if !model.stateReplacedText.isEmpty {
-            build()
-                .applyLayoutModifier(
-                    verticalAlignmentProperty: verticalAlignment,
-                    horizontalAlignmentProperty: horizontalAlignment,
-                    spacing: spacingStyle,
-                    dimension: dimensionStyle,
-                    flex: flexStyle,
-                    border: borderStyle ?? nil,
-                    background: backgroundStyle,
-                    parent: config.parent,
-                    parentWidth: $parentWidth,
-                    parentHeight: $parentHeight,
-                    parentOverride: parentOverride,
-                    defaultHeight: .wrapContent,
-                    defaultWidth: .wrapContent,
-                    imageLoader: model.imageLoader
-                )
-                .onGlobalScreenWidthChange(globalScreenSize.width) { newSize in
-                    DispatchQueue.main.async {
-                        breakpointIndex = model.updateBreakpointIndex(for: newSize)
-                        breakpointLinkIndex = model.updateBreakpointLinkIndex(for: newSize)
-                        model.breakpointIndex = breakpointIndex
-                        model.breakpointLinkIndex = breakpointLinkIndex
-                        model.updateAttributedString(colorScheme)
-                    }
-                }
-                .onChange(of: colorScheme) { newSchema in
-                    DispatchQueue.main.async {
-                        model.updateAttributedString(newSchema)
-                    }
-                }
-                .onChange(of: sizeCategory) { _ in
-                    DispatchQueue.main.async {
-                        model.updateAttributedString(colorScheme)
-                    }
-                }
-                .onChange(of: style?.text) { _ in
-                    model.validateFont(textStyle: style?.text)
-                }
-                .onAppear {
-                    model.onAppear(textStyle: style)
-                    // The attributed string colour is baked once at layout-transform time using
-                    // `UITraitCollection.current` (the device appearance). `onChange(of: colorScheme)`
-                    // only re-bakes when the scheme *changes*, so an offer that is revealed later
-                    // (e.g. carousel navigation) while the host keeps a constant, forced appearance
-                    // never re-syncs and can render with the wrong colour. Re-bake against the live
-                    // SwiftUI environment on appear so RichText matches the rest of the layout.
-                    model.updateAttributedString(colorScheme)
-                }
+        // Keep the environment modifiers without adding an empty child to the parent stack.
+        Group {
+            if let text = textView {
+                build(text)
+                    .applyLayoutModifier(
+                        verticalAlignmentProperty: verticalAlignment,
+                        horizontalAlignmentProperty: horizontalAlignment,
+                        spacing: spacingStyle,
+                        dimension: dimensionStyle,
+                        flex: flexStyle,
+                        border: borderStyle ?? nil,
+                        background: backgroundStyle,
+                        parent: config.parent,
+                        parentWidth: $parentWidth,
+                        parentHeight: $parentHeight,
+                        parentOverride: parentOverride,
+                        defaultHeight: .wrapContent,
+                        defaultWidth: .wrapContent,
+                        imageLoader: model.imageLoader
+                    )
+                    .onAppear { model.onAppear(textStyle: style) }
+            }
+        }
+        .onGlobalScreenWidthChange(globalScreenSize.width) { newSize in
+            DispatchQueue.main.async {
+                breakpointIndex = model.updateBreakpointIndex(for: newSize)
+                breakpointLinkIndex = model.updateBreakpointLinkIndex(for: newSize)
+                model.breakpointIndex = breakpointIndex
+                model.breakpointLinkIndex = breakpointLinkIndex
+                model.refreshAttributedString()
+            }
+        }
+        .onChange(of: colorScheme) { newSchema in
+            model.updateAttributedString(newSchema)
+        }
+        .onChange(of: sizeCategory) { _ in
+            model.updateAttributedString(colorScheme)
+        }
+        .onChange(of: style?.text) { _ in
+            model.validateFont(textStyle: style?.text)
+        }
+        .onChange(of: model.currentIndex.wrappedValue) { newIndex in
+            model.refreshPlainTextIfNeeded(currentIndex: newIndex)
+        }
+        .onChange(of: model.totalPages) { _ in
+            model.refreshPlainTextIfNeeded()
+        }
+        .onAppear {
+            model.refreshPlainTextIfNeeded()
+            // An offer revealed later still needs the live SwiftUI color scheme.
+            model.updateAttributedString(colorScheme)
         }
     }
 
-    func build() -> some View {
-        return textView
+    private func build(_ text: Text) -> some View {
+        text
             .baselineOffset(style?.text?.baselineOffset ?? 0)
             .underline(style?.text?.textDecoration == .underline)
             .strikethrough(style?.text?.textDecoration == .strikeThrough)

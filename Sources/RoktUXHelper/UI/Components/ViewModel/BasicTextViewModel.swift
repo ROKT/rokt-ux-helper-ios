@@ -16,6 +16,10 @@ class BasicTextViewModel: Hashable, Identifiable, ObservableObject, DataBindingI
     // `value` is used by our BNF transformer to update `dataBinding`
     private(set) var value: String?
     let catalogItemContext: CatalogItemContext?
+    let textExpansion: BNFPlacementTextBudget.Field?
+    private let styledDisplay: BNFPlacementTextBudget.Reservation?
+    private let stateDisplay: BNFPlacementTextBudget.Reservation?
+    private let rendersInline: Bool
     private(set) var dataBinding: DataBinding<String> = .value("")
 
     // Post-mapper text retained as the template for reactive catalog-runtime resolution. Mappers
@@ -25,9 +29,12 @@ class BasicTextViewModel: Hashable, Identifiable, ObservableObject, DataBindingI
     // without re-running the layout transformer.
     private var postMapperTemplate: String?
     private var hasReportedTruncation = false
+    private var budgetRefundObserver: AnyCancellable?
+    private var refusedRuntimeLimit: Int?
 
     // extracted data from `dataBinding` that's published externally
     @LazyPublished var boundValue = ""
+    @LazyPublished private(set) var stateReplacedText = ""
     // `boundValue` before the style's text transform. Each style change transforms this,
     // so it never re-transforms the previous style's output.
     private var untransformedValue: String
@@ -35,10 +42,10 @@ class BasicTextViewModel: Hashable, Identifiable, ObservableObject, DataBindingI
     @LazyPublished var styleState = StyleState.default
     @LazyPublished var breakpointIndex = 0
     var currentStylingProperties: BasicTextStyle? {
-        stylingProperties(for: styleState)
+        stylingProperties(for: styleState, breakpointIndex: breakpointIndex)
     }
 
-    private func stylingProperties(for styleState: StyleState) -> BasicTextStyle? {
+    private func stylingProperties(for styleState: StyleState, breakpointIndex: Int) -> BasicTextStyle? {
         switch styleState {
         case .hovered:
             return hoveredStyle?.count ?? -1 > breakpointIndex ? hoveredStyle?[breakpointIndex] : nil
@@ -81,10 +88,16 @@ class BasicTextViewModel: Hashable, Identifiable, ObservableObject, DataBindingI
         stateDataExpansionClosure: ((String?) -> String?)? = nil,
         layoutState: (any LayoutStateRepresenting)?,
         diagnosticService: DiagnosticServicing?,
-        catalogItemContext: CatalogItemContext? = nil
+        catalogItemContext: CatalogItemContext? = nil,
+        textBudget: BNFPlacementTextBudget? = nil,
+        rendersInline: Bool = false
     ) {
         self.value = value
         self.catalogItemContext = catalogItemContext
+        textExpansion = textBudget.map { BNFPlacementTextBudget.Field($0) }
+        styledDisplay = rendersInline ? nil : textBudget.map { BNFPlacementTextBudget.Reservation($0) }
+        stateDisplay = textBudget.map { BNFPlacementTextBudget.Reservation($0) }
+        self.rendersInline = rendersInline
 
         self.boundValue = value ?? ""
         self.untransformedValue = value ?? ""
@@ -117,13 +130,22 @@ class BasicTextViewModel: Hashable, Identifiable, ObservableObject, DataBindingI
 
     deinit {
         cancellable?.cancel()
+        budgetRefundObserver?.cancel()
         bag.removeAll()
     }
 
     func updateDataBinding(dataBinding: DataBinding<String>) {
         self.dataBinding = dataBinding
         if case .value(let v) = dataBinding {
-            self.postMapperTemplate = v
+            postMapperTemplate = v
+        } else {
+            postMapperTemplate = nil
+            refusedRuntimeLimit = nil
+            updateBudgetRefundObserver()
+            if let textExpansion {
+                _ = textExpansion.template.retainDisplay(length: 0, baseLength: 0, replacing: textExpansion.runtime)
+            }
+            _ = stateDisplay?.retainDisplay(length: 0, baseLength: 0, replacing: styledDisplay)
         }
         runDataExpansion()
     }
@@ -138,7 +160,10 @@ class BasicTextViewModel: Hashable, Identifiable, ObservableObject, DataBindingI
     }
 
     var inlineResolvedValue: String {
-        if case .value = dataBinding { return applyCatalogRuntimeResolution(to: currentTemplateText) }
+        if case .value = dataBinding {
+            // Use the output charged by the latest binding update, not a second resolution.
+            return postMapperTemplate == nil ? applyCatalogRuntimeResolution(to: currentTemplateText) : untransformedValue
+        }
         return boundValue
     }
 
@@ -166,16 +191,56 @@ class BasicTextViewModel: Hashable, Identifiable, ObservableObject, DataBindingI
     }
 
     private func reapplyCatalogRuntimeResolution() {
-        guard let template = postMapperTemplate else { return }
+        guard let template = postMapperTemplate else {
+            refreshStateDisplay()
+            return
+        }
         boundValue = applyCatalogRuntimeResolution(to: template)
         updateBoundValueWithStyling()
     }
 
+    private func retryAfterBudgetRefund() {
+        guard let refusedRuntimeLimit, let template = postMapperTemplate, let runtime = textExpansion?.runtime else {
+            updateBudgetRefundObserver()
+            return
+        }
+        let displays = [styledDisplay, stateDisplay].compactMap { $0 }
+        if runtime.expansionLimit(baseLength: template.utf16.count, replacingDisplays: displays) > refusedRuntimeLimit {
+            reapplyCatalogRuntimeResolution()
+        }
+    }
+
+    private func updateBudgetRefundObserver() {
+        if refusedRuntimeLimit != nil {
+            if budgetRefundObserver == nil {
+                budgetRefundObserver = textExpansion?.runtime.refunds.sink { [weak self] in
+                    self?.retryAfterBudgetRefund()
+                }
+                // The placement may have refunded space before the observer was installed.
+                DispatchQueue.main.async { [weak self] in self?.retryAfterBudgetRefund() }
+            }
+        } else {
+            budgetRefundObserver = nil
+        }
+    }
+
+    func expandMappedText(_ expand: (Int) -> BNFExpander.Result) -> BNFExpander.Result {
+        textExpansion?.template.expand(base: value ?? "", expand) ?? expand(BNFExpansionLimits.maxExpandedLength)
+    }
+
     private func applyCatalogRuntimeResolution(to text: String) -> String {
-        let expansion = CatalogRuntimePlaceholderResolver.expand(
-            text: text,
-            catalogRuntimeData: layoutState?.items[LayoutState.catalogRuntimeDataKey] as? [String: String]
-        )
+        let data = layoutState?.items[LayoutState.catalogRuntimeDataKey] as? [String: String]
+        var attemptLimit: Int?
+        func expand(_ limit: Int) -> BNFExpander.Result {
+            attemptLimit = limit
+            return CatalogRuntimePlaceholderResolver.expand(text: text, catalogRuntimeData: data, maxLength: limit)
+        }
+        let displays = [styledDisplay, stateDisplay].compactMap { $0 }
+        let expansion = textExpansion?.runtime.expand(
+            base: text, replacingDisplays: displays, currentText: untransformedValue, expand
+        ) ?? expand(BNFExpansionLimits.maxExpandedLength)
+        refusedRuntimeLimit = expansion.truncation == .expandedLength && textExpansion != nil ? attemptLimit : nil
+        updateBudgetRefundObserver()
         reportExpansionTruncation(expansion.truncation)
         return expansion.text
     }
@@ -194,23 +259,24 @@ class BasicTextViewModel: Hashable, Identifiable, ObservableObject, DataBindingI
     /// `STATE.*`) are left intact.
     func finalizePlaceholders() {
         guard let template = postMapperTemplate else { return }
-        guard let expansion = OrphanedPlaceholderResolver.expand(text: template) else {
-            postMapperTemplate = ""
-            boundValue = ""
-            updateBoundValueWithStyling()
-            return
+        let expansion = expandMappedText { limit in
+            OrphanedPlaceholderResolver.expand(text: template, maxLength: limit) ?? .init(text: "", truncation: nil)
         }
         reportExpansionTruncation(expansion.truncation)
-        postMapperTemplate = expansion.text
-        boundValue = applyCatalogRuntimeResolution(to: expansion.text)
-        updateBoundValueWithStyling()
+        updateDataBinding(dataBinding: .value(expansion.text))
     }
 
     // update the text to display if State changes
     private func performStyleStateBinding() {
-        // The publisher emits before `styleState` changes, so use the emitted state.
+        // The publishers emit before the backing storage changes, so use the emitted value.
         $styleState.sink { [weak self] styleState in
-            self?.applyTextTransform(for: styleState)
+            guard let self else { return }
+            self.applyTextTransform(for: styleState, breakpointIndex: self.breakpointIndex)
+        }
+        .store(in: &bag)
+        $breakpointIndex.dropFirst().sink { [weak self] breakpointIndex in
+            guard let self else { return }
+            self.applyTextTransform(for: self.styleState, breakpointIndex: breakpointIndex)
         }
         .store(in: &bag)
     }
@@ -228,14 +294,65 @@ class BasicTextViewModel: Hashable, Identifiable, ObservableObject, DataBindingI
     /// Call after writing new, untransformed text to `boundValue`.
     private func updateBoundValueWithStyling() {
         untransformedValue = boundValue
-        applyTextTransform(for: styleState)
+        applyTextTransform(for: styleState, breakpointIndex: breakpointIndex)
     }
 
-    private func applyTextTransform(for styleState: StyleState) {
-        boundValue = Self.transform(
+    private func applyTextTransform(for styleState: StyleState, breakpointIndex: Int) {
+        guard !rendersInline else {
+            boundValue = untransformedValue
+            stateReplacedText = ""
+            return
+        }
+        let styled = Self.transform(
             untransformedValue,
-            using: stylingProperties(for: styleState)?.text?.textTransform
+            using: stylingProperties(for: styleState, breakpointIndex: breakpointIndex)?.text?.textTransform
         )
+        boundValue = Self.admitDisplay(styled, fallback: untransformedValue,
+                                       baseLength: untransformedValue.utf16.count, using: styledDisplay)
+            ?? untransformedValue
+        refreshStateDisplay()
+    }
+
+    func refreshStateDisplay(currentIndex: Int? = nil, viewableItems: Int? = nil) {
+        guard !rendersInline else {
+            stateReplacedText = ""
+            return
+        }
+        let resolvedIndex = currentIndex ?? self.currentIndex.wrappedValue
+        let resolvedViewable = viewableItems ?? self.viewableItems.wrappedValue
+        let pages = Int(ceil(Double(totalOffer)/Double(max(1, resolvedViewable))))
+        stateReplacedText = resolveDisplay(
+            boundValue,
+            currentOffer: "\(resolvedIndex + 1)",
+            totalOffers: "\(pages)",
+            style: nil
+        )
+    }
+
+    func inlineDisplay(currentOffer: String, totalOffers: String, style: TextTransform?) -> String {
+        resolveDisplay(inlineResolvedValue, currentOffer: currentOffer, totalOffers: totalOffers, style: style)
+    }
+
+    private func resolveDisplay(_ base: String, currentOffer: String, totalOffers: String, style: TextTransform?) -> String {
+        let baseLength = base.utf16.count
+        let limit = stateDisplay?.displayLimit(baseLength: baseLength) ?? BNFExpansionLimits.maxExpandedLength
+        func replaceStates(maxLength: Int) -> String {
+            TextComponentBNFHelper.replaceStates(base, currentOffer: currentOffer,
+                                                 totalOffers: totalOffers, maxLength: maxLength)
+        }
+        let resolved = replaceStates(maxLength: limit)
+        let styled = Self.transform(resolved, using: style)
+        return Self.admitDisplay(styled, fallback: resolved, baseLength: baseLength, using: stateDisplay)
+            ?? replaceStates(maxLength: baseLength)
+    }
+
+    private static func admitDisplay(_ styled: String, fallback: String, baseLength: Int,
+                                     using reservation: BNFPlacementTextBudget.Reservation?) -> String? {
+        guard let reservation else { return styled }
+        if reservation.retainDisplay(length: styled.utf16.count, baseLength: baseLength) { return styled }
+        if reservation.retainDisplay(length: fallback.utf16.count, baseLength: baseLength) { return fallback }
+        _ = reservation.retainDisplay(length: baseLength, baseLength: baseLength)
+        return nil
     }
 
     static func transform(_ value: String, using transform: TextTransform?) -> String {

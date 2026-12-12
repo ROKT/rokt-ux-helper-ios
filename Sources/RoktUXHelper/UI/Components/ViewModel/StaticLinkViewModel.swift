@@ -10,6 +10,7 @@ class StaticLinkViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
     private(set) var children: [LayoutSchemaViewModel]?
     let id: UUID = UUID()
     let accessibilityLabel: String?
+    private let accessibilityLabelExpansion: BNFPlacementTextBudget.Field?
     let defaultStyle: [StaticLinkStyles]?
     let pressedStyle: [StaticLinkStyles]?
     let hoveredStyle: [StaticLinkStyles]?
@@ -28,10 +29,12 @@ class StaticLinkViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
          disabledStyle: [StaticLinkStyles]?,
          layoutState: (any LayoutStateRepresenting)?,
          eventService: EventDiagnosticServicing?,
-         accessibilityLabel: String? = nil) {
+         accessibilityLabel: String? = nil,
+         accessibilityLabelExpansion: BNFPlacementTextBudget.Field? = nil) {
         self.children = children
         self.src = src
         self.accessibilityLabel = accessibilityLabel
+        self.accessibilityLabelExpansion = accessibilityLabelExpansion
         self.open = open
         self.defaultStyle = defaultStyle
         self.pressedStyle = pressedStyle

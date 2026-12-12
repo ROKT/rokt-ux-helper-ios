@@ -1,3 +1,5 @@
+import DcuiSchema
+import ViewInspector
 import XCTest
 @testable import RoktUXHelper
 
@@ -133,7 +135,7 @@ final class SelectResponseTests: XCTestCase {
         let distributions = 15
         // Slot nodes every distribution can render within the budget, split over two slots so the
         // total depends on every slot. column(childCount: n) has n + 1 nodes.
-        let fittingSlotNodeCount = (SelectDecodeLimits.maxExpandedLayoutNodeCount - distributions - 1)/distributions
+        let fittingSlotNodeCount = (SelectDecodeLimits.maxExpandedLayoutCost - distributions - 1)/distributions
         let firstSlotNodeCount = fittingSlotNodeCount/2
         let firstSlot = try layoutVariantSlot(column(childCount: firstSlotNodeCount - 1))
         let overSlot = try layoutVariantSlot(column(childCount: fittingSlotNodeCount - firstSlotNodeCount))
@@ -753,7 +755,7 @@ final class SelectResponseTests: XCTestCase {
         let text: [String: Any] = ["type": "BasicText", "node": ["value": "Example"]]
         // The column, two branches, two distributions and the text are 6 nodes, so the slot lands exactly on the budget.
         let outer: [String: Any] = ["type": "Column", "node": ["children": branches + [text]]]
-        let fittingSlotNodeCount = (SelectDecodeLimits.maxExpandedLayoutNodeCount - 6)/2
+        let fittingSlotNodeCount = (SelectDecodeLimits.maxExpandedLayoutCost - 6)/2
         // column(childCount: n) has n + 1 nodes.
         let overSlot = try layoutVariantSlot(column(childCount: fittingSlotNodeCount))
         let fittingSlot = try layoutVariantSlot(column(childCount: fittingSlotNodeCount - 1))
@@ -765,7 +767,8 @@ final class SelectResponseTests: XCTestCase {
         XCTAssertEqual(response.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.map(\.pluginId),
                        ["within-budget"])
         XCTAssertEqual(response.rejectedPlacements, [
-            .expandedLayoutNodes(count: 6 + 2 * (fittingSlotNodeCount + 1), distributions: 2)
+            .expandedLayoutNodes(count: 6 + 2 * (fittingSlotNodeCount + 1), distributions: 2,
+                                 limit: SelectDecodeLimits.maxExpandedLayoutCost)
         ])
     }
 
@@ -837,7 +840,7 @@ final class SelectResponseTests: XCTestCase {
         // The variant is 1 collection node plus a 512-node template built once per item; a carousel
         // also adapts its template once before building any card.
         for (type, extraBuilds) in [("CatalogStackedCollection", 0), ("CatalogCarouselCollection", 1)] {
-            let itemsWithinBudget = (SelectDecodeLimits.maxExpandedLayoutNodeCount - 1)/512 - extraBuilds
+            let itemsWithinBudget = (SelectDecodeLimits.maxExpandedLayoutCost - 1)/512 - extraBuilds
             let layout = catalog(type, template: column(childCount: 511))
             var overBudget = try layoutVariantSlot(layout)
             overBudget["offer"] = catalogOffer(itemCount: itemsWithinBudget + 1)
@@ -856,7 +859,7 @@ final class SelectResponseTests: XCTestCase {
         // 15 divides the budget minus the outer layout's 16 nodes, so within-budget lands exactly on the budget.
         let distributions = 15
         // Each distribution renders the slot: 1 collection node plus a template charged once, though no item builds it.
-        let fittingSlotNodeCount = (SelectDecodeLimits.maxExpandedLayoutNodeCount - distributions - 1)/distributions
+        let fittingSlotNodeCount = (SelectDecodeLimits.maxExpandedLayoutCost - distributions - 1)/distributions
         let outer: [String: Any] = [
             "type": "Column",
             "node": ["children": Array(repeating: distribution("OneByOneDistribution"), count: distributions)]
@@ -876,43 +879,58 @@ final class SelectResponseTests: XCTestCase {
         }
     }
 
-    func test_charges_each_catalog_image_gallery_image() throws {
-        let galleries = 16
+    func test_gallery_keeps_the_largest_item_structural_bound() throws {
         let gallery: [String: Any] = ["type": "CatalogImageGallery", "node": [String: Any]()]
-        let layout: [String: Any] = ["type": "Column", "node": ["children": Array(repeating: gallery, count: galleries)]]
-        let imagesWithinBudget = (SelectDecodeLimits.maxExpandedLayoutNodeCount - galleries - 1)/galleries
-        var overBudget = try layoutVariantSlot(layout)
-        overBudget["offer"] = catalogOffer(itemCount: 1, imageCount: imagesWithinBudget + 1)
-        var withinBudget = try layoutVariantSlot(layout)
-        withinBudget["offer"] = catalogOffer(itemCount: 1, imageCount: imagesWithinBudget)
-        let response = try decodePlacements([
-            placement("over-budget", slots: [overBudget]),
-            placement("within-budget", slots: [withinBudget])
-        ])
+        var slot = try layoutVariantSlot(gallery)
+        let first = ["images": ["front": [String: Any]()]]
+        let second = ["images": ["front": [String: Any](), "side": [String: Any]()]]
+        slot["offer"] = ["creative": [String: Any](), "catalog_items": [first, second]]
+        let firstOnly = try placement("first-only", slots: [slot])
+        slot["offer"] = ["creative": [String: Any](), "catalog_items": [second, first]]
+        let twoImages = try placement("two-images", slots: [slot])
+        slot["offer"] = ["catalog_items": [second, first]]
+        let noCreative = try placement("no-creative", slots: [slot])
 
-        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["within-budget"])
+        let placements = try [firstOnly, twoImages, noCreative, placement("other")]
+        let atLimit = try decodePlacements(placements, expandedLayoutCostLimit: 3)
+        XCTAssertEqual(atLimit.plugins?.compactMap { $0.plugin?.id }, ["first-only", "two-images", "no-creative", "other"])
+        let belowLimit = try decodePlacements(placements, expandedLayoutCostLimit: 2)
+        let rejection = SelectDecodeLimits.Exceeded.expandedLayoutNodes(count: 3, distributions: 0, limit: 2)
+        XCTAssertEqual(belowLimit.plugins?.compactMap { $0.plugin?.id }, ["other"])
+        XCTAssertEqual(belowLimit.rejectedPlacements, Array(repeating: rejection, count: 3))
     }
 
     func test_charges_gallery_images_once_per_catalog_item_in_a_stacked_collection() throws {
-        // The variant is 1 collection node plus, once per item, the template's column, its gallery and
-        // one view per image of the item with the most images.
-        let items = 8
-        let imagesWithinBudget = (SelectDecodeLimits.maxExpandedLayoutNodeCount - 1)/items - 2
         let gallery: [String: Any] = ["type": "CatalogImageGallery", "node": [String: Any]()]
         let layout = catalog("CatalogStackedCollection", template: ["type": "Column", "node": ["children": [gallery]]])
-        var overBudget = try layoutVariantSlot(layout)
-        overBudget["offer"] = catalogOffer(itemCount: items, imageCount: imagesWithinBudget + 1)
-        var withinBudget = try layoutVariantSlot(layout)
-        withinBudget["offer"] = catalogOffer(itemCount: items, imageCount: imagesWithinBudget)
-        let response = try decodePlacements([
-            placement("over-budget", slots: [overBudget]),
-            placement("within-budget", slots: [withinBudget])
-        ])
+        var slot = try layoutVariantSlot(layout)
+        let images = ["front": [String: Any](), "side": [String: Any]()]
+        slot["offer"] = ["creative": [String: Any](), "catalog_items": [["images": images], [:]]]
+        let placements = try [placement("stacked", slots: [slot]), placement("other")]
 
-        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["within-budget"])
-        XCTAssertEqual(response.rejectedPlacements, [
-            .expandedLayoutNodes(count: 1 + items * (2 + imagesWithinBudget + 1), distributions: 0)
-        ])
+        // Each template pays for the largest possible gallery.
+        let atLimit = try decodePlacements(placements, expandedLayoutCostLimit: 9)
+        XCTAssertEqual(atLimit.plugins?.compactMap { $0.plugin?.id }, ["stacked", "other"])
+        let belowLimit = try decodePlacements(placements, expandedLayoutCostLimit: 8)
+        XCTAssertEqual(belowLimit.plugins?.compactMap { $0.plugin?.id }, ["other"])
+        XCTAssertEqual(belowLimit.rejectedPlacements, [.expandedLayoutNodes(count: 9, distributions: 0, limit: 8)])
+    }
+
+    func test_charges_the_largest_gallery_in_a_combined_collection() throws {
+        let gallery: [String: Any] = ["type": "CatalogImageGallery", "node": [String: Any]()]
+        let layout = catalog("CatalogCombinedCollection", template: ["type": "Column", "node": ["children": [gallery]]])
+        var slot = try layoutVariantSlot(layout)
+        let first = ["images": ["front": [String: Any]()]]
+        let second = ["images": ["front": [String: Any](), "side": [String: Any]()]]
+        slot["offer"] = ["creative": [String: Any](), "catalog_items": [first, second]]
+        let placements = try [placement("combined", slots: [slot]), placement("other")]
+
+        // One collection, one column, one gallery and two images after changing the selection.
+        let atLimit = try decodePlacements(placements, expandedLayoutCostLimit: 5)
+        XCTAssertEqual(atLimit.plugins?.compactMap { $0.plugin?.id }, ["combined", "other"])
+        let belowLimit = try decodePlacements(placements, expandedLayoutCostLimit: 4)
+        XCTAssertEqual(belowLimit.plugins?.compactMap { $0.plugin?.id }, ["other"])
+        XCTAssertEqual(belowLimit.rejectedPlacements, [.expandedLayoutNodes(count: 5, distributions: 0, limit: 4)])
     }
 
     func test_charges_each_creative_image_carousel_image() throws {
@@ -920,7 +938,7 @@ final class SelectResponseTests: XCTestCase {
         let carousels = 15
         let carousel: [String: Any] = ["type": "DataImageCarousel", "node": ["imageKey": "image", "duration": 1000]]
         let layout: [String: Any] = ["type": "Column", "node": ["children": Array(repeating: carousel, count: carousels)]]
-        let imagesWithinBudget = (SelectDecodeLimits.maxExpandedLayoutNodeCount - carousels - 1)/carousels
+        let imagesWithinBudget = (SelectDecodeLimits.maxExpandedLayoutCost - carousels - 1)/carousels
         var overBudget = try layoutVariantSlot(layout)
         overBudget["offer"] = creativeOffer(imageCount: imagesWithinBudget + 1)
         var withinBudget = try layoutVariantSlot(layout)
@@ -939,7 +957,7 @@ final class SelectResponseTests: XCTestCase {
         let imageKey = (0..<keys).map { "image-\($0)" }.joined(separator: "|")
         let carousel: [String: Any] = ["type": "DataImageCarousel", "node": ["imageKey": imageKey, "duration": 1000]]
         let layout: [String: Any] = ["type": "Column", "node": ["children": [carousel]]]
-        let imagesWithinBudget = (SelectDecodeLimits.maxExpandedLayoutNodeCount - 2)/keys
+        let imagesWithinBudget = (SelectDecodeLimits.maxExpandedLayoutCost - 2)/keys
         var overBudget = try layoutVariantSlot(layout)
         overBudget["offer"] = creativeOffer(imageCount: imagesWithinBudget + 1)
         var withinBudget = try layoutVariantSlot(layout)
@@ -951,30 +969,37 @@ final class SelectResponseTests: XCTestCase {
 
         XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["within-budget"])
         XCTAssertEqual(response.rejectedPlacements, [
-            .expandedLayoutNodes(count: 2 + (imagesWithinBudget + 1) * keys, distributions: 0)
+            .expandedLayoutNodes(count: 2 + (imagesWithinBudget + 1) * keys,
+                                 distributions: 0, limit: SelectDecodeLimits.maxExpandedLayoutCost)
         ])
     }
 
     func test_rejects_only_the_carousel_placements_with_an_image_key_over_max_length() throws {
         let longKey = String(repeating: "k", count: SelectDecodeLimits.maxImageKeyLength + 1)
         let maxKey = String(repeating: "k", count: SelectDecodeLimits.maxImageKeyLength)
-        func slot(carouselKey: String?, creativeImageKey: String) throws -> [String: Any] {
+        func slot(carouselKey: String?, creativeImageKey: String?) throws -> [String: Any] {
             let layout: [String: Any] = carouselKey.map {
                 ["type": "DataImageCarousel", "node": ["imageKey": $0, "duration": 1000]]
             } ?? column(childCount: 1)
             var slot = try layoutVariantSlot(layout)
-            slot["offer"] = ["creative": ["images": [creativeImageKey: [String: Any]()]]]
+            var creative: [String: Any] = [:]
+            if let creativeImageKey { creative["images"] = [creativeImageKey: [String: Any]()] }
+            slot["offer"] = ["creative": creative]
             return slot
         }
         let response = try decodePlacements([
             placement("long-carousel-key", slots: [try slot(carouselKey: "k|" + longKey, creativeImageKey: "k")]),
             placement("long-creative-image-key", slots: [try slot(carouselKey: "k", creativeImageKey: longKey)]),
+            placement("long-key-without-map", slots: [try slot(carouselKey: longKey, creativeImageKey: nil)]),
             placement("long-key-without-carousel", slots: [try slot(carouselKey: nil, creativeImageKey: longKey)]),
+            placement("long-key-in-outer-layout", outerLayout: [
+                "type": "DataImageCarousel", "node": ["imageKey": longKey, "duration": 1000]
+            ]),
             placement("within-limit", slots: [try slot(carouselKey: maxKey, creativeImageKey: maxKey)])
         ])
 
         XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["long-key-without-carousel", "within-limit"])
-        XCTAssertEqual(response.rejectedPlacements, [.imageKey, .imageKey])
+        XCTAssertEqual(response.rejectedPlacements, [.imageKey, .imageKey, .imageKey, .imageKey])
     }
 
     func test_counts_text_inside_inline_actions() throws {
@@ -994,6 +1019,787 @@ final class SelectResponseTests: XCTestCase {
         ])
 
         XCTAssertEqual(response.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.map(\.pluginId), ["valid"])
+    }
+
+    func test_charges_authored_text_in_utf8_units() throws {
+        let block = String(repeating: "é", count: 128) // 256 UTF-8 bytes but only 128 characters.
+        let cases = [("", 1), ("Details", 1), (block, 1), (block + "!", 2), (block + block, 2), (block + block + "!", 3)]
+        for type in ["BasicText", "RichText"] {
+            for (value, cost) in cases {
+                XCTAssertEqual(try variantCost(text(type, value)), cost, "\(type), \(value.utf8.count) bytes")
+            }
+        }
+    }
+
+    func test_creative_responses_charge_text_for_the_available_polarity() throws {
+        let label = text("BasicText", String(repeating: "Details ", count: 33))
+        let longerLabel = text("BasicText", String(repeating: "Product details ", count: 33))
+        let positive: [String: Any] = [
+            "type": "CreativeResponse", "node": ["responseKey": "positive", "children": [label]]
+        ]
+        let negative: [String: Any] = [
+            "type": "CreativeResponse", "node": ["responseKey": "negative", "children": [longerLabel]]
+        ]
+        let layout: [String: Any] = ["type": "Column", "node": ["children": [label, positive, negative]]]
+
+        // Use the opposite wire key so only the option's polarity can select the button.
+        for (wireKey, isPositive) in [("negative", true), ("positive", false)] {
+            let creative = ["response_options_map": [wireKey: ["is_positive": isPositive]]]
+            let (cost, children) = try decodedAndRenderedColumn(layout, offer: ["creative": creative])
+            XCTAssertEqual(cost, isPositive ? 8 : 9)
+            guard children.count == 3,
+                  case .creativeResponse(let response) = children[isPositive ? 1 : 2]
+            else { return XCTFail("Expected a creative response for the available option") }
+            XCTAssertEqual(response.children?.count, 1)
+            XCTAssertEqual(children[isPositive ? 2 : 1], .empty)
+        }
+    }
+
+    func test_gallery_charges_its_label_only_when_the_offer_is_renderable() throws {
+        let label = String(repeating: "Product details ", count: 17)
+        let gallery: [String: Any] = ["type": "CatalogImageGallery", "node": ["a11yLabel": label]]
+        let layout: [String: Any] = ["type": "Column", "node": ["children": [text("BasicText", label), gallery]]]
+        let items = catalogOffer(itemCount: 1, imageCount: 1)
+
+        // A missing creative drops the offer. The structural image guard still sees its raw items.
+        let missingOffers: [([String: Any]?, Int)] = [(nil, 4), (items, 5)]
+        for (offer, expectedCost) in missingOffers {
+            let (cost, children) = try decodedAndRenderedColumn(layout, offer: offer)
+            XCTAssertEqual(cost, expectedCost)
+            XCTAssertEqual(children.last, .empty)
+        }
+
+        for (offer, imageCount) in [([:], 0), (items, 1)] {
+            var offer = offer
+            offer["creative"] = [String: Any]()
+            let (cost, children) = try decodedAndRenderedColumn(layout, offer: offer)
+            XCTAssertEqual(cost, 5 + imageCount) // Three nodes, both labels and any images.
+            guard case .catalogImageGallery(let model)? = children.last else {
+                return XCTFail("Expected a gallery for the offer")
+            }
+            XCTAssertEqual(model.a11yLabel, label)
+            XCTAssertEqual(model.images.count, imageCount)
+        }
+    }
+
+    func test_charges_text_in_accessibility_groups() throws {
+        let label = text("BasicText", String(repeating: "Details ", count: 33))
+        let row: [String: Any] = ["type": "Row", "node": ["children": [label]]]
+        let group: [String: Any] = ["type": "AccessibilityGrouped", "node": ["child": row]]
+        XCTAssertEqual(try variantCost(group), 4) // Three nodes plus one text unit.
+    }
+
+    func test_charges_text_at_the_catalog_template_weight() throws {
+        let value = String(repeating: "Details ", count: 33)
+        let children = [text("BasicText", value), text("RichText", value)]
+        let column: [String: Any] = ["type": "Column", "node": ["children": children]]
+        // One collection, plus three nodes per template build and two text units per rendered item.
+        let combined = catalog("CatalogCombinedCollection", template: column)
+        let stacked = catalog("CatalogStackedCollection", template: column)
+        let carousel = catalog("CatalogCarouselCollection", template: column)
+        XCTAssertEqual(try variantCost(combined, itemCount: 2), 6)
+        XCTAssertEqual(try variantCost(stacked, itemCount: 2), 11)
+        // The carousel adapts one template, even when there are no cards to render.
+        XCTAssertEqual(try variantCost(carousel, itemCount: 2), 14)
+        XCTAssertEqual(try variantCost(stacked, itemCount: 0), 4)
+        XCTAssertEqual(try variantCost(carousel, itemCount: 0), 4)
+
+        // Without a creative, the renderer gets no offer. The raw items still carry structural cost.
+        XCTAssertEqual(try variantCost(combined, itemCount: 2, hasCreative: false), 4)
+        XCTAssertEqual(try variantCost(stacked, itemCount: 2, hasCreative: false), 7)
+        XCTAssertEqual(try variantCost(carousel, itemCount: 2, hasCreative: false), 10)
+    }
+
+    func test_combined_collection_charges_template_text_only_with_items() throws {
+        let label = text("BasicText", String(repeating: "Details ", count: 33))
+        let row: [String: Any] = ["type": "Row", "node": ["children": [label]]]
+        let combined = catalog("CatalogCombinedCollection", template: row)
+        let layout: [String: Any] = ["type": "Column", "node": ["children": [label, combined]]]
+
+        // Five structural nodes in both cases. The sibling label always adds one text unit.
+        XCTAssertEqual(try variantCost(layout, itemCount: 0), 6)
+        XCTAssertEqual(try variantCost(layout, itemCount: 2), 7) // One active item adds one text unit.
+    }
+
+    func test_stacked_collection_charges_text_only_for_items_the_adapter_and_renderer_build() throws {
+        let value = String(repeating: "Details ", count: 33)
+        let label = text("BasicText", value)
+        let row: [String: Any] = ["type": "Row", "node": ["children": [label]]]
+        let stacked = catalog("CatalogStackedCollection", template: row)
+        let layout: [String: Any] = ["type": "Column", "node": ["children": [stacked]]]
+
+        for itemCount in [0, 2] {
+            var offer = catalogOffer(itemCount: itemCount)
+            offer["creative"] = [String: Any]()
+            let (cost, children) = try decodedAndRenderedColumn(layout, offer: offer)
+            guard case .catalogStackedCollection(let collection)? = children.first else {
+                return XCTFail("Expected a stacked collection")
+            }
+            XCTAssertEqual(collection.children?.count, itemCount)
+            for card in collection.children ?? [] {
+                guard case .row(let row) = card, case .basicText(let label)? = row.children?.first else {
+                    return XCTFail("Expected a text node inside each catalog card")
+                }
+                XCTAssertEqual(label.inlineResolvedValue, value)
+            }
+            XCTAssertEqual(cost, itemCount == 0 ? 4 : 8)
+        }
+    }
+
+    func test_charges_inline_text_and_action_labels_in_layouts_and_catalog_cards() throws {
+        let value = String(repeating: "Details ", count: 33)
+        let label = text("BasicText", value)
+        let link = textLink(children: [label], a11yLabel: value)
+        let toggle: [String: Any] = [
+            "type": "ToggleButtonStateTrigger",
+            "node": ["customStateKey": "details", "a11yLabel": value, "children": [label]]
+        ]
+        let inline: [String: Any] = ["type": "InlineContainer", "node": ["a11yLabel": value, "children": [label, link, toggle]]]
+        XCTAssertEqual(try variantCost(inline), 12) // Six nodes plus six text units.
+
+        let column: [String: Any] = ["type": "Column", "node": ["children": [inline]]]
+        let carousel = catalog("CatalogCarouselCollection", template: column)
+        XCTAssertEqual(try variantCost(carousel, itemCount: 1), 21) // One carousel, twice seven nodes, six text units.
+    }
+
+    func test_charges_text_and_inline_labels_in_catalog_actions() throws {
+        let value = String(repeating: "Details ", count: 33)
+        let basic = text("BasicText", value)
+        let rich = text("RichText", value)
+        let inline: [String: Any] = ["type": "InlineContainer", "node": ["a11yLabel": value, "children": [basic]]]
+        let link = textLink(children: [basic, rich, inline])
+        let column: [String: Any] = ["type": "Column", "node": ["children": [link]]]
+        let carousel = catalog("CatalogCarouselCollection", template: column)
+        XCTAssertEqual(try variantCost(carousel, itemCount: 1), 17) // One carousel, twice six nodes, four text units.
+    }
+
+    func test_charges_catalog_response_accessibility_label_in_layouts_and_cards() throws {
+        let label = String(repeating: "Product details ", count: 17)
+        let button: [String: Any] = ["type": "CatalogResponseButton", "node": ["a11yLabel": label, "children": []]]
+        XCTAssertEqual(try variantCost(button), 2)
+
+        let column: [String: Any] = ["type": "Column", "node": ["children": [button]]]
+        let carousel = catalog("CatalogCarouselCollection", template: column)
+        XCTAssertEqual(try variantCost(carousel, itemCount: 1), 6) // One carousel, twice two nodes, one text unit.
+    }
+
+    func test_charges_payment_button_children_but_not_its_unused_label() throws {
+        let value = String(repeating: "Product details ", count: 17)
+        let button: [String: Any] = [
+            "type": "CatalogDevicePayButton",
+            "node": ["a11yLabel": value, "provider": "ApplePay", "children": [text("BasicText", value)]]
+        ]
+        let template: [String: Any] = ["type": "Column", "node": ["children": [button]]]
+        let combined = catalog("CatalogCombinedCollection", template: template)
+        XCTAssertEqual(try variantCost(combined, itemCount: 1), 5) // Four nodes plus one child text unit.
+    }
+
+    func test_charges_each_authored_dropdown_label() throws {
+        let label = String(repeating: "Product details ", count: 17)
+        let shortLabels = ["a11yLabel": "Size", "placeholderValue": "Choose a size", "unavailableValue": "Unavailable"]
+        XCTAssertEqual(try variantCost(["type": "CatalogDropdown", "node": shortLabels]), 1)
+        for field in shortLabels.keys {
+            var labels = shortLabels
+            labels[field] = label
+            XCTAssertEqual(try variantCost(["type": "CatalogDropdown", "node": labels]), 2, field)
+        }
+    }
+
+    func test_dropdown_labels_share_one_text_allowance() throws {
+        let label = String(repeating: "é", count: 64)
+        var node = ["a11yLabel": label, "placeholderValue": label]
+        XCTAssertEqual(try variantCost(["type": "CatalogDropdown", "node": node]), 1)
+
+        node["unavailableValue"] = "–"
+        XCTAssertEqual(try variantCost(["type": "CatalogDropdown", "node": node]), 2)
+    }
+
+    func test_charges_scoped_dropdown_choice_in_list_and_header() throws {
+        let optionLabel = String(repeating: "é", count: 64)
+        let group = ["attributes": [["options": [["label": optionLabel], ["label": "M"]]]]]
+        var offer = catalogOffer(itemCount: 1)
+        offer["creative"] = [String: Any]()
+        offer["catalog_item_group"] = group
+
+        let dropdown: [String: Any] = ["type": "CatalogDropdown", "node": [String: Any]()]
+        let template: [String: Any] = ["type": "Column", "node": ["children": [dropdown]]]
+        var slot = try layoutVariantSlot(catalog("CatalogCombinedCollection", template: template))
+        slot["offer"] = offer
+        let fixture = try placement("example", slots: [slot], outerLayout: distribution("OneByOneDistribution"))
+
+        // The two rows and inventory item are charged to the separate dropdown work budget.
+        let accepted = try decodePlacements([fixture], expandedLayoutCostLimit: 5, dropdownOptionWorkLimit: 3)
+        XCTAssertEqual(accepted.plugins?.first?.plugin?.config?.expandedLayoutCost, 5)
+        XCTAssertEqual(accepted.plugins?.first?.plugin?.config?.dropdownOptionWork, 3)
+        let rejected = try decodePlacements([fixture], expandedLayoutCostLimit: 4)
+        XCTAssertTrue(rejected.plugins?.isEmpty == true)
+    }
+
+    func test_charges_dropdown_option_rows_to_separate_work_budget() throws {
+        let dropdown: [String: Any] = ["type": "CatalogDropdown", "node": [String: Any]()]
+        let template: [String: Any] = ["type": "Column", "node": ["children": [dropdown]]]
+        let layout = catalog("CatalogCombinedCollection", template: template)
+
+        var slot = try layoutVariantSlot(layout)
+        var offer = catalogOffer(itemCount: 1, dropdownOptionCount: 3)
+        offer["creative"] = [String: Any]()
+        slot["offer"] = offer
+        let fixture = try placement("example", slots: [slot], outerLayout: distribution("OneByOneDistribution"))
+
+        let accepted = try decodePlacements([fixture], expandedLayoutCostLimit: 4, dropdownOptionWorkLimit: 4)
+        XCTAssertEqual(accepted.plugins?.first?.plugin?.config?.expandedLayoutCost, 4)
+        XCTAssertEqual(accepted.plugins?.first?.plugin?.config?.dropdownOptionWork, 4)
+        let rejected = try decodePlacements([fixture], dropdownOptionWorkLimit: 3)
+        XCTAssertEqual(rejected.rejectedPlacements, [.dropdownOptionWork(count: 4, distributions: 1, limit: 3)])
+
+        let options: [[String: Any]] = [
+            ["label": "S", "catalog_item_ids": ["size-s"]], ["label": "M"], ["label": "L"]
+        ]
+        offer["catalog_item_group"] = ["attributes": [["options": options]]]
+        slot["offer"] = offer
+        let withReference = try placement("example", slots: [slot], outerLayout: distribution("OneByOneDistribution"))
+        let atLimit = try decodePlacements([withReference], dropdownOptionWorkLimit: 5)
+        XCTAssertEqual(atLimit.plugins?.first?.plugin?.config?.dropdownOptionWork, 5)
+    }
+
+    func test_dropdown_budget_charges_group_membership_and_other_attribute_selections() throws {
+        let dropdown: [String: Any] = ["type": "CatalogDropdown", "node": [String: Any]()]
+        let template: [String: Any] = ["type": "Column", "node": ["children": [dropdown]]]
+        let sizes: [[String: Any]] = [["label": "S"], ["label": "M"]]
+        let colors: [[String: Any]] = [
+            ["label": "Blue", "catalog_item_ids": ["example-a", "example-b"]],
+            ["label": "Red", "catalog_item_ids": ["example-a"]]
+        ]
+        var offer = catalogOffer(itemCount: 1)
+        offer["creative"] = [String: Any]()
+        offer["catalog_item_group"] = [
+            "catalog_item_ids": ["example-a", "example-b"], "attributes": [["options": sizes], ["options": colors]]
+        ] as [String: Any]
+        var slot = try layoutVariantSlot(catalog("CatalogCombinedCollection", template: template))
+        slot["offer"] = offer
+        let fixture = try placement("example", slots: [slot], outerLayout: distribution("OneByOneDistribution"))
+
+        // Two rows, one inventory item, two group IDs and two selected color references go to dropdown work.
+        let fitting = try decodePlacements([fixture], expandedLayoutCostLimit: 4, dropdownOptionWorkLimit: 7)
+        XCTAssertEqual(fitting.plugins?.first?.plugin?.config?.expandedLayoutCost, 4)
+        XCTAssertEqual(fitting.plugins?.first?.plugin?.config?.dropdownOptionWork, 7)
+        let rejected = try decodePlacements([fixture], dropdownOptionWorkLimit: 6)
+        XCTAssertEqual(rejected.rejectedPlacements, [.dropdownOptionWork(count: 7, distributions: 1, limit: 6)])
+    }
+
+    func test_multi_offer_large_catalog_dropdowns_do_not_exhaust_expanded_layout_budget() throws {
+        let itemIds = (0..<128).map { "item-\($0)" }
+        let optionIds = Array(itemIds.prefix(16))
+        let options: [[String: Any]] = (0..<8).map { index in
+            ["label": "Option \(index)", "catalog_item_ids": optionIds]
+        }
+        var offer = catalogOffer(itemCount: 128)
+        offer["creative"] = [String: Any]()
+        offer["catalog_item_group"] = [
+            "catalog_item_ids": itemIds,
+            "attributes": [["options": options], ["options": options]]
+        ] as [String: Any]
+
+        let dropdown: [String: Any] = ["type": "CatalogDropdown", "node": [String: Any]()]
+        let template: [String: Any] = ["type": "Column", "node": ["children": [dropdown, dropdown]]]
+        var slot = try layoutVariantSlot(catalog("CatalogCombinedCollection", template: template))
+        slot["offer"] = offer
+        let slots = Array(repeating: slot, count: 6)
+        let fixture = try placement("large-catalog", slots: slots, outerLayout: distribution("OneByOneDistribution"))
+
+        let response = try decodePlacements([fixture])
+        let config = try XCTUnwrap(response.plugins?.first?.plugin?.config)
+        XCTAssertTrue(response.rejectedPlacements.isEmpty)
+        XCTAssertLessThan(config.expandedLayoutCost, 100)
+        XCTAssertGreaterThan(config.dropdownOptionWork, SelectDecodeLimits.maxExpandedLayoutCost)
+        XCTAssertLessThanOrEqual(config.dropdownOptionWork, SelectDecodeLimits.maxDropdownOptionWork)
+    }
+
+    @available(iOS 15, *)
+    func test_dropdown_budget_does_not_mix_costs_from_different_attributes() throws {
+        let dropdown: [String: Any] = ["type": "CatalogDropdown", "node": [String: Any]()]
+        let layout: [String: Any] = ["type": "Column", "node": ["children": [dropdown]]]
+        let attributes = [
+            ["options": [["label": "S"], ["label": "M"], ["label": "L"]]],
+            ["options": [["label": String(repeating: "é", count: 64)], ["label": "Blue"]]]
+        ]
+        var offer = catalogOffer(itemCount: 1)
+        offer["creative"] = [String: Any]()
+        offer["catalog_item_group"] = ["attributes": attributes]
+        let (cost, _) = try decodedAndRenderedColumn(layout, offer: offer)
+        XCTAssertEqual(cost, 3) // Two nodes and one text unit from the longest attribute.
+    }
+
+    @available(iOS 15, *)
+    func test_skips_copy_cost_for_dropdowns_hidden_by_their_scoped_offer() throws {
+        let copy = String(repeating: "Choose an option. ", count: 16)
+        let dropdown: [String: Any] = ["type": "CatalogDropdown", "node": ["a11yLabel": copy]]
+        let layout: [String: Any] = ["type": "Column", "node": ["children": [dropdown]]]
+        let optionCounts: [Int?] = [nil, 1, 2]
+        for optionCount in optionCounts {
+            var offer = catalogOffer(itemCount: 1, dropdownOptionCount: optionCount)
+            offer["creative"] = [String: Any]()
+            let (cost, children) = try decodedAndRenderedColumn(layout, offer: offer)
+            let child = try XCTUnwrap(children.first)
+            let view = try TestPlaceHolder(layout: child, layoutState: LayoutState())
+                .inspectComponent(CatalogDropdownComponent.self)
+            if optionCount == 2 {
+                XCTAssertNotNil(try? view.find(ViewType.VStack.self))
+                XCTAssertEqual(cost, 3) // Two nodes and one text unit.
+            } else {
+                XCTAssertNotNil(try? view.find(ViewType.EmptyView.self))
+                XCTAssertEqual(cost, 2) // Both nodes still count.
+            }
+        }
+    }
+
+    @available(iOS 15, *)
+    func test_combined_dropdown_copy_cost_follows_renderer_attribute_order() throws {
+        let copy = String(repeating: "Choose an option. ", count: 16)
+        var offer = catalogOffer(itemCount: 1)
+        offer["creative"] = [String: Any]()
+        offer["catalog_item_group"] = catalogGroup(optionCounts: [1, 2])
+
+        for longCopyIndex in 0...1 {
+            let dropdowns: [[String: Any]] = (0...1).map {
+                ["type": "CatalogDropdown", "node": ["a11yLabel": $0 == longCopyIndex ? copy : "Choose"]]
+            }
+            let template: [String: Any] = ["type": "Column", "node": ["children": dropdowns]]
+            let combined = catalog("CatalogCombinedCollection", template: template)
+            let layout: [String: Any] = ["type": "Column", "node": ["children": [combined]]]
+            let (cost, children) = try decodedAndRenderedColumn(layout, offer: offer)
+            guard case .catalogCombinedCollection(let collection)? = children.first,
+                  case .column(let card)? = collection.children?.first,
+                  let dropdownModels = card.children, dropdownModels.count == 2,
+                  case .catalogDropdown(let first) = dropdownModels[0],
+                  case .catalogDropdown(let second) = dropdownModels[1] else {
+                return XCTFail("Expected two dropdowns in a combined collection")
+            }
+            XCTAssertEqual(first.options.count, 1)
+            XCTAssertEqual(second.options.count, 2)
+            XCTAssertEqual(cost, longCopyIndex == 0 ? 5 : 6)
+        }
+    }
+
+    @available(iOS 15, *)
+    func test_charges_dropdown_copy_when_stacked_template_can_fall_back_to_another_offer() throws {
+        let copy = String(repeating: "Choose an option. ", count: 16)
+        let dropdown: [String: Any] = ["type": "CatalogDropdown", "node": ["a11yLabel": copy]]
+        let template: [String: Any] = ["type": "Column", "node": ["children": [dropdown]]]
+        var firstOffer = catalogOffer(itemCount: 1)
+        firstOffer["creative"] = [String: Any]()
+        var first = try layoutVariantSlot(catalog("CatalogStackedCollection", template: template))
+        first["offer"] = firstOffer
+
+        var secondOffer = catalogOffer(itemCount: 1, dropdownOptionCount: 2)
+        secondOffer["creative"] = [String: Any]()
+        var second = try layoutVariantSlot(catalog("CatalogCombinedCollection", template: column(childCount: 1)))
+        second["offer"] = secondOffer
+        let outer = distribution("OneByOneDistribution")
+        let fixture = try placement("example", slots: [second, first], outerLayout: outer)
+        let response = try decodePlacements([fixture], expandedLayoutCostLimit: 8, dropdownOptionWorkLimit: 3)
+        let config = try XCTUnwrap(response.plugins?.first?.plugin?.config)
+        // One distribution, six slot nodes, and one text unit; option work is tracked separately.
+        XCTAssertEqual(config.expandedLayoutCost, 8)
+        XCTAssertEqual(config.dropdownOptionWork, 3)
+        let rejected = try decodePlacements([fixture], expandedLayoutCostLimit: 7)
+        XCTAssertTrue(rejected.plugins?.isEmpty == true)
+
+        let plugin = try XCTUnwrap(response.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.first)
+        let transformer = LayoutTransformer(layoutPlugin: plugin)
+        guard case .oneByOne(let distribution)? = try transformer.transform(),
+              case .catalogStackedCollection(let collection)? = distribution.children?.last,
+              case .column(let card)? = collection.children?.first,
+              case .catalogDropdown(let dropdown)? = card.children?.first else {
+            return XCTFail("Expected a dropdown inside the stacked collection slot")
+        }
+        // Scoped slot isolation keeps inner stacked dropdowns from reading another slot's combined scope.
+        XCTAssertEqual(dropdown.options.count, 0)
+    }
+
+    @available(iOS 15, *)
+    func test_repeated_stacked_dropdown_charges_only_reachable_fallback_attributes() throws {
+        let copy = String(repeating: "Choose an option. ", count: 16)
+        let dropdown: [String: Any] = ["type": "CatalogDropdown", "node": ["a11yLabel": copy]]
+        let template: [String: Any] = ["type": "Column", "node": ["children": [dropdown]]]
+        var firstOffer = catalogOffer(itemCount: 4)
+        firstOffer["creative"] = [String: Any]()
+        var first = try layoutVariantSlot(catalog("CatalogStackedCollection", template: template))
+        first["offer"] = firstOffer
+
+        struct DropdownCase {
+            let optionCounts: [Int]
+            let expectedCost: Int
+            let expectedWork: Int
+        }
+
+        let outer = distribution("OneByOneDistribution")
+        let cases = [
+            // Outer (1) + stacked structural (9) + combined structural (3) + reachable attribute text units.
+            DropdownCase(optionCounts: [2], expectedCost: 14, expectedWork: 3),
+            DropdownCase(optionCounts: [2, 1, 2], expectedCost: 15, expectedWork: 6),
+            DropdownCase(optionCounts: [4, 2], expectedCost: 15, expectedWork: 8)
+        ]
+        for item in cases {
+            var secondOffer = catalogOffer(itemCount: 1)
+            secondOffer["creative"] = [String: Any]()
+            secondOffer["catalog_item_group"] = catalogGroup(optionCounts: item.optionCounts)
+            var second = try layoutVariantSlot(catalog("CatalogCombinedCollection", template: column(childCount: 1)))
+            second["offer"] = secondOffer
+            let fixture = try placement("example", slots: [second, first], outerLayout: outer)
+
+            let response = try decodePlacements(
+                [fixture], expandedLayoutCostLimit: item.expectedCost, dropdownOptionWorkLimit: item.expectedWork
+            )
+            let config = try XCTUnwrap(response.plugins?.first?.plugin?.config)
+            XCTAssertEqual(config.expandedLayoutCost, item.expectedCost)
+            XCTAssertEqual(config.dropdownOptionWork, item.expectedWork)
+            let rejected = try decodePlacements([fixture], expandedLayoutCostLimit: item.expectedCost - 1)
+            XCTAssertTrue(rejected.plugins?.isEmpty == true)
+            let workRejected = try decodePlacements([fixture], dropdownOptionWorkLimit: item.expectedWork - 1)
+            XCTAssertTrue(workRejected.plugins?.isEmpty == true)
+
+            let plugin = try XCTUnwrap(response.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.first)
+            let transformer = LayoutTransformer(layoutPlugin: plugin)
+            guard case .oneByOne(let distribution)? = try transformer.transform(),
+                  case .catalogStackedCollection(let collection)? = distribution.children?.last,
+                  let cards = collection.children else {
+                return XCTFail("Expected four stacked cards with dropdowns")
+            }
+            let renderedCounts = cards.compactMap { card -> Int? in
+                guard case .column(let column) = card,
+                      case .catalogDropdown(let dropdown)? = column.children?.first else { return nil }
+                return dropdown.options.count
+            }
+            XCTAssertEqual(renderedCounts, [0, 0, 0, 0])
+        }
+    }
+
+    func test_outer_and_offerless_slot_dropdowns_charge_visible_fallback_choices() throws {
+        let dropdown: [String: Any] = ["type": "CatalogDropdown", "node": [String: Any]()]
+        let distributionNode = distribution("OneByOneDistribution")
+        let outerDropdown: [String: Any] = ["type": "Column", "node": ["children": [dropdown, distributionNode]]]
+        let offerlessSlot = try layoutVariantSlot(dropdown)
+        var writer = try layoutVariantSlot(catalog("CatalogCombinedCollection", template: column(childCount: 1)))
+        var offer = catalogOffer(itemCount: 0, dropdownOptionCount: 2)
+        offer["creative"] = [String: Any]()
+        writer["offer"] = offer
+
+        let cases = [
+            (try placement("outer", slots: [writer], outerLayout: outerDropdown), 6, 2),
+            (try placement("slot", slots: [offerlessSlot, writer], outerLayout: distributionNode), 5, 2)
+        ]
+        for (fixture, expectedCost, expectedWork) in cases {
+            let fitting = try decodePlacements(
+                [fixture], expandedLayoutCostLimit: expectedCost, dropdownOptionWorkLimit: expectedWork
+            )
+            XCTAssertEqual(fitting.plugins?.first?.plugin?.config?.expandedLayoutCost, expectedCost)
+            XCTAssertEqual(fitting.plugins?.first?.plugin?.config?.dropdownOptionWork, expectedWork)
+            let rejected = try decodePlacements([fixture], dropdownOptionWorkLimit: expectedWork - 1)
+            XCTAssertTrue(rejected.plugins?.isEmpty == true)
+        }
+    }
+
+    func test_outer_dropdown_does_not_charge_choices_from_a_slot_that_cannot_supply_them() throws {
+        let dropdown: [String: Any] = ["type": "CatalogDropdown", "node": [String: Any]()]
+        let outer: [String: Any] = [
+            "type": "Column", "node": ["children": [dropdown, distribution("OneByOneDistribution")]]
+        ]
+        var offer = catalogOffer(itemCount: 1, dropdownOptionCount: 2)
+        offer["creative"] = [String: Any]()
+        var slot = try layoutVariantSlot(column(childCount: 1))
+        slot["offer"] = offer
+        let fixture = try placement("hidden", slots: [slot], outerLayout: outer)
+
+        let response = try decodePlacements([fixture], expandedLayoutCostLimit: 5)
+        XCTAssertEqual(response.plugins?.first?.plugin?.config?.expandedLayoutCost, 5)
+    }
+
+    func test_fallback_labels_share_the_dropdown_text_allowance() throws {
+        let label = String(repeating: "Size guide. ", count: 10)
+        var firstOffer = catalogOffer(itemCount: 1)
+        firstOffer["creative"] = [String: Any]()
+        var secondOffer = catalogOffer(itemCount: 1)
+        secondOffer["creative"] = [String: Any]()
+        let attribute: [String: Any] = [
+            "label": label, "options": [["label": String(repeating: "é", count: 24)], ["label": "M"]]
+        ]
+        secondOffer["catalog_item_group"] = ["attributes": [attribute]]
+        var second = try layoutVariantSlot(catalog("CatalogCombinedCollection", template: column(childCount: 1)))
+        second["offer"] = secondOffer
+
+        for placeholder in [nil, "Size"] as [String?] {
+            var node = ["a11yLabel": label]
+            node["placeholderValue"] = placeholder
+            let dropdown: [String: Any] = ["type": "CatalogDropdown", "node": node]
+            let template: [String: Any] = ["type": "Column", "node": ["children": [dropdown]]]
+            var first = try layoutVariantSlot(catalog("CatalogStackedCollection", template: template))
+            first["offer"] = firstOffer
+            let fixture = try placement(
+                "example", slots: [first, second], outerLayout: distribution("OneByOneDistribution")
+            )
+            let response = try decodePlacements([fixture])
+            let config = try XCTUnwrap(response.plugins?.first?.plugin?.config)
+            // The attribute label is used only if the dropdown has no authored placeholder.
+            XCTAssertEqual(config.expandedLayoutCost, placeholder == nil ? 8 : 7)
+            XCTAssertEqual(config.dropdownOptionWork, 3)
+        }
+    }
+
+    func test_hidden_stacked_dropdown_keeps_its_structural_charge() throws {
+        let copy = String(repeating: "Choose an option. ", count: 16)
+        let dropdown: [String: Any] = ["type": "CatalogDropdown", "node": ["a11yLabel": copy]]
+        let template: [String: Any] = ["type": "Column", "node": ["children": [dropdown]]]
+        var offer = catalogOffer(itemCount: 1, dropdownOptionCount: 1)
+        offer["creative"] = [String: Any]()
+        var slot = try layoutVariantSlot(catalog("CatalogStackedCollection", template: template))
+        slot["offer"] = offer
+        let fixture = try placement("example", slots: [slot], outerLayout: distribution("OneByOneDistribution"))
+
+        let response = try decodePlacements([fixture], expandedLayoutCostLimit: 4)
+        let config = try XCTUnwrap(response.plugins?.first?.plugin?.config)
+        XCTAssertEqual(config.expandedLayoutCost, 4) // Distribution, collection, template root, dropdown.
+
+        let rejected = try decodePlacements([fixture], expandedLayoutCostLimit: 3)
+        XCTAssertTrue(rejected.plugins?.isEmpty == true)
+    }
+
+    @available(iOS 15, *)
+    func test_placement_budget_shares_growth_between_mapped_and_deferred_copy() throws {
+        let copy = "Choose the standard delivery option for this order."
+        let creativeToken = "%^DATA.creativeCopy.title^%"
+        let deferredToken = "%^DATA.catalogRuntime.title^%"
+        let creative = text("BasicText", creativeToken)
+        let deferred = text("BasicText", deferredToken + " today")
+        let children = [creative, deferred, text("BasicText", "Details")]
+        let layout: [String: Any] = ["type": "Column", "node": ["children": children]]
+        var slot = try layoutVariantSlot(layout)
+        slot["offer"] = ["creative": ["copy": ["title": copy]]]
+        let response = try decodePlacements([
+            placement("example", slots: [slot], outerLayout: distribution("OneByOneDistribution"))
+        ])
+        let plugin = try XCTUnwrap(response.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.first)
+        let textBudget = BNFPlacementTextBudget(limit: copy.utf16.count - creativeToken.utf16.count + 8)
+        let state = LayoutState()
+        state.items[LayoutState.catalogRuntimeDataKey] = ["title": copy]
+        let transformer = LayoutTransformer(layoutPlugin: plugin, layoutState: state, textBudget: textBudget)
+        guard case .oneByOne(let distribution)? = try transformer.transform(),
+              case .column(let column)? = distribution.children?.first,
+              let models = column.children, models.count == children.count,
+              case .basicText(let mapped) = models[0],
+              case .basicText(let reactive) = models[1] else {
+            return XCTFail("Expected mapped and deferred text")
+        }
+        let boundedDeferred = String(copy.prefix(deferredToken.utf16.count + 8)) + " today"
+        XCTAssertEqual(mapped.boundValue, copy)
+        XCTAssertEqual(reactive.boundValue, boundedDeferred)
+        state.items[LayoutState.catalogRuntimeDataKey] = ["title": "Express delivery"]
+        XCTAssertEqual(reactive.boundValue, "Express delivery today")
+        state.items[LayoutState.catalogRuntimeDataKey] = ["title": copy]
+        XCTAssertEqual(reactive.boundValue, boundedDeferred)
+    }
+
+    func test_charges_only_the_first_required_message_for_a_keyed_dropdown() throws {
+        let message = String(repeating: "Choose an option. ", count: 16)
+        func dropdown(key: String, messages: [String]) -> [String: Any] {
+            let validators = messages.map { ["type": "Required", "value": ["message": $0]] as [String: Any] }
+            let field: [String: Any] = ["validationFieldKey": key, "validators": validators]
+            return ["type": "CatalogDropdown", "node": ["validatorFieldConfig": field]]
+        }
+
+        XCTAssertEqual(try variantCost(dropdown(key: "size", messages: [message, message])), 2)
+        XCTAssertEqual(try variantCost(dropdown(key: "size", messages: ["Choose a size.", message])), 1)
+        XCTAssertEqual(try variantCost(dropdown(key: "size", messages: [])), 1)
+        XCTAssertEqual(try variantCost(dropdown(key: "", messages: [message])), 1)
+
+        let template: [String: Any] = ["type": "Column", "node": [
+            "children": [dropdown(key: "size", messages: [message])]
+        ]]
+        let combined = catalog("CatalogCombinedCollection", template: template)
+        XCTAssertEqual(try variantCost(combined, itemCount: 2, dropdownOptionCount: 2), 4)
+        XCTAssertEqual(try variantCost(combined, itemCount: 2), 3) // Scoped offer has no choices.
+        XCTAssertEqual(try variantCost(combined, itemCount: 0, dropdownOptionCount: 2), 3)
+    }
+
+    func test_charges_only_accessible_static_image_alt_text_in_each_layout_walker() throws {
+        let visibility: [Bool?] = [nil, false, true]
+        for hidden in visibility {
+            var node: [String: Any] = [
+                "url": ["light": "https://example.com/badge.png"], "alt": String(repeating: "Product details ", count: 17)
+            ]
+            if let hidden { node["accessibilityHidden"] = hidden }
+            let image: [String: Any] = ["type": "StaticImage", "node": node]
+            let row: [String: Any] = ["type": "Row", "node": ["children": [image]]]
+            let group: [String: Any] = ["type": "AccessibilityGrouped", "node": ["child": row]]
+            let actionRow: [String: Any] = ["type": "Row", "node": ["children": [textLink(children: [image])]]]
+            let textCost = hidden == true ? 0 : 1
+            XCTAssertEqual(try variantCost(image), 1 + textCost)
+            XCTAssertEqual(try variantCost(group), 3 + textCost)
+            XCTAssertEqual(try variantCost(catalog("CatalogCarouselCollection", template: row), itemCount: 1), 5 + textCost)
+            XCTAssertEqual(try variantCost(catalog("CatalogCarouselCollection", template: actionRow), itemCount: 1), 7 + textCost)
+        }
+    }
+
+    func test_charges_slot_text_cost_for_each_distribution() throws {
+        let value = String(repeating: "Details ", count: 33)
+        let slotCost = try variantCost(text("BasicText", value))
+        let children = [text("RichText", value), distribution("OneByOneDistribution"), distribution("CarouselDistribution")]
+        let outer: [String: Any] = ["type": "Column", "node": ["children": children]]
+        let layout = try decoder.decode(LayoutSchemaModel.self, from: JSONSerialization.data(withJSONObject: outer))
+        XCTAssertEqual(try SelectSchemaParsing.expandedLayoutCost(of: layout, slotLayoutCost: slotCost), 9)
+    }
+
+    func test_outer_layout_decoder_charges_text_at_the_default_budget_boundary() throws {
+        let value = String(repeating: "Details ", count: 33)
+        let children = [text("BasicText", value), distribution("OneByOneDistribution")]
+        let outer: [String: Any] = ["type": "Column", "node": ["children": children]]
+        let schema = try JSONSerialization.data(withJSONObject: ["layout": outer])
+        let outerLayoutSchema = try XCTUnwrap(String(bytes: schema, encoding: .utf8))
+        let budget = SelectDecodeLimits.maxExpandedLayoutCost
+
+        func decodeOuterLayout(slotLayoutCost: Int) throws -> OuterLayoutDecodeFixture {
+            let data = try JSONSerialization.data(withJSONObject: [
+                "outer_layout_schema": outerLayoutSchema, "slotLayoutCost": slotLayoutCost
+            ])
+            return try JSONDecoder().decode(OuterLayoutDecodeFixture.self, from: data)
+        }
+
+        // Three outer nodes, one text unit, and a precomputed slot subtotal; no large layout is needed.
+        XCTAssertNotNil(try decodeOuterLayout(slotLayoutCost: budget - 4).layout)
+        XCTAssertThrowsError(try decodeOuterLayout(slotLayoutCost: budget - 3)) {
+            XCTAssertEqual($0 as? SelectDecodeLimits.Exceeded,
+                           .expandedLayoutNodes(count: budget + 1, distributions: 1, limit: budget))
+        }
+    }
+
+    func test_decode_accepts_text_at_the_limit_and_skips_only_the_placement_over_it() throws {
+        let copy = String(repeating: "Product details ", count: 17)
+        let fittingSlot = try layoutVariantSlot(text("BasicText", copy))
+        let overLimitSlot = try layoutVariantSlot(text("BasicText", copy + copy))
+        let outer: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [distribution("OneByOneDistribution"), distribution("CarouselDistribution")]]
+        ]
+        // Three outer nodes plus two copies of the slot: two units per fitting slot, three per larger slot.
+        let response = try decodePlacements([
+            placement("over-limit", slots: [overLimitSlot], outerLayout: outer),
+            placement("at-limit", slots: [fittingSlot], outerLayout: outer)
+        ], expandedLayoutCostLimit: 7)
+
+        XCTAssertEqual(response.rejectedPlacements, [.expandedLayoutNodes(count: 9, distributions: 2, limit: 7)])
+        XCTAssertEqual(response.rejectedPlacements.first?.description,
+                       "9 expanded layout units over 2 distribution nodes, above 7")
+        XCTAssertEqual(response.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.map(\.pluginId), ["at-limit"])
+    }
+
+    func test_decode_ignores_unused_slot_text_but_still_checks_nodes_and_rendered_text() throws {
+        let copy = String(repeating: "Product details ", count: 17)
+        let slot = try layoutVariantSlot(text("BasicText", copy))
+        let slotWithTwoNodes = try layoutVariantSlot(column(childCount: 1))
+        let response = try decodePlacements([
+            placement("no-distribution", slots: [slot]),
+            placement("no-outer-layout", slots: [slot], outerLayout: nil),
+            placement("slot-node-limit", slots: [slotWithTwoNodes]),
+            placement("outer-text-limit", outerLayout: text("BasicText", copy)),
+            placement("used-slot-text-limit", slots: [slot], outerLayout: distribution("GroupedDistribution"))
+        ], expandedLayoutCostLimit: 1)
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["no-distribution", "no-outer-layout"])
+        XCTAssertNotNil(response.plugins?.first?.plugin?.config?.slots.first?.layoutVariant?.layoutVariantSchema)
+        XCTAssertEqual(response.rejectedPlacements, [
+            .expandedLayoutNodes(count: 2, distributions: 0, limit: 1),
+            .expandedLayoutNodes(count: 2, distributions: 0, limit: 1),
+            .expandedLayoutNodes(count: 3, distributions: 1, limit: 1)
+        ])
+    }
+
+    func test_schema_byte_budget_is_shared_by_unused_slots_and_outer_layout() throws {
+        let slotSchema = #"{"type":"BasicText","node":{"value":"Café"}}"#
+        let slot: [String: Any] = ["layout_variant": ["layout_variant_schema": slotSchema]]
+        let baseline = try placement("baseline", slots: [slot])
+        let config = try XCTUnwrap((baseline["plugin"] as? [String: Any])?["config"] as? [String: Any])
+        let outerSchema = try XCTUnwrap(config["outer_layout_schema"] as? String)
+        let byteLimit = slotSchema.utf8.count + outerSchema.utf8.count
+
+        let response = try decodePlacements([
+            placement("over-limit", slots: [slot, slot]),
+            baseline
+        ], layoutSchemaByteLimit: byteLimit)
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["baseline"])
+        XCTAssertEqual(response.rejectedPlacements, [.layoutSchemaBytes(limit: byteLimit)])
+
+        let shortLimit = byteLimit - 1
+        let shortResponse = try decodePlacements([baseline], layoutSchemaByteLimit: shortLimit)
+        XCTAssertEqual(shortResponse.rejectedPlacements, [.layoutSchemaBytes(limit: shortLimit)])
+        XCTAssertEqual(shortResponse.rejectedPlacements.first?.description,
+                       "layout schema JSON over \(shortLimit) bytes in a placement")
+    }
+
+    func test_schema_byte_budget_allows_multi_slot_aggregate_over_single_schema_cap() throws {
+        let paddedText = String(repeating: " ", count: 600)
+        let slotSchema = #"{"type":"BasicText","node":{"value":"Details"}}"# + paddedText
+        let slot: [String: Any] = ["layout_variant": ["layout_variant_schema": slotSchema]]
+        let singleLimit = slotSchema.utf8.count
+        let multiSlot = try placement("multi-slot", slots: [slot, slot, slot])
+        let totalBytes = slotSchema.utf8.count * 3 + 64
+
+        let accepted = try decodePlacements(
+            [multiSlot], layoutSchemaByteLimit: totalBytes, singleLayoutSchemaByteLimit: singleLimit
+        )
+        XCTAssertEqual(accepted.plugins?.compactMap { $0.plugin?.id }, ["multi-slot"])
+        XCTAssertTrue(accepted.rejectedPlacements.isEmpty)
+
+        let singleExceeded = try decodePlacements(
+            [multiSlot], layoutSchemaByteLimit: totalBytes, singleLayoutSchemaByteLimit: singleLimit - 1
+        )
+        XCTAssertEqual(singleExceeded.rejectedPlacements, [.layoutSchemaBytes(limit: singleLimit - 1)])
+
+        let aggregateExceeded = try decodePlacements(
+            [multiSlot], layoutSchemaByteLimit: singleLimit * 2, singleLayoutSchemaByteLimit: singleLimit
+        )
+        XCTAssertEqual(aggregateExceeded.rejectedPlacements, [.layoutSchemaBytes(limit: singleLimit * 2)])
+    }
+
+    func test_schema_byte_budget_runs_before_typed_decoding() throws {
+        let schema = #"{"type":"BasicText","node":{"value":1}}"#
+        let slot: [String: Any] = ["layout_variant": ["layout_variant_schema": schema]]
+        let entry = try placement("example", slots: [slot], outerLayout: nil)
+        let limit = schema.utf8.count - 1
+
+        let response = try decodePlacements([entry], layoutSchemaByteLimit: limit)
+        XCTAssertEqual(response.rejectedPlacements, [.layoutSchemaBytes(limit: limit)])
+        XCTAssertThrowsError(try decodePlacements([entry], layoutSchemaByteLimit: schema.utf8.count)) { error in
+            guard case DecodingError.typeMismatch = error else {
+                return XCTFail("Expected a typed decoding error, got \(error)")
+            }
+        }
+    }
+
+    func test_schema_budget_does_not_hide_an_earlier_slot_decoding_error() throws {
+        let malformed = #"{"type":"BasicText","node":{"value":1}}"#
+        let first: [String: Any] = ["layout_variant": ["layout_variant_schema": malformed]]
+        let second = try layoutVariantSlot(text("BasicText", "Details"))
+        let entry = try placement("example", slots: [first, second], outerLayout: nil)
+
+        XCTAssertThrowsError(try decodePlacements([entry], layoutSchemaByteLimit: malformed.utf8.count)) { error in
+            guard case DecodingError.typeMismatch = error else {
+                return XCTFail("Expected the first slot's decoding error, got \(error)")
+            }
+        }
+    }
+
+    func test_slot_decodes_offer_before_charging_layout_schema_bytes() throws {
+        var slot = try layoutVariantSlot(text("BasicText", "Details"))
+        slot["offer"] = ["creative": false]
+        let entry = try placement("example", slots: [slot], outerLayout: nil)
+
+        XCTAssertThrowsError(try decodePlacements([entry], layoutSchemaByteLimit: 1)) { error in
+            guard case DecodingError.typeMismatch(_, let context) = error else {
+                return XCTFail("Expected the offer's decoding error, got \(error)")
+            }
+            XCTAssertEqual(context.codingPath.last?.stringValue, "creative")
+        }
     }
 
     func test_keeps_session_and_event_data_when_all_placements_are_rejected() throws {
@@ -1057,6 +1863,244 @@ final class SelectResponseTests: XCTestCase {
         // Absent key → nil; present-but-empty array → empty (non-nil) collection.
         XCTAssertNil(absentOffer.catalogItems)
         XCTAssertEqual(emptyOffer.catalogItems?.count, 0)
+    }
+
+    func test_progress_indicator_charges_literal_text_across_pages_and_rejects_overflow() throws {
+        let longIndicator = String(repeating: "a", count: 50_000)
+        let indicator: [String: Any] = ["type": "ProgressIndicator", "node": ["indicator": longIndicator]]
+        let outerLayout: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [indicator, distribution("OneByOneDistribution")]]
+        ]
+        let slots = try (0..<128).map { _ in try layoutVariantSlot(column(childCount: 0)) }
+
+        let response = try decodePlacements([
+            placement("indicator-overflow", slots: slots, outerLayout: outerLayout),
+            placement("within-limit")
+        ])
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["within-limit"])
+        XCTAssertEqual(response.rejectedPlacements.count, 1)
+    }
+
+    func test_progress_indicator_skips_pages_before_start_position() throws {
+        let longIndicator = String(repeating: "a", count: 5_000)
+        let skippedIndicator: [String: Any] = [
+            "type": "ProgressIndicator",
+            "node": ["indicator": longIndicator, "startPosition": 5]
+        ]
+        let outerLayout: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [skippedIndicator, distribution("OneByOneDistribution")]]
+        ]
+        let slots = try (0..<3).map { _ in try layoutVariantSlot(column(childCount: 0)) }
+
+        let response = try decodePlacements(
+            [placement("skipped-indicator", slots: slots, outerLayout: outerLayout)],
+            expandedLayoutCostLimit: 20
+        )
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["skipped-indicator"])
+    }
+
+    func test_data_image_charges_creative_and_accessibility_group_alt_text() throws {
+        let longAlt = String(repeating: "x", count: 1_024)
+        let dataImage: [String: Any] = ["type": "DataImage", "node": ["imageKey": "hero"]]
+        let hiddenDataImage: [String: Any] = [
+            "type": "DataImage",
+            "node": ["imageKey": "hero", "accessibilityHidden": true]
+        ]
+        let groupedRow: [String: Any] = ["type": "Row", "node": ["children": [dataImage]]]
+        let grouped: [String: Any] = ["type": "AccessibilityGrouped", "node": ["child": groupedRow]]
+        let offer: [String: Any] = ["creative": ["images": ["hero": ["alt": longAlt]]]]
+
+        func slotCost(_ layout: [String: Any]) throws -> Int {
+            var slot = try layoutVariantSlot(layout)
+            slot["offer"] = offer
+            let decoded = try decoder.decode(SelectSlot.self, from: JSONSerialization.data(withJSONObject: slot))
+            return try XCTUnwrap(decoded.layoutVariant?.layoutVariantCost)
+        }
+
+        // 1,024 bytes => 3 text units (max(1024 - 1, 0) / 256 = 3).
+        XCTAssertEqual(try slotCost(dataImage), 4)
+        XCTAssertEqual(try slotCost(hiddenDataImage), 1)
+        XCTAssertEqual(try slotCost(grouped), 6)
+    }
+
+    func test_data_image_charges_catalog_alt_text_across_collections() throws {
+        let longAlt = String(repeating: "c", count: 1_024)
+        let dataImage: [String: Any] = ["type": "DataImage", "node": ["imageKey": "thumb"]]
+        let rowTemplate: [String: Any] = ["type": "Row", "node": ["children": [dataImage]]]
+        let stacked = catalog("CatalogStackedCollection", template: rowTemplate)
+        let carousel = catalog("CatalogCarouselCollection", template: rowTemplate)
+        let combined = catalog("CatalogCombinedCollection", template: rowTemplate)
+        let offer: [String: Any] = [
+            "creative": [String: Any](),
+            "catalog_items": [
+                ["images": ["thumb": ["alt": longAlt]]],
+                ["images": ["thumb": ["alt": longAlt]]]
+            ]
+        ]
+
+        func slotCost(_ layout: [String: Any]) throws -> Int {
+            var slot = try layoutVariantSlot(layout)
+            slot["offer"] = offer
+            let decoded = try decoder.decode(SelectSlot.self, from: JSONSerialization.data(withJSONObject: slot))
+            return try XCTUnwrap(decoded.layoutVariant?.layoutVariantCost)
+        }
+
+        // Stacked: 1 collection + 2*1 row + 2*1 image = 5 nodes, plus 2*3 = 6 text units => 11.
+        XCTAssertEqual(try slotCost(stacked), 11)
+        // Carousel: 1 collection + 3*1 row + 3*1 image = 7 nodes, plus 2*3 = 6 text units => 13.
+        XCTAssertEqual(try slotCost(carousel), 13)
+        // Combined: 1 collection + 1 row + 1 image = 3 nodes, plus max(3, 3) = 3 text units => 6.
+        XCTAssertEqual(try slotCost(combined), 6)
+    }
+
+    func test_data_image_carousel_charges_matched_image_alt_text_and_rejects_overflow() throws {
+        let longAlt = String(repeating: "m", count: 10_000)
+        let carousel: [String: Any] = ["type": "DataImageCarousel", "node": ["imageKey": "hero", "duration": 1000]]
+        let outerLayout: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [distribution("OneByOneDistribution")]]
+        ]
+
+        var matchedSlot = try layoutVariantSlot(carousel)
+        matchedSlot["offer"] = [
+            "creative": [
+                "images": [
+                    "hero-1": ["alt": longAlt],
+                    "hero-2": ["alt": longAlt]
+                ]
+            ]
+        ]
+        var unmatchedSlot = try layoutVariantSlot(carousel)
+        unmatchedSlot["offer"] = [
+            "creative": [
+                "images": [
+                    "other-1": ["alt": longAlt],
+                    "other-2": ["alt": longAlt]
+                ]
+            ]
+        ]
+
+        let response = try decodePlacements([
+            placement("matched-overflow", slots: [matchedSlot], outerLayout: outerLayout),
+            placement("unmatched-allowed", slots: [unmatchedSlot], outerLayout: outerLayout)
+        ], expandedLayoutCostLimit: 40)
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["unmatched-allowed"])
+        XCTAssertEqual(response.rejectedPlacements.count, 1)
+    }
+
+    func test_gallery_alt_text_charges_first_catalog_item_and_rejects_overflow() throws {
+        let shortAlt = String(repeating: "a", count: 1_024)
+        let longAlt = String(repeating: "b", count: 2_048)
+        let gallery: [String: Any] = ["type": "CatalogImageGallery", "node": [String: Any]()]
+        let outerLayout: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [distribution("OneByOneDistribution")]]
+        ]
+        let first: [String: Any] = ["images": ["front": ["alt": shortAlt]]]
+        let second: [String: Any] = ["images": ["front": ["alt": longAlt], "side": ["alt": longAlt]]]
+
+        var firstItemSlot = try layoutVariantSlot(gallery)
+        firstItemSlot["offer"] = ["creative": [String: Any](), "catalog_items": [first, second]]
+        var secondItemFirstSlot = try layoutVariantSlot(gallery)
+        secondItemFirstSlot["offer"] = ["creative": [String: Any](), "catalog_items": [second, first]]
+
+        let placements = try [
+            placement("first-item", slots: [firstItemSlot], outerLayout: outerLayout),
+            placement("second-item-first", slots: [secondItemFirstSlot], outerLayout: outerLayout),
+            placement("other")
+        ]
+
+        // Outer (2) + gallery node (1) + max images (2) + first item alt (3) = 8;
+        // when second is first: 2 + 1 + 2 + (7 + 7) = 19.
+        let atFirstLimit = try decodePlacements(placements, expandedLayoutCostLimit: 8)
+        XCTAssertEqual(atFirstLimit.plugins?.compactMap { $0.plugin?.id }, ["first-item", "other"])
+        XCTAssertEqual(
+            atFirstLimit.rejectedPlacements,
+            [.expandedLayoutNodes(count: 19, distributions: 1, limit: 8)]
+        )
+
+        let belowFirstLimit = try decodePlacements(placements, expandedLayoutCostLimit: 7)
+        XCTAssertEqual(belowFirstLimit.plugins?.compactMap { $0.plugin?.id }, ["other"])
+        XCTAssertEqual(
+            belowFirstLimit.rejectedPlacements,
+            [
+                .expandedLayoutNodes(count: 8, distributions: 1, limit: 7),
+                .expandedLayoutNodes(count: 19, distributions: 1, limit: 7)
+            ]
+        )
+
+        let atSecondLimit = try decodePlacements(placements, expandedLayoutCostLimit: 19)
+        XCTAssertEqual(atSecondLimit.plugins?.compactMap { $0.plugin?.id }, ["first-item", "second-item-first", "other"])
+        XCTAssertTrue(atSecondLimit.rejectedPlacements.isEmpty)
+    }
+
+    func test_gallery_alt_text_charges_stacked_totals_and_rejects_overflow() throws {
+        let shortAlt = String(repeating: "a", count: 1_024)
+        let longAlt = String(repeating: "b", count: 2_048)
+        let gallery: [String: Any] = ["type": "CatalogImageGallery", "node": [String: Any]()]
+        let layout = catalog("CatalogStackedCollection", template: ["type": "Column", "node": ["children": [gallery]]])
+        let outerLayout: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [distribution("OneByOneDistribution")]]
+        ]
+        let first: [String: Any] = ["images": ["front": ["alt": shortAlt]]]
+        let second: [String: Any] = ["images": ["front": ["alt": shortAlt], "side": ["alt": longAlt]]]
+
+        var slot = try layoutVariantSlot(layout)
+        slot["offer"] = ["creative": [String: Any](), "catalog_items": [first, second]]
+        let placements = try [
+            placement("stacked", slots: [slot], outerLayout: outerLayout),
+            placement("other")
+        ]
+
+        // Outer (2) + stacked nodes (9) + stacked alt units (3 + 3 + 7 = 13) = 24.
+        let atLimit = try decodePlacements(placements, expandedLayoutCostLimit: 24)
+        XCTAssertEqual(atLimit.plugins?.compactMap { $0.plugin?.id }, ["stacked", "other"])
+        XCTAssertTrue(atLimit.rejectedPlacements.isEmpty)
+
+        let belowLimit = try decodePlacements(placements, expandedLayoutCostLimit: 23)
+        XCTAssertEqual(belowLimit.plugins?.compactMap { $0.plugin?.id }, ["other"])
+        XCTAssertEqual(
+            belowLimit.rejectedPlacements,
+            [.expandedLayoutNodes(count: 24, distributions: 1, limit: 23)]
+        )
+    }
+
+    func test_gallery_alt_text_charges_largest_combined_item_and_rejects_overflow() throws {
+        let shortAlt = String(repeating: "a", count: 1_024)
+        let longAlt = String(repeating: "b", count: 2_048)
+        let gallery: [String: Any] = ["type": "CatalogImageGallery", "node": [String: Any]()]
+        let layout = catalog("CatalogCombinedCollection", template: ["type": "Column", "node": ["children": [gallery]]])
+        let outerLayout: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [distribution("OneByOneDistribution")]]
+        ]
+        let first: [String: Any] = ["images": ["front": ["alt": shortAlt]]]
+        let second: [String: Any] = ["images": ["front": ["alt": shortAlt], "side": ["alt": longAlt]]]
+
+        var slot = try layoutVariantSlot(layout)
+        slot["offer"] = ["creative": [String: Any](), "catalog_items": [first, second]]
+        let placements = try [
+            placement("combined", slots: [slot], outerLayout: outerLayout),
+            placement("other")
+        ]
+
+        // Outer (2) + combined nodes (5) + largest selectable item alt units (max(3, 3 + 7) = 10) = 17.
+        let atLimit = try decodePlacements(placements, expandedLayoutCostLimit: 17)
+        XCTAssertEqual(atLimit.plugins?.compactMap { $0.plugin?.id }, ["combined", "other"])
+        XCTAssertTrue(atLimit.rejectedPlacements.isEmpty)
+
+        let belowLimit = try decodePlacements(placements, expandedLayoutCostLimit: 16)
+        XCTAssertEqual(belowLimit.plugins?.compactMap { $0.plugin?.id }, ["other"])
+        XCTAssertEqual(
+            belowLimit.rejectedPlacements,
+            [.expandedLayoutNodes(count: 17, distributions: 1, limit: 16)]
+        )
     }
 
     func test_many_breakpoint_and_custom_state_distributions_fall_back_to_conservative_progress_budget() throws {
@@ -1136,7 +2180,7 @@ final class SelectResponseTests: XCTestCase {
         ]
         let candidate = try placement(
             "over-budget",
-            slots: Array(repeating: slot, count: 128),
+            slots: Array(repeating: slot, count: 100),
             outerLayout: outer,
             breakpoints: breakpoints
         )
@@ -1185,10 +2229,49 @@ final class SelectResponseTests: XCTestCase {
 
     // MARK: - Fixtures
 
-    private func decodePlacements(_ plugins: [[String: Any]], nodeLimit: Int? = nil) throws -> SelectResponse {
+    private struct OuterLayoutDecodeFixture: Decodable {
+        let layout: OuterLayoutSchemaNetworkModel?
+
+        enum CodingKeys: String, CodingKey {
+            case outerLayoutSchema = "outer_layout_schema"
+            case slotLayoutCost
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            let schema = try container.decode(String.self, forKey: .outerLayoutSchema)
+            let slotLayoutCost = try container.decode(Int.self, forKey: .slotLayoutCost)
+            layout = try SelectSchemaParsing.decodeOuterLayoutSchema(schema, slotLayoutCost: slotLayoutCost)?.schema
+        }
+    }
+
+    private func decodePlacements(
+        _ plugins: [[String: Any]],
+        expandedLayoutCostLimit: Int? = nil,
+        nodeLimit: Int? = nil,
+        dropdownOptionWorkLimit: Int? = nil,
+        layoutSchemaByteLimit: Int? = nil,
+        singleLayoutSchemaByteLimit: Int? = nil
+    ) throws -> SelectResponse {
         let decoder = JSONDecoder()
+        if let expandedLayoutCostLimit {
+            let key = try XCTUnwrap(SelectDecodeLimits.expandedLayoutCostKey)
+            decoder.userInfo[key] = expandedLayoutCostLimit
+        }
         if let nodeLimit {
             decoder.userInfo[try XCTUnwrap(SelectDecodeLimits.expandedLayoutNodeLimitKey)] = nodeLimit
+        }
+        if let dropdownOptionWorkLimit {
+            let key = try XCTUnwrap(SelectDecodeLimits.dropdownOptionWorkKey)
+            decoder.userInfo[key] = dropdownOptionWorkLimit
+        }
+        if let layoutSchemaByteLimit {
+            let key = try XCTUnwrap(SelectDecodeLimits.layoutSchemaBytesKey)
+            decoder.userInfo[key] = layoutSchemaByteLimit
+        }
+        if let singleLayoutSchemaByteLimit {
+            let key = try XCTUnwrap(SelectDecodeLimits.singleLayoutSchemaBytesKey)
+            decoder.userInfo[key] = singleLayoutSchemaByteLimit
         }
         let json: [String: Any] = [
             "session_id": "session-fixture",
@@ -1234,6 +2317,48 @@ final class SelectResponseTests: XCTestCase {
         return ["layout_variant": ["layout_variant_schema": try XCTUnwrap(String(bytes: schema, encoding: .utf8))]]
     }
 
+    private func variantCost(
+        _ layout: [String: Any], itemCount: Int? = nil, hasCreative: Bool = true, dropdownOptionCount: Int? = nil
+    ) throws -> Int {
+        var slot = try layoutVariantSlot(layout)
+        if let itemCount {
+            var offer = catalogOffer(itemCount: itemCount, dropdownOptionCount: dropdownOptionCount)
+            if hasCreative { offer["creative"] = [String: Any]() }
+            slot["offer"] = offer
+        }
+        let decoded = try decoder.decode(SelectSlot.self, from: JSONSerialization.data(withJSONObject: slot))
+        return try XCTUnwrap(decoded.layoutVariant?.layoutVariantCost)
+    }
+
+    private func decodedAndRenderedColumn(
+        _ layout: [String: Any],
+        offer: [String: Any]?
+    ) throws -> (Int, [LayoutSchemaViewModel]) {
+        var slot = try layoutVariantSlot(layout)
+        slot["offer"] = offer
+        let response = try decodePlacements([placement("example", slots: [slot])])
+        let decodedSlot = try XCTUnwrap(response.plugins?.first?.plugin?.config?.slots.first)
+        let variant = try XCTUnwrap(decodedSlot.layoutVariant)
+        let schema = try XCTUnwrap(variant.layoutVariantSchema)
+        let plugin = try XCTUnwrap(response.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.first)
+        let renderedOffer = plugin.slots.first?.offer
+        let transformer = LayoutTransformer(layoutPlugin: plugin)
+        guard case .column(let column) = try transformer.transform(schema, context: .inner(.generic(renderedOffer))) else {
+            throw LayoutTransformerError.InvalidMapping()
+        }
+        return (variant.layoutVariantCost, try XCTUnwrap(column.children))
+    }
+
+    private func text(_ type: String, _ value: String) -> [String: Any] {
+        ["type": type, "node": ["value": value]]
+    }
+
+    private func textLink(children: [[String: Any]], a11yLabel: String? = nil) -> [String: Any] {
+        var node: [String: Any] = ["src": "https://example.com/", "open": "externally", "children": children]
+        if let a11yLabel { node["a11yLabel"] = a11yLabel }
+        return ["type": "StaticLink", "node": node]
+    }
+
     private func column(childCount: Int) -> [String: Any] {
         let leaf: [String: Any] = ["type": "BasicText", "node": ["value": "Example"]]
         return ["type": "Column", "node": ["children": Array(repeating: leaf, count: childCount)]]
@@ -1254,9 +2379,19 @@ final class SelectResponseTests: XCTestCase {
         }
     }
 
-    private func catalogOffer(itemCount: Int, imageCount: Int = 0) -> [String: Any] {
+    private func catalogOffer(itemCount: Int, imageCount: Int = 0, dropdownOptionCount: Int? = nil) -> [String: Any] {
         let images = Dictionary(uniqueKeysWithValues: (0..<imageCount).map { ("image-\($0)", [String: Any]()) })
-        return ["catalog_items": Array(repeating: ["images": images], count: itemCount)]
+        var offer: [String: Any] = ["catalog_items": Array(repeating: ["images": images], count: itemCount)]
+        if let dropdownOptionCount {
+            offer["catalog_item_group"] = catalogGroup(optionCounts: [dropdownOptionCount])
+        }
+        return offer
+    }
+
+    private func catalogGroup(optionCounts: [Int]) -> [String: Any] {
+        ["attributes": optionCounts.map { count in
+            ["options": (0..<count).map { ["label": "Option \($0 + 1)"] }]
+        }]
     }
 
     private func creativeOffer(imageCount: Int) -> [String: Any] {

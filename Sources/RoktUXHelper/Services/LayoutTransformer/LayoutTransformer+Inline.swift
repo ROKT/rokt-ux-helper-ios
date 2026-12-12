@@ -1,6 +1,12 @@
 import Foundation
 import DcuiSchema
 
+struct ResolvedAccessibilityLabel {
+    let text: String
+    // Labels keep the charge after the temporary text model used to resolve them is released.
+    let expansion: BNFPlacementTextBudget.Field?
+}
+
 @available(iOS 15, *)
 extension LayoutTransformer {
     func validateNonInteractiveChildren(_ children: [LayoutSchemaModel]) throws {
@@ -14,11 +20,14 @@ extension LayoutTransformer {
         return try transformChildren(children, context: context)
     }
 
-    func resolveAccessibilityLabel(_ value: String?, context: Context) throws -> String? {
+    func resolveAccessibilityLabel(_ value: String?, context: Context) throws -> ResolvedAccessibilityLabel? {
         guard let value else { return nil }
         let model = try getBasicText(BasicTextModel(styles: nil, value: value), context: context)
-        let label = model.inlineResolvedValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        return label.isEmpty ? nil : label
+        let resolved = model.inlineResolvedValue
+        let label = resolved.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !label.isEmpty else { return nil }
+        model.textExpansion?.retainFinalOutput(label, base: value)
+        return ResolvedAccessibilityLabel(text: label, expansion: model.textExpansion)
     }
 
     func withSchemaValidation<T>(_ operation: () throws -> T) throws -> T {
@@ -40,7 +49,11 @@ extension LayoutTransformer {
 
         func makeText(_ schema: InlineBasicTextModel<WhenPredicate>) throws -> BasicTextViewModel {
             let styles = try SchemaStyleAdapter.inlineText(schema.styles)
-            let model = try getBasicText(BasicTextModel(styles: styles, value: schema.value), context: context)
+            let model = try getBasicText(
+                BasicTextModel(styles: styles, value: schema.value),
+                context: context,
+                rendersInline: true
+            )
             conditions[model.id] = makeConditionalStyle(styles?.conditionalTransitions, context: context) {
                 $0.own.map(BaseStyles.init)
             }
@@ -59,7 +72,7 @@ extension LayoutTransformer {
                     $0.own.map(BaseStyles.init)
                 }
                 return .link(model, label: try link.children.map { try makeText($0.commonText) },
-                             accessibilityLabel: label)
+                             accessibilityLabel: label?.text)
             case .toggleButtonStateTrigger(let toggle):
                 let styles = try SchemaStyleAdapter.inlineToggle(toggle.styles)
                 let label = try resolveAccessibilityLabel(toggle.a11yLabel, context: context)
@@ -69,13 +82,14 @@ extension LayoutTransformer {
                     $0.own.map(BaseStyles.init)
                 }
                 return .toggle(model, label: try toggle.children.map { try makeText($0.commonText) },
-                               accessibilityLabel: label)
+                               accessibilityLabel: label?.text)
             }
         }
+        let label = try resolveAccessibilityLabel(schema.a11yLabel, context: context)
         return InlineContainerViewModel(
             children: children,
             stylingProperties: try StyleTransformer.updatedStyles(styles?.elements?.own, transform: BaseStyles.init),
-            accessibilityLabel: try resolveAccessibilityLabel(schema.a11yLabel, context: context), layoutState: layoutState,
+            accessibilityLabel: label?.text, accessibilityLabelExpansion: label?.expansion, layoutState: layoutState,
             conditionalStyle: makeConditionalStyle(styles?.conditionalTransitions, context: context) {
             $0.own.map(BaseStyles.init) },
             childConditionalStyles: conditions

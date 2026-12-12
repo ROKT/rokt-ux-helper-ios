@@ -475,7 +475,55 @@ enum LightweightHTMLParser {
         return (Tag(name: name.lowercased(), isClosing: isClosing, attributes: attributes), rest.dropFirst())
     }
 
+    static func containsTagOrComment(in text: String, clippedUTF16Ends: Set<Int> = []) -> Bool {
+        var rest = text[...]
+        var offset = 0
+        while let lessThan = rest.firstIndex(of: "<") {
+            let afterLessThan = rest.index(after: lessThan)
+            if !clippedUTF16Ends.isEmpty { offset += rest[..<afterLessThan].utf16.count }
+            rest = rest[afterLessThan...]
+            if rest.isEmpty {
+                if clippedUTF16Ends.contains(offset) { return true }
+                return false
+            }
+            if rest.hasPrefix("!--") { return true }
+            if !clippedUTF16Ends.isEmpty {
+                if rest.hasPrefix("!-"), clippedUTF16Ends.contains(offset + 2) { return true }
+                if rest.first == "!", clippedUTF16Ends.contains(offset + 1) { return true }
+                if rest.first == "/", clippedUTF16Ends.contains(offset + 1) { return true }
+            }
+            let tagStart = rest.first == "/" ? rest.dropFirst() : rest
+            if let first = tagStart.first, first.isASCII, first.isLetter {
+                return true
+            }
+        }
+        return false
+    }
+
     // MARK: - HTML entity decoding
+
+    private static let entityLookahead = 11
+
+    static func containsEntity(in text: String, clippedUTF16Ends: Set<Int> = []) -> Bool {
+        var rest = text[...]
+        var offset = 0
+        while let ampersand = rest.firstIndex(of: "&") {
+            let afterAmpersand = rest.index(after: ampersand)
+            if !clippedUTF16Ends.isEmpty { offset += rest[..<afterAmpersand].utf16.count }
+            rest = rest[afterAmpersand...]
+            let candidate = rest.prefix(entityLookahead)
+            if let semicolon = candidate.firstIndex(of: ";"), resolveEntity(candidate[..<semicolon]) != nil {
+                return true
+            }
+            if !clippedUTF16Ends.isEmpty {
+                let name = candidate.prefix { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "#") }
+                for (index, end) in name.indices.enumerated() where clippedUTF16Ends.contains(offset + index + 1) {
+                    if name.first == "#" || entityPrefixes.contains(String(name[...end])) { return true }
+                }
+            }
+        }
+        return false
+    }
 
     private static func decodeHTMLEntities(_ text: Substring) -> String {
         var result = ""
@@ -486,7 +534,7 @@ enum LightweightHTMLParser {
             rest = rest[rest.index(after: ampersand)...]
             // Names are at most 10 characters. An unresolved `&` is kept as text
             // and scanning resumes right after it, so it cannot hide a later entity.
-            if let semicolon = rest.prefix(11).firstIndex(of: ";"),
+            if let semicolon = rest.prefix(entityLookahead).firstIndex(of: ";"),
                let decoded = resolveEntity(rest[..<semicolon]) {
                 result.append(decoded)
                 rest = rest[rest.index(after: semicolon)...]
@@ -508,6 +556,10 @@ enum LightweightHTMLParser {
             : UInt32(number)
         return codePoint.flatMap { Unicode.Scalar($0) }.map(Character.init)
     }
+
+    private static let entityPrefixes = Set(namedEntities.keys.flatMap { name in
+        name.indices.map { String(name[...$0]) }
+    })
 
     // HTML 4 Latin-1 plus common punctuation. Greek and math symbol names are
     // omitted; add them here if authored copy needs them.

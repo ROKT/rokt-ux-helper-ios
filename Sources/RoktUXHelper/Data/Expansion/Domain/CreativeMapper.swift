@@ -41,15 +41,15 @@ struct CreativeMapper<Extractor: DataExtracting>: SyntaxMapping where Extractor.
             // assumption is that the `value` property will be the mappable value
             // this is where we decide that only creative.responseOptions is allowed for buttons
         case .richText(let textModel):
-            let originalText = textModel.value ?? ""
-
-            let expansion = resolveDataExpansion(originalText, context: context)
-            textModel.updateDataBinding(dataBinding: .value(expansion.text))
-            textModel.reportExpansionTruncation(expansion.truncation)
+            textModel.applyMappedText { originalText, limit in
+                self.resolveDataExpansion(originalText, context: context, maxLength: limit)
+            }
         case .basicText(let textModel):
             let originalText = textModel.value ?? ""
 
-            let expansion = resolveDataExpansion(originalText, context: context)
+            let expansion = textModel.expandMappedText { limit in
+                resolveDataExpansion(originalText, context: context, maxLength: limit)
+            }
             textModel.updateDataBinding(dataBinding: .value(expansion.text))
             textModel.reportExpansionTruncation(expansion.truncation)
         case .progressIndicator(let indicatorModel):
@@ -65,11 +65,13 @@ struct CreativeMapper<Extractor: DataExtracting>: SyntaxMapping where Extractor.
         }
     }
 
-    private func resolveDataExpansion(_ fullText: String, context: CreativeContext) -> BNFExpander.Result {
+    private func resolveDataExpansion(_ fullText: String, context: CreativeContext, maxLength: Int) -> BNFExpander.Result {
         do {
             guard let offerModel = context.offerModel else { throw LayoutTransformerError.InvalidSyntaxMapping() }
             guard let regex = BNFExpander.standardRegex else { return BNFExpander.Result(text: fullText, truncation: nil) }
-            return try BNFExpander.expand(fullText, matching: regex, replaceAfterUnresolvedOverlap: true) { token in
+            return try BNFExpander.expand(
+                fullText, matching: regex, maxLength: maxLength, replaceAfterUnresolvedOverlap: true
+            ) { token in
                 // Only resolve placeholders this mapper owns; leave others (catalog, transactionData,
                 // DATA.catalogRuntime) intact for subsequent mappers / reactive resolution.
                 guard chainBelongsToCreativeMapper(token.chain) else { return nil }

@@ -148,15 +148,34 @@ enum SelectDecodeLimits {
     static let maxSlotCount = 128
     static let maxCatalogItemCount = 128
     static let maxLayoutNodeCount = 4_096
-    /// Every distribution node renders a copy of every slot's layout variant, so this bounds the outer
-    /// layout's nodes plus, for each distribution node, the nodes of all slot layout variants. A slot's
-    /// nodes count its catalog templates at least once and once per catalog item, one node per gallery image,
-    /// and one node per carousel image for each of the carousel's image key alternatives. Progress indicators
-    /// in both layouts count their page views in addition to the indicator node.
-    /// Kept at one schema's cap because the synchronous transform's cost grows faster than its node count.
-    static let maxExpandedLayoutNodeCount = 4_096
+    /// Bounds the outer layout and each distribution's slot layouts, including authored text,
+    /// progress indicator page views, and the structural cost of catalog templates, gallery images,
+    /// and carousel image-key matching.
+    static let maxExpandedLayoutCost = 4_096
+    static let maxExpandedLayoutNodeCount = maxExpandedLayoutCost
+    /// Bounds dropdown option and eligibility work separately from the expanded layout node/text budget.
+    static let maxDropdownOptionWork = 131_072
+    /// Bounds the UTF-8 length of any single outer or slot layout JSON string before typed decoding.
+    static let maxSingleLayoutSchemaBytes = 1_048_576
+    /// Bounds the aggregate UTF-8 length of the outer and slot layout JSON across a placement.
+    static let maxLayoutSchemaBytes = 16_777_216
+    /// Maximum UTF-8 length of a carousel image key or a creative image key it compares against.
+    static let maxImageKeyLength = 256
+
+    static let expandedLayoutCostKey = CodingUserInfoKey(rawValue: "RoktUXHelper.selectExpandedLayoutCost")
     /// An internal decoder may request a stricter limit; the wire response cannot set it.
     static let expandedLayoutNodeLimitKey = CodingUserInfoKey(rawValue: "RoktUXHelper.expandedLayoutNodeLimit")
+    static let dropdownOptionWorkKey = CodingUserInfoKey(rawValue: "RoktUXHelper.selectDropdownOptionWork")
+    static let singleLayoutSchemaBytesKey = CodingUserInfoKey(rawValue: "RoktUXHelper.selectSingleLayoutSchemaBytes")
+    static let layoutSchemaBytesKey = CodingUserInfoKey(rawValue: "RoktUXHelper.selectLayoutSchemaBytes")
+
+    /// Tests can lower the limit to exercise the same decoder with small layouts.
+    static func expandedLayoutCostLimit(from decoder: Decoder) -> Int {
+        if let key = expandedLayoutCostKey, let limit = decoder.userInfo[key] as? Int {
+            return max(1, min(limit, maxExpandedLayoutCost))
+        }
+        return expandedLayoutNodeLimit(for: decoder)
+    }
 
     static func expandedLayoutNodeLimit(for decoder: Decoder) -> Int {
         guard let key = expandedLayoutNodeLimitKey,
@@ -164,15 +183,84 @@ enum SelectDecodeLimits {
         else { return maxExpandedLayoutNodeCount }
         return min(limit, maxExpandedLayoutNodeCount)
     }
-    /// UTF-8 bytes in an image carousel's `imageKey` (with its `|`-separated alternatives) or in a creative
-    /// image key, which the carousel compares by substring.
-    static let maxImageKeyLength = 256
+
+    /// Tests can lower the limit to exercise the same decoder with small catalogs.
+    static func dropdownOptionWorkLimit(from decoder: Decoder) -> Int {
+        guard let key = dropdownOptionWorkKey, let limit = decoder.userInfo[key] as? Int else {
+            return maxDropdownOptionWork
+        }
+        return max(1, min(limit, maxDropdownOptionWork))
+    }
+
+    /// Saturates when accumulating nonnegative costs for slots that may never be rendered.
+    static func expandedCost(_ subtotal: Int, units: Int, weight: Int = 1) -> Int {
+        let (weighted, productOverflow) = units.multipliedReportingOverflow(by: weight)
+        let (cost, sumOverflow) = subtotal.addingReportingOverflow(weighted)
+        return productOverflow || sumOverflow ? Int.max : cost
+    }
+
+    static func addExpandedCost(
+        _ subtotal: Int,
+        units: Int,
+        weight: Int,
+        distributions: Int,
+        limit: Int
+    ) throws -> Int {
+        let cost = expandedCost(subtotal, units: units, weight: weight)
+        guard cost <= limit else {
+            throw Exceeded.expandedLayoutNodes(count: cost, distributions: distributions, limit: limit)
+        }
+        return cost
+    }
+
+    static func addDropdownOptionWork(
+        _ subtotal: Int,
+        units: Int,
+        weight: Int,
+        distributions: Int,
+        limit: Int
+    ) throws -> Int {
+        let work = expandedCost(subtotal, units: units, weight: weight)
+        guard work <= limit else {
+            throw Exceeded.dropdownOptionWork(count: work, distributions: distributions, limit: limit)
+        }
+        return work
+    }
+
+    static func schemaByteBudget(from decoder: Decoder) -> SchemaByteBudget {
+        let requestedTotal = layoutSchemaBytesKey.flatMap { decoder.userInfo[$0] as? Int }
+        let placementLimit = max(1, min(requestedTotal ?? maxLayoutSchemaBytes, maxLayoutSchemaBytes))
+        let requestedSingle = singleLayoutSchemaBytesKey.flatMap { decoder.userInfo[$0] as? Int }
+        let singleCap = min(maxSingleLayoutSchemaBytes, placementLimit)
+        let perSchemaLimit = max(1, min(requestedSingle ?? singleCap, singleCap))
+        return SchemaByteBudget(perSchemaLimit: perSchemaLimit, placementLimit: placementLimit)
+    }
+
+    struct SchemaByteBudget {
+        private let perSchemaLimit: Int
+        private let placementLimit: Int
+        private var remaining: Int
+
+        init(perSchemaLimit: Int, placementLimit: Int) {
+            self.perSchemaLimit = perSchemaLimit
+            self.placementLimit = placementLimit
+            remaining = placementLimit
+        }
+
+        mutating func charge(_ bytes: Int) throws {
+            guard bytes <= perSchemaLimit else { throw Exceeded.layoutSchemaBytes(limit: perSchemaLimit) }
+            guard bytes <= remaining else { throw Exceeded.layoutSchemaBytes(limit: placementLimit) }
+            remaining -= bytes
+        }
+    }
 
     enum Exceeded: Error, Equatable, CustomStringConvertible {
         case slots
         case catalogItems
         case layoutNodes
-        case expandedLayoutNodes(count: Int, distributions: Int, limit: Int = SelectDecodeLimits.maxExpandedLayoutNodeCount)
+        case expandedLayoutNodes(count: Int, distributions: Int, limit: Int = SelectDecodeLimits.maxExpandedLayoutCost)
+        case dropdownOptionWork(count: Int, distributions: Int, limit: Int)
+        case layoutSchemaBytes(limit: Int)
         case imageKey
 
         var description: String {
@@ -185,7 +273,12 @@ enum SelectDecodeLimits {
                 return "a layout schema over \(SelectDecodeLimits.maxLayoutNodeCount) nodes"
             case let .expandedLayoutNodes(count, distributions, limit):
                 let source = distributions > 0 ? " over \(distributions) distribution nodes" : ""
-                return "\(count) expanded layout nodes\(source), above \(limit)"
+                return "\(count) expanded layout units\(source), above \(limit)"
+            case let .dropdownOptionWork(count, distributions, limit):
+                let source = distributions > 0 ? " over \(distributions) distribution nodes" : ""
+                return "\(count) dropdown option work units\(source), above \(limit)"
+            case .layoutSchemaBytes(let limit):
+                return "layout schema JSON over \(limit) bytes in a placement"
             case .imageKey:
                 return "an image carousel with an image key over \(SelectDecodeLimits.maxImageKeyLength) bytes"
             }
@@ -200,6 +293,8 @@ struct SelectPluginConfig: Decodable {
     /// Parsed from the `outer_layout_schema` JSON string into the renderer's typed
     /// schema model. Nullable.
     let outerLayoutSchema: OuterLayoutSchemaNetworkModel?
+    let expandedLayoutCost: Int
+    let dropdownOptionWork: Int
     let token: String?
 
     enum CodingKeys: String, CodingKey {
@@ -211,33 +306,37 @@ struct SelectPluginConfig: Decodable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        var budget = SelectDecodeLimits.schemaByteBudget(from: decoder)
+        var decodedSlots: [SelectSlot] = []
         var slotExpansions: [LayoutExpansion] = []
         // Defaults `slots` to an empty list when the key is absent or null.
         if container.contains(.slots), !(try container.decodeNil(forKey: .slots)) {
             var slotsContainer = try container.nestedUnkeyedContainer(forKey: .slots)
-            var decodedSlots: [SelectSlot] = []
             while !slotsContainer.isAtEnd {
                 guard decodedSlots.count < SelectDecodeLimits.maxSlotCount else {
                     throw SelectDecodeLimits.Exceeded.slots
                 }
-                var slot = try slotsContainer.decode(SelectSlot.self)
+                var slot = try SelectSlot(from: slotsContainer.superDecoder(), budget: &budget)
                 if let expansion = slot.layoutVariant?.layoutExpansion {
                     slotExpansions.append(expansion)
                     slot.layoutVariant?.layoutExpansion = nil
                 }
                 decodedSlots.append(slot)
             }
-            slots = decodedSlots
-        } else {
-            slots = []
         }
+        slots = decodedSlots
         instanceGuid = try container.decodeIfPresent(String.self, forKey: .instanceGuid)
         token = try container.decodeIfPresent(String.self, forKey: .token)
-        let nodeLimit = SelectDecodeLimits.expandedLayoutNodeLimit(for: decoder)
-        outerLayoutSchema = try SelectSchemaParsing.decodeOuterLayoutSchema(from: container,
-                                                                            forKey: .outerLayoutSchema,
-                                                                            slotExpansions: slotExpansions,
-                                                                            nodeLimit: nodeLimit)
+        let outerSchema = try container.decodeIfPresent(String.self, forKey: .outerLayoutSchema)
+        try budget.charge(outerSchema?.utf8.count ?? 0)
+        let outer = try SelectSchemaParsing.decodeOuterLayoutSchema(
+            outerSchema, slots: decodedSlots, slotExpansions: slotExpansions,
+            limit: SelectDecodeLimits.expandedLayoutCostLimit(from: decoder),
+            dropdownWorkLimit: SelectDecodeLimits.dropdownOptionWorkLimit(from: decoder)
+        )
+        outerLayoutSchema = outer?.schema
+        expandedLayoutCost = outer?.cost ?? 0
+        dropdownOptionWork = outer?.dropdownOptionWork ?? 0
     }
 }
 
@@ -256,12 +355,18 @@ struct SelectSlot: Decodable {
     }
 
     init(from decoder: Decoder) throws {
+        var budget = SelectDecodeLimits.schemaByteBudget(from: decoder)
+        try self.init(from: decoder, budget: &budget)
+    }
+
+    init(from decoder: Decoder, budget: inout SelectDecodeLimits.SchemaByteBudget) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         instanceGuid = try container.decodeIfPresent(String.self, forKey: .instanceGuid)
         // Decode the offer first: its catalog items and images decide how far the layout variant expands.
         offer = try container.decodeIfPresent(SelectOffer.self, forKey: .offer)
         if container.contains(.layoutVariant), !(try container.decodeNil(forKey: .layoutVariant)) {
-            layoutVariant = try SelectLayoutVariant(from: container.superDecoder(forKey: .layoutVariant), offer: offer)
+            let layoutDecoder = try container.superDecoder(forKey: .layoutVariant)
+            layoutVariant = try SelectLayoutVariant(from: layoutDecoder, offer: offer, budget: &budget)
         } else {
             layoutVariant = nil
         }
@@ -276,7 +381,31 @@ struct SelectLayoutVariant {
     /// Parsed from the `layout_variant_schema` JSON string into the renderer's
     /// typed `LayoutSchemaModel`. Nullable.
     let layoutVariantSchema: LayoutSchemaModel?
+    /// Expanded cost of `layoutVariantSchema` for the slot's offer, or 0 when it is absent.
+    /// Text contributes to the placement limit only if a distribution renders the slot.
+    var layoutVariantCost: Int {
+        fallbackDropdowns.reduce(baseCost) {
+            $1.addingCost(to: $0, offer: SelectSchemaParsing.DropdownOfferCost.none)
+        }
+    }
+    var hasFallbackDropdowns: Bool { !fallbackDropdowns.isEmpty }
+    let canSetFallbackDropdownOffer: Bool
     var layoutExpansion: LayoutExpansion?
+    private let baseCost: Int
+    private let baseDropdownOptionWork: Int
+    private let fallbackDropdowns: [SelectSchemaParsing.FallbackDropdownText]
+
+    func cost(fallbackOffer: SelectSchemaParsing.FallbackOfferText?) -> Int {
+        fallbackOffer.map { offer in
+            fallbackDropdowns.reduce(baseCost) { $1.addingCost(to: $0, offer: offer) }
+        } ?? baseCost
+    }
+
+    func dropdownOptionWork(fallbackOffer: SelectSchemaParsing.FallbackOfferText?) -> Int {
+        fallbackOffer.map { offer in
+            fallbackDropdowns.reduce(baseDropdownOptionWork) { $1.addingWork(to: $0, offer: offer) }
+        } ?? baseDropdownOptionWork
+    }
 
     enum CodingKeys: String, CodingKey {
         case layoutVariantId = "layout_variant_id"
@@ -284,14 +413,19 @@ struct SelectLayoutVariant {
         case layoutVariantSchema = "layout_variant_schema"
     }
 
-    init(from decoder: Decoder, offer: SelectOffer?) throws {
+    init(from decoder: Decoder, offer: SelectOffer?, budget: inout SelectDecodeLimits.SchemaByteBudget) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         layoutVariantId = try container.decodeIfPresent(String.self, forKey: .layoutVariantId)
         moduleName = try container.decodeIfPresent(String.self, forKey: .moduleName)
-        let variant = try SelectSchemaParsing.decodeLayoutVariantSchema(from: container,
-                                                                        forKey: .layoutVariantSchema,
-                                                                        offer: offer)
+        let schema = try container.decodeIfPresent(String.self, forKey: .layoutVariantSchema)
+        try budget.charge(schema?.utf8.count ?? 0)
+        let limit = SelectDecodeLimits.expandedLayoutCostLimit(from: decoder)
+        let variant = try SelectSchemaParsing.decodeLayoutVariantSchema(schema, offer: offer, limit: limit)
         layoutVariantSchema = variant?.schema
+        baseCost = variant?.cost ?? 0
+        baseDropdownOptionWork = variant?.dropdownOptionWork ?? 0
+        fallbackDropdowns = variant?.fallbackDropdowns ?? []
+        canSetFallbackDropdownOffer = variant?.canSetFallbackDropdownOffer ?? false
         layoutExpansion = variant?.expansion
     }
 }
@@ -375,6 +509,8 @@ struct SelectResponseOption: Decodable, Equatable {
     let url: String?
     let ignoreBranch: Bool?
     let urlBehavior: String?
+
+    var creativeResponseKey: BNFNamespace.CreativeResponseKey { isPositive ? .positive : .negative }
 
     enum CodingKeys: String, CodingKey {
         case id

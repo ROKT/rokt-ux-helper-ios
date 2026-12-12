@@ -17,6 +17,7 @@ class ProgressIndicatorViewModel: Identifiable, Hashable {
     let accessibilityHidden: Bool?
     weak var eventService: EventDiagnosticServicing?
     weak var layoutState: (any LayoutStateRepresenting)?
+    let textBudget: BNFPlacementTextBudget?
     var imageLoader: RoktUXImageLoader? {
         layoutState?.imageLoader
     }
@@ -38,7 +39,8 @@ class ProgressIndicatorViewModel: Identifiable, Hashable {
         startPosition: Int32?,
         accessibilityHidden: Bool?,
         layoutState: any LayoutStateRepresenting,
-        eventService: EventDiagnosticServicing?
+        eventService: EventDiagnosticServicing?,
+        textBudget: BNFPlacementTextBudget? = nil
     ) {
         self.indicator = indicator
 
@@ -50,6 +52,7 @@ class ProgressIndicatorViewModel: Identifiable, Hashable {
         self.accessibilityHidden = accessibilityHidden
         self.layoutState = layoutState
         self.eventService = eventService
+        self.textBudget = textBudget
         self.viewableItems = layoutState.items[LayoutState.viewableItemsKey] as? Binding<Int> ?? .constant(1)
         self.currentIndex = layoutState.items[LayoutState.currentProgressKey] as? Binding<Int> ?? .constant(0)
 

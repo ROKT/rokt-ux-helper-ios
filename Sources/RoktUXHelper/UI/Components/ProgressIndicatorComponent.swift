@@ -178,7 +178,8 @@ struct ProgressIndicatorComponent: View {
                     defaultStyle: style,
                     layoutState: model.layoutState,
                     eventService: model.eventService,
-                    imageLoader: model.imageLoader
+                    imageLoader: model.imageLoader,
+                    textBudget: model.textBudget
                 )
                 RichTextComponent(config: config.updateParent(.row),
                                   model: model,
@@ -214,7 +215,8 @@ struct ProgressIndicatorComponent: View {
         defaultStyle: [IndicatorStyles]?,
         layoutState: (any LayoutStateRepresenting)?,
         eventService: EventDiagnosticServicing?,
-        imageLoader: RoktUXImageLoader?
+        imageLoader: RoktUXImageLoader?,
+        textBudget: BNFPlacementTextBudget?
     ) -> RichTextViewModel {
         let model = RichTextViewModel(
             value: value,
@@ -223,7 +225,8 @@ struct ProgressIndicatorComponent: View {
             openLinks: nil,
             stateDataExpansionClosure: ProgressIndicatorViewModel.performDataExpansion,
             layoutState: layoutState,
-            eventService: eventService
+            eventService: eventService,
+            textBudget: textBudget
         )
 
         model.updateDataBinding(dataBinding: dataBinding)

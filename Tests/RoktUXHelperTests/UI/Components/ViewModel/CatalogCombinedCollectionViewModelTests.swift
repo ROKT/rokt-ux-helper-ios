@@ -107,18 +107,31 @@ final class CatalogCombinedCollectionViewModelTests: XCTestCase {
         XCTAssertEqual(builtIds, ["second"])
     }
 
-    func test_activeCatalogItemDidChange_failedBuildKeepsTheShownItem() {
+    func test_activeCatalogItemDidChange_failedBuildKeepsTheShownItemAndCanRetry() {
+        let first = makeCatalogItem(id: "first")
+        let second = makeCatalogItem(id: "second")
+        let eventService = MockEventService()
+        var canBuild = false
         let sut = CatalogCombinedCollectionViewModel(
             children: [.empty],
             defaultStyle: nil,
             layoutState: MockLayoutState(),
-            ownedItems: [makeCatalogItem(id: "first"), makeCatalogItem(id: "second")],
-            childBuilder: { _ in nil }
+            eventService: eventService,
+            ownedItems: [first, second],
+            childBuilder: { _ in canBuild ? [] : nil }
         )
 
-        XCTAssertFalse(sut.activeCatalogItemDidChange(to: makeCatalogItem(id: "second")))
+        XCTAssertFalse(sut.activeCatalogItemDidChange(to: second))
         XCTAssertEqual(sut.activeCatalogItemId, "first")
         XCTAssertEqual(sut.children, [.empty])
+        XCTAssertEqual(eventService.slotImpressionInstanceGuids, [])
+
+        canBuild = true
+        XCTAssertTrue(sut.activeCatalogItemDidChange(to: second))
+        XCTAssertEqual(sut.activeCatalogItemId, "second")
+        XCTAssertEqual(sut.children, [])
+        XCTAssertFalse(sut.activeCatalogItemDidChange(to: second))
+        XCTAssertEqual(eventService.slotImpressionInstanceGuids, ["instance-second"])
     }
 
     func test_activeCatalogItemDidChange_buildsAndReportsTheOwnedItemForASharedId() {
