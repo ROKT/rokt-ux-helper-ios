@@ -6,7 +6,7 @@ struct ProgressIndicatorComponent: View {
     @SwiftUI.Environment(\.colorScheme) var colorScheme
 
     let config: ComponentConfig
-    let model: ProgressIndicatorViewModel
+    @ObservedObject var model: ProgressIndicatorViewModel
 
     @Binding var parentWidth: CGFloat?
     @Binding var parentHeight: CGFloat?
@@ -161,6 +161,16 @@ struct ProgressIndicatorComponent: View {
     }
 
     func createContainer() -> some View {
+        let authoredMarkupVisibleLength: Int?
+        if model.textBudget != nil,
+           case .value(let text) = model.dataBinding,
+           text.utf8.elementsEqual(model.indicator.utf8),
+           RichTextViewModel.mightContainMarkup(text) {
+            authoredMarkupVisibleLength = LightweightHTMLParser.parse(html: text, baseFont: nil).length
+        } else {
+            authoredMarkupVisibleLength = nil
+        }
+
         return HStack(alignment: rowPerpendicularAxisAlignment(alignItems: containerStyle?.alignItems),
                       spacing: CGFloat(containerStyle?.gap ?? 0)) {
             ForEach((startIndex..<totalPages), id: \.self) { index in
@@ -179,7 +189,9 @@ struct ProgressIndicatorComponent: View {
                     layoutState: model.layoutState,
                     eventService: model.eventService,
                     imageLoader: model.imageLoader,
-                    textBudget: model.textBudget
+                    textBudget: model.textBudget,
+                    parentReservation: model.textExpansion,
+                    authoredMarkupVisibleLength: authoredMarkupVisibleLength
                 )
                 RichTextComponent(config: config.updateParent(.row),
                                   model: model,
@@ -216,7 +228,9 @@ struct ProgressIndicatorComponent: View {
         layoutState: (any LayoutStateRepresenting)?,
         eventService: EventDiagnosticServicing?,
         imageLoader: RoktUXImageLoader?,
-        textBudget: BNFPlacementTextBudget?
+        textBudget: BNFPlacementTextBudget?,
+        parentReservation: BNFPlacementTextBudget.Reservation?,
+        authoredMarkupVisibleLength: Int?
     ) -> RichTextViewModel {
         let model = RichTextViewModel(
             value: value,
@@ -229,7 +243,27 @@ struct ProgressIndicatorComponent: View {
             textBudget: textBudget
         )
 
-        model.updateDataBinding(dataBinding: dataBinding)
+        switch dataBinding {
+        case .value(let text):
+            model.applyMappedText(transferring: parentReservation) { _, limit in
+                if let authoredMarkupVisibleLength {
+                    guard authoredMarkupVisibleLength <= limit else {
+                        return BNFExpander.Result(text: "", truncation: .expandedLength)
+                    }
+                    return BNFExpander.Result(
+                        text: text,
+                        truncation: nil,
+                        chargedLength: authoredMarkupVisibleLength
+                    )
+                }
+                guard BNFExpander.fits(text, maxLength: limit) else {
+                    return BNFExpander.Result(text: "", truncation: .expandedLength)
+                }
+                return BNFExpander.Result(text: text, truncation: nil)
+            }
+        case .state:
+            model.updateDataBinding(dataBinding: dataBinding)
+        }
 
         return model
     }

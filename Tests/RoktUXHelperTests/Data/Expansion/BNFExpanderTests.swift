@@ -473,6 +473,28 @@ final class BNFExpanderTests: XCTestCase {
         XCTAssertEqual(retainedText, "<b>ok</b>")
         XCTAssertEqual(model.boundValue, retainedText)
     }
+
+    func test_fits_checksUTF16LengthAtBoundary() {
+        XCTAssertTrue(BNFExpander.fits("abc", maxLength: 3))
+        XCTAssertTrue(BNFExpander.fits("abc", maxLength: 4))
+        XCTAssertFalse(BNFExpander.fits("abc", maxLength: 2))
+        XCTAssertFalse(BNFExpander.fits("", maxLength: -1))
+        XCTAssertTrue(BNFExpander.fits("", maxLength: 0))
+        // Surrogate pair takes 2 UTF-16 code units.
+        XCTAssertFalse(BNFExpander.fits("😀", maxLength: 1))
+        XCTAssertTrue(BNFExpander.fits("😀", maxLength: 2))
+    }
+
+    func test_clip_boundsValueOnCharacterBoundary() {
+        let within = BNFExpander.clip("abc", baseLength: 1, maxLength: 3)
+        XCTAssertEqual(within, BNFExpander.Result(text: "abc", truncation: nil))
+
+        let clipped = BNFExpander.clip("a😀b", baseLength: 1, maxLength: 2)
+        XCTAssertEqual(clipped, BNFExpander.Result(text: "a", truncation: .expandedLength, clippedUTF16Ends: [1]))
+
+        let authoredBase = BNFExpander.clip("abcdef", baseLength: 6, maxLength: 2)
+        XCTAssertEqual(authoredBase, BNFExpander.Result(text: "abcdef", truncation: nil))
+    }
 }
 
 private final class RecordingDiagnostics: DiagnosticServicing {

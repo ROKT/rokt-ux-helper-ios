@@ -175,6 +175,7 @@ final class BNFPlacementTextBudget {
         func expand(
             base: String,
             replacingDisplays displays: [Reservation] = [],
+            transferring parent: Reservation? = nil,
             currentText: String? = nil,
             _ expand: (Int) -> BNFExpander.Result
         ) -> BNFExpander.Result {
@@ -185,14 +186,24 @@ final class BNFPlacementTextBudget {
             let available = budget.remaining + growth
             let replaced = replaceableDisplays(displays)
             let displayGrowth = replaced.reduce(0) { $0 + $1.growth }
-            let result = expand(lengthLimit(baseLength: baseLength, available: available + displayGrowth))
-            let nextGrowth = max(0, result.text.utf16.count - baseLength)
+            let transferred = replaceable(parent).flatMap { candidate in
+                replaced.contains(where: { $0 === candidate }) ? nil : candidate
+            }
+            let transferredGrowth = transferred?.growth ?? 0
+            let limit = lengthLimit(baseLength: baseLength, available: available + displayGrowth + transferredGrowth)
+            let result = expand(limit)
+            let nextGrowth = max(0, (result.chargedLength ?? result.text.utf16.count) - baseLength)
             // Repeated state notifications must not borrow the charge for a display that stays live.
             if let currentText, result.text.utf8.elementsEqual(currentText.utf8), nextGrowth <= available {
                 budget.setRemaining(available - nextGrowth)
-            } else {
+            } else if result.text.isEmpty, result.truncation == .expandedLength {
+                // Refused expansion does not take over the parent reservation.
                 replaced.forEach { $0.growth = 0 }
                 budget.setRemaining(available + displayGrowth - nextGrowth)
+            } else {
+                replaced.forEach { $0.growth = 0 }
+                transferred?.growth = 0
+                budget.setRemaining(available + displayGrowth + transferredGrowth - nextGrowth)
             }
             growth = nextGrowth
             return result
@@ -271,11 +282,18 @@ enum BNFExpander {
         let text: String
         let truncation: Truncation?
         let clippedUTF16Ends: Set<Int>
+        let chargedLength: Int?
 
-        init(text: String, truncation: Truncation?, clippedUTF16Ends: Set<Int> = []) {
+        init(
+            text: String,
+            truncation: Truncation?,
+            clippedUTF16Ends: Set<Int> = [],
+            chargedLength: Int? = nil
+        ) {
             self.text = text
             self.truncation = truncation
             self.clippedUTF16Ends = clippedUTF16Ends
+            self.chargedLength = chargedLength
         }
     }
 
@@ -366,6 +384,36 @@ enum BNFExpander {
             return storage.substring(with: storage.rangeOfComposedCharacterSequence(at: storage.length - 1))
         })
         return (output, truncation)
+    }
+
+    /// Returns whether `value` is at most `maxLength` UTF-16 code units without scanning past `maxLength`.
+    static func fits(_ value: String, maxLength: Int) -> Bool {
+        guard maxLength >= 0 else { return false }
+        let utf16 = value.utf16
+        guard let bound = utf16.index(utf16.startIndex, offsetBy: maxLength, limitedBy: utf16.endIndex) else {
+            return true
+        }
+        return bound == utf16.endIndex
+    }
+
+    /// Bounds a single resolved value to `max(maxLength, baseLength)` UTF-16 code units on
+    /// character boundaries, scanning at most one lookahead scalar past the limit.
+    static func clip(
+        _ value: String,
+        baseLength: Int,
+        maxLength: Int = BNFExpansionLimits.maxExpandedLength
+    ) -> Result {
+        let limit = max(maxLength, baseLength)
+        guard !fits(value, maxLength: limit) else {
+            return Result(text: value, truncation: nil)
+        }
+        let prefix = replacementPrefix(value, remaining: limit)
+        let clipped = clippedReplacement(
+            prefix.text,
+            maximumLength: min(limit, prefix.usableLength ?? limit),
+            after: ""
+        )
+        return Result(text: clipped, truncation: .expandedLength, clippedUTF16Ends: [clipped.utf16.count])
     }
 
     private static func makePlan(

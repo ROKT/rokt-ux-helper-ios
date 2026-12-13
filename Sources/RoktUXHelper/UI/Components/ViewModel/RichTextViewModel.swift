@@ -31,6 +31,7 @@ class RichTextViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAda
     private var refusedMappingLimit: Int?
     private var retryableMappingBase: String?
     private var retryableMappingSteps: [(String, Int) -> BNFExpander.Result] = []
+    private weak var transferredMappingReservation: BNFPlacementTextBudget.Reservation?
     // this closure performs the STATE-based data expansion (eg. progress indicator component owning a rich text child)
     private var stateDataExpansionClosure: ((String?) -> String?)?
     private weak var eventService: EventDiagnosticServicing?
@@ -98,6 +99,13 @@ class RichTextViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAda
         currentIndex: Int? = nil,
         viewableItems: Int? = nil
     ) {
+        guard !boundValue.isEmpty else {
+            refusedPlainDisplayLimit = nil
+            _ = plainDisplay?.retainDisplay(length: 0, baseLength: 0, replacing: previous)
+            stateReplacedText = ""
+            updateBudgetRefundObserver()
+            return
+        }
         let resolvedBreakpoint = breakpointIndex ?? self.breakpointIndex
         let resolvedIndex = currentIndex ?? self.currentIndex.wrappedValue
         let resolvedViewable = viewableItems ?? self.viewableItems.wrappedValue
@@ -207,6 +215,7 @@ class RichTextViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAda
             refusedMappingLimit = nil
             retryableMappingBase = nil
             retryableMappingSteps = []
+            transferredMappingReservation = nil
         }
         self.dataBinding = dataBinding
         if case .value(let v) = dataBinding {
@@ -279,7 +288,7 @@ class RichTextViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAda
         if let refusedMappingLimit, let base = retryableMappingBase, !retryableMappingSteps.isEmpty,
            let template = textExpansion?.template,
            template.expansionLimit(
-               baseLength: authoredLength, replacingDisplays: displayReservations
+               baseLength: authoredLength, replacingDisplays: retryMappingReservations
            ) > refusedMappingLimit {
             retryMappedText(from: base, steps: retryableMappingSteps)
             return
@@ -305,7 +314,11 @@ class RichTextViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAda
         var remainingSteps: [(String, Int) -> BNFExpander.Result] = []
         for (index, step) in steps.enumerated() {
             var attemptLimit: Int?
-            let expansion = expandMappedText(template: current, replacingDisplays: displayReservations) { limit in
+            let expansion = expandMappedText(
+                template: current,
+                replacingDisplays: displayReservations,
+                transferring: transferredMappingReservation
+            ) { limit in
                 attemptLimit = limit
                 return step(current, limit)
             }
@@ -322,6 +335,7 @@ class RichTextViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAda
         retryableMappingSteps = remainingSteps
         if nextRefusedLimit == nil {
             retryableMappingBase = nil
+            transferredMappingReservation = nil
         }
         updateDataBinding(dataBinding: .value(current), preservingRetryableMapping: nextRefusedLimit != nil)
     }
@@ -347,20 +361,29 @@ class RichTextViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAda
         }
     }
 
-    func applyMappedText(_ expand: @escaping (String, Int) -> BNFExpander.Result) {
+    func applyMappedText(
+        transferring parentReservation: BNFPlacementTextBudget.Reservation? = nil,
+        _ expand: @escaping (String, Int) -> BNFExpander.Result
+    ) {
         if refusedMappingLimit != nil {
+            if let parentReservation { transferredMappingReservation = parentReservation }
             retryableMappingSteps.append(expand)
             return
         }
         let template = currentTemplateText
         var attemptLimit: Int?
-        let expansion = expandMappedText(template: template, replacingDisplays: displayReservations) { limit in
+        let expansion = expandMappedText(
+            template: template,
+            replacingDisplays: displayReservations,
+            transferring: parentReservation
+        ) { limit in
             attemptLimit = limit
             return expand(template, limit)
         }
         if expansion.truncation == .expandedLength, textExpansion != nil, expansion.text.isEmpty {
             retryableMappingBase = template
             retryableMappingSteps = [expand]
+            transferredMappingReservation = parentReservation
             refusedMappingLimit = attemptLimit
         }
         updateDataBinding(dataBinding: .value(expansion.text), preservingRetryableMapping: refusedMappingLimit != nil)
@@ -374,18 +397,26 @@ class RichTextViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAda
     private func expandMappedText(
         template: String,
         replacingDisplays displays: [BNFPlacementTextBudget.Reservation] = [],
+        transferring parentReservation: BNFPlacementTextBudget.Reservation? = nil,
         _ expand: (Int) -> BNFExpander.Result
     ) -> BNFExpander.Result {
         func expandWithoutPartialMarkup(_ limit: Int) -> BNFExpander.Result {
             Self.removePartialMarkup(expand(limit), template: template)
         }
         return textExpansion?.template.expand(
-            base: value ?? "", replacingDisplays: displays, expandWithoutPartialMarkup
+            base: value ?? "",
+            replacingDisplays: displays,
+            transferring: parentReservation,
+            expandWithoutPartialMarkup
         ) ?? expandWithoutPartialMarkup(BNFExpansionLimits.maxExpandedLength)
     }
 
     private var displayReservations: [BNFPlacementTextBudget.Reservation] {
         [attributedDisplay, plainDisplay].compactMap { $0 }
+    }
+
+    private var retryMappingReservations: [BNFPlacementTextBudget.Reservation] {
+        displayReservations + [transferredMappingReservation].compactMap { $0 }
     }
 
     private func applyCatalogRuntimeResolution(to text: String, replacingDisplay: Bool = false) -> String {
@@ -407,14 +438,14 @@ class RichTextViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAda
         return expansion.text
     }
 
-    private static func mightContainMarkup(_ text: String, clippedUTF16Ends: Set<Int> = []) -> Bool {
+    static func mightContainMarkup(_ text: String, clippedUTF16Ends: Set<Int> = []) -> Bool {
         LightweightHTMLParser.containsTagOrComment(in: text, clippedUTF16Ends: clippedUTF16Ends)
             || LightweightHTMLParser.containsEntity(in: text, clippedUTF16Ends: clippedUTF16Ends)
     }
 
     /// A capped substitution can change an href or leave invalid markup. Plain text can
     /// keep the bounded result because there is no markup to interpret.
-    private static func removePartialMarkup(_ expansion: BNFExpander.Result, template: String) -> BNFExpander.Result {
+    static func removePartialMarkup(_ expansion: BNFExpander.Result, template: String) -> BNFExpander.Result {
         let clippedEnds = expansion.clippedUTF16Ends
         guard let truncation = expansion.truncation,
               mightContainMarkup(template) || mightContainMarkup(expansion.text, clippedUTF16Ends: clippedEnds) else {
