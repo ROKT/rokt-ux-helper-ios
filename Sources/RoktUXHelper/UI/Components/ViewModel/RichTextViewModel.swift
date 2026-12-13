@@ -562,9 +562,25 @@ class RichTextViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAda
         }
     }
 
-    func handleURL(_ url: URL) -> OpenURLAction.Result {
-        eventService?.openURL(url: url, type: .init(openLinks), completionHandler: {})
-        return .handled
+    func dispatchLink(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(),
+              !scheme.isEmpty,
+              !["javascript", "data", "file"].contains(scheme) else { return false }
+
+        let isWebScheme = scheme == "http" || scheme == "https"
+        if isWebScheme, url.host?.isEmpty != false { return false }
+
+        let openType: RoktUXOpenURLType
+        if openLinks == .passthrough {
+            openType = .passthrough
+        } else if isWebScheme {
+            openType = .init(openLinks)
+        } else {
+            openType = .externally
+        }
+
+        eventService?.openURL(url: url, type: openType, completionHandler: {})
+        return true
     }
 
     func updateBreakpointLinkIndex(for newSize: CGFloat?) -> Int {

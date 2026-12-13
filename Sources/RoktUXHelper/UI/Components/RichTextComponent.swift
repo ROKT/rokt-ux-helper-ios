@@ -159,6 +159,12 @@ struct RichTextComponent: View {
             .fixedSize(horizontal: false, vertical: true)
             .scaledFont(textStyle: style?.text)
             .tint(Color(hex: style?.text?.textColor?.getAdaptiveColor(colorScheme)))
-            .environment(\.openURL, OpenURLAction(handler: model.handleURL))
+            .environment(\.openURL, Self.linkAction(for: model))
+    }
+
+    static func linkAction(for model: RichTextViewModel) -> OpenURLAction {
+        OpenURLAction { url in
+            model.dispatchLink(url) ? .handled : .discarded
+        }
     }
 }
