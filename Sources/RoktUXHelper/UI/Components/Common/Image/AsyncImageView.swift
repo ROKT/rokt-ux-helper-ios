@@ -174,18 +174,9 @@ struct AsyncImageView: View {
                                    altString: altString,
                                    loader: imageLoader)
             } else {
-                AsyncImage(url: URL(string: imgURL)) { phase in
-                    if let image = phase.image { // valid
-                        image.scaleIfNeeded(scale: scale)
-                    } else if phase.error != nil { // error
-                        let _ = setImageAsInvalid() // swiftlint:disable:this redundant_discardable_let
-                        EmptyView()
-                    } else { // placeholder
-                        EmptyView()
-                    }
-                }
-                .accessibilityLabel(altString)
-                .accessibilityHidden(altString.isEmpty)
+                BoundedRemoteAsyncImage(urlString: imgURL, scale: scale) { isImageValid = false }
+                    .accessibilityLabel(altString)
+                    .accessibilityHidden(altString.isEmpty)
             }
         } else {
             EmptyView()

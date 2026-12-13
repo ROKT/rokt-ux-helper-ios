@@ -2,6 +2,35 @@
 
 This document provides guidance on migrating to newer versions of `rokt-ux-helper-ios`.
 
+## Default remote image loader bounds and HTTPS requirement
+
+When no custom `RoktUXImageLoader` is configured, the default remote image loader now
+requires `https://` URLs (including redirect targets) and enforces resource limits before
+displaying a downloaded image:
+
+- **Scheme:** `https://` only (`http://` URLs are rejected even when the host app permits
+  them through App Transport Security exceptions).
+- **Download size:** 10 MiB maximum per response.
+- **Redirects:** 5 redirects maximum.
+- **Decoded image area:** 16,777,216 pixels maximum (`4096 x 4096` equivalent total area).
+
+Images that violate these limits are not rendered, and standalone image components
+collapse.
+
+### Migration options
+
+- Serve remote images and any redirect targets over `https://` within the 10 MiB download
+  size, 5-redirect, and 16,777,216-pixel area limits.
+- Or configure a host image loader via `RoktUXConfig.Builder().imageLoader(_:)` with a
+  custom `RoktUXImageLoader` implementation if your app requires different transport or
+  sizing behavior.
+
+```swift
+let config = RoktUXConfig.Builder()
+    .imageLoader(customImageLoader)
+    .build()
+```
+
 ## Migrating to the LayoutFailure reason API
 
 `RoktUXEvent.LayoutFailure` now includes `sessionId` and a `reason` so partners can tell

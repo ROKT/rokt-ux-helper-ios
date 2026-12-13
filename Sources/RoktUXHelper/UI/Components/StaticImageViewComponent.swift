@@ -38,7 +38,12 @@ struct StaticImageViewComponent: View {
     @Binding var parentHeight: CGFloat?
     @Binding var styleState: StyleState
 
-    @State private var isImageValid = true
+    @State private var failedImageURL: String?
+
+    private var activeImageURL: String {
+        let url = toThemeUrl(model.url)
+        return (colorScheme == .dark ? url?.dark : url?.light) ?? ""
+    }
 
     let parentOverride: ComponentParentOverride?
     let expandsToContainerOnSelfAlign: Bool
@@ -52,7 +57,14 @@ struct StaticImageViewComponent: View {
     }
 
     var body: some View {
-        if isImageValid && hasUrlForColorScheme() {
+        content.onChange(of: activeImageURL) { url in
+            if failedImageURL != url { failedImageURL = nil }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if !activeImageURL.isEmpty && failedImageURL != activeImageURL {
             build()
                 .applyLayoutModifier(
                     verticalAlignmentProperty: verticalAlignment,
@@ -83,12 +95,15 @@ struct StaticImageViewComponent: View {
     }
 
     func build() -> some View {
-        AsyncImageView(
+        let url = activeImageURL
+        return AsyncImageView(
             imageUrl: toThemeUrl(model.url),
             scale: imageScale,
             alt: model.accessibilityHidden ? nil : model.alt,
             imageLoader: model.imageLoader,
-            isImageValid: $isImageValid
+            isImageValid: Binding(get: { failedImageURL != url }, set: { valid in
+                if !valid { failedImageURL = url }
+            })
         )
     }
 
@@ -97,11 +112,4 @@ struct StaticImageViewComponent: View {
         return ThemeUrl(light: url.light, dark: url.dark ?? url.light)
     }
 
-    func hasUrlForColorScheme() -> Bool {
-        (model.url?.light.isEmpty == false && colorScheme == .light) ||
-        (
-            (model.url?.dark?.isEmpty == false || (model.url?.dark == nil && model.url?.light.isEmpty == false)) &&
-            colorScheme == .dark
-        )
-    }
 }

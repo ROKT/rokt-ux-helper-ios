@@ -79,7 +79,7 @@ final class TestAsyncImageView: XCTestCase {
         XCTAssertFalse(view.isURLBase64Image)
         XCTAssertEqual(view.stringBase64, remoteWithEmbeddedDataURI)
         XCTAssertNil(view.decodedBase64Image)
-        XCTAssertNoThrow(try view.inspect().asyncImage())
+        XCTAssertNoThrow(try view.inspect().find(BoundedRemoteAsyncImage.self))
     }
 
     func test_dataURIWithEmptySubtype_isRejectedAndDoesNotReachLoaders() {
@@ -90,7 +90,7 @@ final class TestAsyncImageView: XCTestCase {
         XCTAssertTrue(viewWithoutLoader.isDataURI)
         XCTAssertFalse(viewWithoutLoader.isURLBase64Image)
         XCTAssertEqual(viewWithoutLoader.stringBase64, "data:image/;base64,iVBORw0KGgo=")
-        XCTAssertThrowsError(try viewWithoutLoader.inspect().asyncImage())
+        XCTAssertThrowsError(try viewWithoutLoader.inspect().find(BoundedRemoteAsyncImage.self))
         XCTAssertThrowsError(try viewWithLoader.inspect().find(ExternalAsyncImage.self))
         XCTAssertTrue(loader.requestedURLs.isEmpty)
     }
@@ -114,7 +114,7 @@ final class TestAsyncImageView: XCTestCase {
             XCTAssertFalse(viewWithoutLoader.isInLimitNonBase64ImageDataURI,
                            "Expected isInLimitNonBase64ImageDataURI to be false for \(uri)")
             XCTAssertThrowsError(try viewWithoutLoader.inspect().find(Base64Image.self))
-            XCTAssertThrowsError(try viewWithoutLoader.inspect().asyncImage())
+            XCTAssertThrowsError(try viewWithoutLoader.inspect().find(BoundedRemoteAsyncImage.self))
             XCTAssertThrowsError(try viewWithLoader.inspect().find(ExternalAsyncImage.self))
             XCTAssertTrue(loader.requestedURLs.isEmpty)
         }
@@ -133,7 +133,7 @@ final class TestAsyncImageView: XCTestCase {
     func test_suffixBeforePrefix_rendersAsARemoteImage() throws {
         let view = sut("https://example.test/a;base64,b#data:image/png")
 
-        XCTAssertNoThrow(try view.inspect().asyncImage())
+        XCTAssertNoThrow(try view.inspect().find(BoundedRemoteAsyncImage.self))
     }
 
     func test_suffixWithoutItsComma_isLeftAlone() {
@@ -142,7 +142,7 @@ final class TestAsyncImageView: XCTestCase {
         XCTAssertTrue(view.isDataURI)
         XCTAssertFalse(view.isURLBase64Image)
         XCTAssertEqual(view.stringBase64, "data:image/png;base64")
-        XCTAssertThrowsError(try view.inspect().asyncImage())
+        XCTAssertThrowsError(try view.inspect().find(BoundedRemoteAsyncImage.self))
     }
 
     // MARK: - Bounded decoding (payload size and pixel dimensions)
@@ -191,7 +191,7 @@ final class TestAsyncImageView: XCTestCase {
         XCTAssertNil(view.decodedBase64Image)
         XCTAssertThrowsError(try view.inspect().find(Base64Image.self))
         XCTAssertThrowsError(try view.inspect().find(ExternalAsyncImage.self))
-        XCTAssertThrowsError(try view.inspect().asyncImage())
+        XCTAssertThrowsError(try view.inspect().find(BoundedRemoteAsyncImage.self))
     }
 
     func test_svgDataURIWithinSizeLimit_withImageLoader_fallsBackToExternalAsyncImage() throws {
@@ -214,7 +214,7 @@ final class TestAsyncImageView: XCTestCase {
         XCTAssertNil(view.decodedBase64Image)
         XCTAssertThrowsError(try view.inspect().find(Base64Image.self))
         XCTAssertThrowsError(try view.inspect().find(ExternalAsyncImage.self))
-        XCTAssertThrowsError(try view.inspect().asyncImage())
+        XCTAssertThrowsError(try view.inspect().find(BoundedRemoteAsyncImage.self))
     }
 
     func test_nonBase64SVGDataURIWithinSizeLimit_withImageLoader_fallsBackToExternalAsyncImage() throws {
@@ -252,7 +252,7 @@ final class TestAsyncImageView: XCTestCase {
             XCTAssertTrue(view.isInLimitNonBase64ImageDataURI)
             XCTAssertThrowsError(try view.inspect().find(Base64Image.self))
             XCTAssertThrowsError(try view.inspect().find(ExternalAsyncImage.self))
-            XCTAssertThrowsError(try view.inspect().asyncImage())
+            XCTAssertThrowsError(try view.inspect().find(BoundedRemoteAsyncImage.self))
 
             let invalidated = expectation(description: "isImageValid updated for \(svgURI)")
             DispatchQueue.main.async {
@@ -283,7 +283,7 @@ final class TestAsyncImageView: XCTestCase {
                            "Expected isInLimitNonBase64ImageDataURI to be false for \(uri.prefix(40))")
             XCTAssertThrowsError(try view.inspect().find(Base64Image.self))
             XCTAssertThrowsError(try view.inspect().find(ExternalAsyncImage.self))
-            XCTAssertThrowsError(try view.inspect().asyncImage())
+            XCTAssertThrowsError(try view.inspect().find(BoundedRemoteAsyncImage.self))
             XCTAssertTrue(loader.requestedURLs.isEmpty)
         }
     }
@@ -310,7 +310,7 @@ final class TestAsyncImageView: XCTestCase {
         XCTAssertNil(view.decodedBase64Image)
         XCTAssertNil(Base64Image.decode(base64String: oversizedPayload))
         XCTAssertThrowsError(try view.inspect().find(Base64Image.self))
-        XCTAssertThrowsError(try view.inspect().asyncImage())
+        XCTAssertThrowsError(try view.inspect().find(BoundedRemoteAsyncImage.self))
         XCTAssertThrowsError(try viewWithLoader.inspect().find(ExternalAsyncImage.self))
         XCTAssertTrue(loader.requestedURLs.isEmpty)
     }
@@ -331,7 +331,7 @@ final class TestAsyncImageView: XCTestCase {
         XCTAssertTrue(view.isURLBase64Image)
         XCTAssertNil(view.decodedBase64Image)
         XCTAssertThrowsError(try view.inspect().find(Base64Image.self))
-        XCTAssertThrowsError(try view.inspect().asyncImage())
+        XCTAssertThrowsError(try view.inspect().find(BoundedRemoteAsyncImage.self))
         XCTAssertThrowsError(try viewWithLoader.inspect().find(ExternalAsyncImage.self))
         XCTAssertTrue(loader.requestedURLs.isEmpty)
     }
@@ -373,6 +373,439 @@ final class TestAsyncImageView: XCTestCase {
         XCTAssertTrue(view.isURLBase64Image)
         XCTAssertNil(view.decodedBase64Image)
         XCTAssertNil(Base64Image.decode(data: pngData))
+    }
+
+    // MARK: - Bounded remote image fetching and decoding
+
+    private final class StubURLProtocol: URLProtocol {
+        static var handler: ((URLRequest) throws -> (HTTPURLResponse, [Data]))?
+
+        override static func canInit(with request: URLRequest) -> Bool { true }
+        override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            guard let handler = Self.handler else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse))
+                return
+            }
+            do {
+                let (response, chunks) = try handler(request)
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                for chunk in chunks {
+                    client?.urlProtocol(self, didLoad: chunk)
+                }
+                client?.urlProtocolDidFinishLoading(self)
+            } catch {
+                client?.urlProtocol(self, didFailWithError: error)
+            }
+        }
+
+        override func stopLoading() {}
+    }
+
+    private func stubSessionConfiguration() -> URLSessionConfiguration {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [StubURLProtocol.self]
+        return config
+    }
+
+    func test_remoteImageFetcher_validPNGWithinBounds_decodesSuccessfully() async throws {
+        let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+        let pngData = try XCTUnwrap(Data(base64Encoded: pngBase64))
+        let url = try XCTUnwrap(URL(string: "https://example.test/valid.png"))
+
+        StubURLProtocol.handler = { _ in
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Length": "\(pngData.count)"]
+            )!
+            return (response, [pngData])
+        }
+
+        let image = try await BoundedRemoteImageFetcher.load(
+            url: url,
+            sessionConfiguration: stubSessionConfiguration()
+        )
+        XCTAssertEqual(image.size, CGSize(width: 1, height: 1))
+    }
+
+    func test_remoteImageFetcher_rejectsNotFound() async throws {
+        let url = try XCTUnwrap(URL(string: "https://example.test/missing.png"))
+        StubURLProtocol.handler = { _ in
+            let response = HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!
+            return (response, [])
+        }
+
+        do {
+            _ = try await BoundedRemoteImageFetcher.load(url: url, sessionConfiguration: stubSessionConfiguration())
+            XCTFail("Expected badStatusCode error")
+        } catch let error as RemoteImageFetchError {
+            XCTAssertEqual(error, .badStatusCode)
+        }
+    }
+
+    func test_remoteImageFetcher_exceedingExpectedContentLength_rejectsWithPayloadTooLarge() async throws {
+        let url = try XCTUnwrap(URL(string: "https://example.test/large-header.png"))
+        StubURLProtocol.handler = { _ in
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Length": "1024"]
+            )!
+            // Keep the body <= maxBytes (512) so only the expectedContentLength check triggers.
+            return (response, [Data(count: 64)])
+        }
+
+        do {
+            _ = try await BoundedRemoteImageFetcher.load(
+                url: url,
+                maxBytes: 512,
+                sessionConfiguration: stubSessionConfiguration()
+            )
+            XCTFail("Expected payloadTooLarge error")
+        } catch let error as RemoteImageFetchError {
+            XCTAssertEqual(error, .payloadTooLarge)
+        }
+    }
+
+    func test_remoteImageFetcher_streamedChunksExceedingLimit_rejectsWithPayloadTooLarge() async throws {
+        let url = try XCTUnwrap(URL(string: "https://example.test/chunked.png"))
+        StubURLProtocol.handler = { _ in
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: nil
+            )!
+            return (response, [Data(count: 300), Data(count: 300)])
+        }
+
+        do {
+            _ = try await BoundedRemoteImageFetcher.load(
+                url: url,
+                maxBytes: 512,
+                sessionConfiguration: stubSessionConfiguration()
+            )
+            XCTFail("Expected payloadTooLarge error")
+        } catch let error as RemoteImageFetchError {
+            XCTAssertEqual(error, .payloadTooLarge)
+        }
+    }
+
+    func test_remoteImageFetcher_exceedingPixelArea_rejectsWithInvalidOrOversizedImage() async throws {
+        let pngData = try makeRemoteTestPNG(width: 2, height: 2)
+        let url = try XCTUnwrap(URL(string: "https://example.test/image.png"))
+
+        StubURLProtocol.handler = { _ in
+            let response = HTTPURLResponse(
+                url: url,
+                statusCode: 200,
+                httpVersion: nil,
+                headerFields: ["Content-Length": "\(pngData.count)"]
+            )!
+            return (response, [pngData])
+        }
+
+        do {
+            _ = try await BoundedRemoteImageFetcher.load(
+                url: url,
+                maxTotalPixels: 3,
+                sessionConfiguration: stubSessionConfiguration()
+            )
+            XCTFail("Expected invalidOrOversizedImage error")
+        } catch let error as RemoteImageFetchError {
+            XCTAssertEqual(error, .invalidOrOversizedImage)
+        }
+    }
+
+    func test_remoteImageFetcher_acceptsWideCreativeWithinPixelArea() async throws {
+        // This creative exceeds the inline dimension and area limits, but fits the remote area limit.
+        let pngData = try makeRemoteTestPNG(width: 4_097, height: 1_025)
+        let url = try XCTUnwrap(URL(string: "https://example.test/wide.png"))
+        StubURLProtocol.handler = { _ in
+            let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+            return (response, [pngData])
+        }
+
+        let image = try await BoundedRemoteImageFetcher.load(url: url, sessionConfiguration: stubSessionConfiguration())
+        XCTAssertEqual(image.cgImage?.width, 4_097)
+        XCTAssertEqual(image.cgImage?.height, 1_025)
+    }
+
+    private func makeRemoteTestPNG(width: Int, height: Int) throws -> Data {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        return try XCTUnwrap(UIGraphicsImageRenderer(size: bounds.size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(bounds)
+        }.pngData())
+    }
+
+    func test_remoteImageFetcher_rejectsNonHTTPSOrMissingHost() async {
+        let urls = [
+            URL(string: "http://example.test/image.png"),
+            URL(fileURLWithPath: "/example.png"),
+            URL(string: "https:/image.png")
+        ]
+        for url in urls {
+            do {
+                _ = try await BoundedRemoteImageFetcher.load(url: url, sessionConfiguration: stubSessionConfiguration())
+                XCTFail("Expected invalidURL error")
+            } catch let error as RemoteImageFetchError {
+                XCTAssertEqual(error, .invalidURL)
+            } catch {
+                XCTFail("Unexpected error: \(error)")
+            }
+        }
+    }
+
+    private final class RedirectURLProtocol: URLProtocol {
+        override static func canInit(with request: URLRequest) -> Bool { true }
+        override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            guard let url = request.url else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            if url.scheme == "http" || url.path == "/excess/6" {
+                XCTFail("The rejected redirect destination must not receive a request")
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+            if url.path == "/6", let png = Data(base64Encoded: pngBase64) {
+                let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil)!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: png)
+                client?.urlProtocolDidFinishLoading(self)
+                return
+            }
+
+            let hop = Int(url.lastPathComponent)
+            let destination = hop.map { url.deletingLastPathComponent().appendingPathComponent(String($0 + 1)) }
+                ?? URL(string: "http://example.test/6")!
+            let redirectRequest = URLRequest(url: destination)
+            let response = HTTPURLResponse(url: url, statusCode: 302, httpVersion: nil,
+                                           headerFields: ["Location": destination.absoluteString])!
+            client?.urlProtocol(self, wasRedirectedTo: redirectRequest, redirectResponse: response)
+        }
+
+        override func stopLoading() {}
+    }
+
+    func test_remoteImageFetcher_followsHTTPSRedirectsWithinLimit() async throws {
+        let url = try XCTUnwrap(URL(string: "https://example.test/1"))
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RedirectURLProtocol.self]
+        let image = try await BoundedRemoteImageFetcher.load(url: url, sessionConfiguration: config)
+        XCTAssertEqual(image.size, CGSize(width: 1, height: 1))
+    }
+
+    func test_remoteImageFetcher_rejectsRedirectDowngradesAndExcessHops() async throws {
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [RedirectURLProtocol.self]
+        for path in ["downgrade", "excess/0"] {
+            let url = try XCTUnwrap(URL(string: "https://example.test/\(path)"))
+            do {
+                _ = try await BoundedRemoteImageFetcher.load(url: url, sessionConfiguration: config)
+                XCTFail("Expected invalidRedirect for \(path)")
+            } catch let error as RemoteImageFetchError {
+                XCTAssertEqual(error, .invalidRedirect)
+            }
+        }
+    }
+
+    func test_remoteImageFetcher_alreadyCancelledTask_throwsCancellationErrorImmediately() async throws {
+        let url = try XCTUnwrap(URL(string: "https://example.test/cancelled.png"))
+        StubURLProtocol.handler = { _ in
+            XCTFail("Already-cancelled task should not start network request")
+            throw URLError(.cancelled)
+        }
+
+        let task = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await BoundedRemoteImageFetcher.load(
+                url: url,
+                sessionConfiguration: stubSessionConfiguration()
+            )
+        }
+
+        do {
+            _ = try await task.value
+            XCTFail("Expected CancellationError")
+        } catch is CancellationError {
+            // Expected
+        }
+    }
+
+    private final class InFlightCancellationURLProtocol: URLProtocol {
+        private static let lock = NSLock()
+        private static var cancelledURLs: Set<URL> = []
+        private static var onStart: ((URL) -> Void)?
+        private static var onStop: ((URL) -> Void)?
+        private static var releaseSignal: DispatchSemaphore?
+        private static var responseData = Data()
+        private var completed = false
+
+        static func configure(
+            responseData: Data,
+            releaseSignal: DispatchSemaphore,
+            onStart: @escaping (URL) -> Void,
+            onStop: @escaping (URL) -> Void
+        ) {
+            lock.lock()
+            defer { lock.unlock() }
+            cancelledURLs = []
+            self.responseData = responseData
+            self.releaseSignal = releaseSignal
+            self.onStart = onStart
+            self.onStop = onStop
+        }
+
+        static func reset() {
+            lock.lock()
+            defer { lock.unlock() }
+            cancelledURLs = []
+            onStart = nil
+            onStop = nil
+            releaseSignal = nil
+            responseData = Data()
+        }
+
+        static func wasCancelled(_ url: URL) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return cancelledURLs.contains(url)
+        }
+
+        override static func canInit(with request: URLRequest) -> Bool { true }
+        override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            guard let url = request.url else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            Self.lock.lock()
+            let startCallback = Self.onStart
+            let signal = Self.releaseSignal
+            let data = Self.responseData
+            Self.lock.unlock()
+
+            startCallback?(url)
+
+            if url.path == "/keep-me.png" {
+                DispatchQueue.global().async {
+                    _ = signal?.wait(timeout: .now() + 5)
+                    Self.lock.lock()
+                    let isCompleted = self.completed
+                    self.completed = true
+                    Self.lock.unlock()
+                    guard !isCompleted else { return }
+                    let response = HTTPURLResponse(
+                        url: url,
+                        statusCode: 200,
+                        httpVersion: nil,
+                        headerFields: ["Content-Length": "\(data.count)"]
+                    )!
+                    self.client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                    self.client?.urlProtocol(self, didLoad: data)
+                    self.client?.urlProtocolDidFinishLoading(self)
+                }
+            }
+        }
+
+        override func stopLoading() {
+            guard let url = request.url else { return }
+            Self.lock.lock()
+            let wasCompleted = completed
+            completed = true
+            if !wasCompleted {
+                Self.cancelledURLs.insert(url)
+            }
+            let stopCallback = Self.onStop
+            Self.lock.unlock()
+            if !wasCompleted {
+                stopCallback?(url)
+            }
+        }
+    }
+
+    func test_remoteImageSession_inFlightCancellation_doesNotCancelOtherTransferOrRetainTransfer() async throws {
+        let cancelURL = try XCTUnwrap(URL(string: "https://example.test/cancel-me.png"))
+        let keepURL = try XCTUnwrap(URL(string: "https://example.test/keep-me.png"))
+        let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+        let expectedData = try XCTUnwrap(Data(base64Encoded: pngBase64))
+
+        let cancelStarted = expectation(description: "Cancelled transfer started")
+        let keepStarted = expectation(description: "Concurrent transfer started")
+        let cancelStopped = expectation(description: "Cancelled transfer stopped")
+        let releaseKeep = DispatchSemaphore(value: 0)
+
+        InFlightCancellationURLProtocol.configure(
+            responseData: expectedData,
+            releaseSignal: releaseKeep,
+            onStart: { url in
+                if url == cancelURL { cancelStarted.fulfill() }
+                if url == keepURL { keepStarted.fulfill() }
+            },
+            onStop: { url in
+                if url == cancelURL { cancelStopped.fulfill() }
+            }
+        )
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [InFlightCancellationURLProtocol.self]
+        let session = RemoteImageSession(configuration: config)
+        defer {
+            releaseKeep.signal()
+            session.invalidate()
+            InFlightCancellationURLProtocol.reset()
+        }
+
+        let cancelFinished = expectation(description: "Cancelled transfer finished")
+        let cancelledTask = Task<Result<Data, Error>, Never> {
+            defer { cancelFinished.fulfill() }
+            do {
+                return .success(try await session.fetch(url: cancelURL, maxBytes: 1_024))
+            } catch {
+                return .failure(error)
+            }
+        }
+        let concurrentTask = Task {
+            try await session.fetch(url: keepURL, maxBytes: 1_024)
+        }
+
+        await fulfillment(of: [cancelStarted, keepStarted], timeout: 5)
+        XCTAssertEqual(session.activeTransferCount(), 2)
+
+        cancelledTask.cancel()
+        let cancelResult = await XCTWaiter.fulfillment(of: [cancelFinished], timeout: 5)
+        guard cancelResult == .completed else {
+            XCTFail("Expected cancelled transfer to finish within timeout")
+            return
+        }
+        switch await cancelledTask.value {
+        case .success:
+            XCTFail("Expected CancellationError")
+        case .failure(let error):
+            XCTAssertTrue(error is CancellationError, "Expected CancellationError, got \(error)")
+        }
+
+        await fulfillment(of: [cancelStopped], timeout: 5)
+        XCTAssertTrue(InFlightCancellationURLProtocol.wasCancelled(cancelURL))
+        XCTAssertFalse(InFlightCancellationURLProtocol.wasCancelled(keepURL))
+        XCTAssertEqual(session.activeTransferCount(), 1)
+
+        releaseKeep.signal()
+        let concurrentData = try await concurrentTask.value
+        XCTAssertEqual(concurrentData, expectedData)
+        XCTAssertEqual(session.activeTransferCount(), 0)
     }
 
     // MARK: - Pre-decoding and caching

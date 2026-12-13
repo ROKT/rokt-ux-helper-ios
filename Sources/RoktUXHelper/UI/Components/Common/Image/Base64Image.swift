@@ -104,8 +104,22 @@ struct Base64Image: View {
     }
 
     static func decodeResult(data: Data) -> DecodeResult {
+        decodeResult(
+            data: data,
+            maxBytes: maxBase64PayloadBytes,
+            maxPixelDimension: maxPixelDimension,
+            maxTotalPixels: maxTotalPixels
+        )
+    }
+
+    static func decodeResult(
+        data: Data,
+        maxBytes: Int,
+        maxPixelDimension: Int? = maxPixelDimension,
+        maxTotalPixels: Int = maxTotalPixels
+    ) -> DecodeResult {
         guard !data.isEmpty,
-              data.count <= maxBase64PayloadBytes
+              data.count <= maxBytes
         else {
             return .rejected
         }
@@ -125,19 +139,14 @@ struct Base64Image: View {
                   0,
                   sourceOptions as CFDictionary
               ) as? [CFString: Any],
-              let widthNumber = properties[kCGImagePropertyPixelWidth] as? NSNumber,
-              let heightNumber = properties[kCGImagePropertyPixelHeight] as? NSNumber
-        else {
-            return .rejected
-        }
-
-        let pixelWidth = widthNumber.intValue
-        let pixelHeight = heightNumber.intValue
-        guard pixelWidth > 0,
-              pixelHeight > 0,
-              pixelWidth <= maxPixelDimension,
-              pixelHeight <= maxPixelDimension,
-              pixelWidth * pixelHeight <= maxTotalPixels
+              let pixelWidth = properties[kCGImagePropertyPixelWidth] as? Int,
+              let pixelHeight = properties[kCGImagePropertyPixelHeight] as? Int,
+              isWithinPixelLimits(
+                  width: pixelWidth,
+                  height: pixelHeight,
+                  maxDimension: maxPixelDimension,
+                  maxArea: maxTotalPixels
+              )
         else {
             return .rejected
         }
@@ -147,16 +156,24 @@ struct Base64Image: View {
             kCGImageSourceShouldCacheImmediately: false
         ]
         guard let cgImage = CGImageSourceCreateImageAtIndex(imageSource, 0, decodeOptions as CFDictionary),
-              cgImage.width > 0,
-              cgImage.height > 0,
-              cgImage.width <= maxPixelDimension,
-              cgImage.height <= maxPixelDimension,
-              cgImage.width * cgImage.height <= maxTotalPixels
+              isWithinPixelLimits(
+                  width: cgImage.width,
+                  height: cgImage.height,
+                  maxDimension: maxPixelDimension,
+                  maxArea: maxTotalPixels
+              )
         else {
             return .rejected
         }
 
         return .decoded(UIImage(cgImage: cgImage, scale: 1.0, orientation: imageOrientation(from: properties)))
+    }
+
+    /// Divide rather than multiply so unchecked header dimensions cannot overflow.
+    private static func isWithinPixelLimits(width: Int, height: Int, maxDimension: Int?, maxArea: Int) -> Bool {
+        guard width > 0, height > 0, width <= maxArea/height else { return false }
+        guard let maxDimension else { return true }
+        return width <= maxDimension && height <= maxDimension
     }
 
     private static func imageOrientation(from properties: [CFString: Any]) -> UIImage.Orientation {

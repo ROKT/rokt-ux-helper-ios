@@ -33,7 +33,7 @@ final class TestStaticImageComponent: XCTestCase {
         let padding = try imageView.padding()
         XCTAssertEqual(padding, EdgeInsets(top: 18.0, leading: 24.0, bottom: 0.0, trailing: 24.0))
 
-        let image = try imageView.asyncImage()
+        let image = try imageView.find(BoundedRemoteAsyncImage.self)
 
         XCTAssertEqual(try image.accessibilityLabel().string(), "")
         XCTAssertEqual(try image.accessibilityHidden(), true)
@@ -67,7 +67,7 @@ final class TestStaticImageComponent: XCTestCase {
             .actualView()
             .inspect()
             .find(AsyncImageView.self)
-            .asyncImage()
+            .find(BoundedRemoteAsyncImage.self)
 
         XCTAssertEqual(try image.accessibilityLabel().string(), "image")
         XCTAssertEqual(try image.accessibilityHidden(), false)
@@ -92,7 +92,7 @@ final class TestStaticImageComponent: XCTestCase {
             .actualView()
             .inspect()
             .find(AsyncImageView.self)
-            .asyncImage()
+            .find(BoundedRemoteAsyncImage.self)
 
         XCTAssertEqual(try image.accessibilityLabel().string(), "")
         XCTAssertEqual(try image.accessibilityHidden(), true)
@@ -130,6 +130,164 @@ final class TestStaticImageComponent: XCTestCase {
 
     func test_staticImageDefaultWidth_usesFitWidthForCropScale() throws {
         XCTAssertEqual(try get_static_image_component(for: .crop).defaultWidth, .fitWidth)
+    }
+
+    @MainActor
+    func test_staticImage_recoversAfterLightFailureWhenSwitchingToDifferentDarkURL() {
+        let validDarkPNG =
+            "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII="
+        let model = StaticImageViewModel(
+            url: StaticImageUrl(
+                light: "http://example.test/invalid-light.png",
+                dark: validDarkPNG
+            ),
+            alt: "",
+            stylingProperties: [
+                BasicStateStylingBlock<BaseStyles>(
+                    default: BaseStyles(spacing: SpacingStylingProperties(padding: "10", margin: nil, offset: nil)),
+                    pressed: nil,
+                    hovered: nil,
+                    focussed: nil,
+                    disabled: nil
+                )
+            ],
+            layoutState: nil
+        )
+
+        let theme = StaticImageThemeHarness()
+        let screenSize = GlobalScreenSize()
+        screenSize.width = 200
+        screenSize.height = 200
+
+        var latestSize = CGSize(width: -1, height: -1)
+        let root = StaticImageThemeHost(
+            theme: theme,
+            globalScreenSize: screenSize,
+            onSchemeRendered: { _ in },
+            onSizeChange: { latestSize = $0 },
+            content: {
+                StaticImageViewComponent(
+                    config: ComponentConfig(parent: .column, position: 0),
+                    model: model,
+                    parentWidth: .constant(200),
+                    parentHeight: .constant(nil),
+                    styleState: .constant(.default),
+                    parentOverride: nil,
+                    expandsToContainerOnSelfAlign: false
+                )
+            }
+        )
+
+        let host = UIHostingController(rootView: root)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.layoutIfNeeded()
+
+        let collapsed = expectation(for: NSPredicate { _, _ in
+            window.layoutIfNeeded()
+            return latestSize == .zero
+        }, evaluatedWith: nil)
+        wait(for: [collapsed], timeout: 3)
+
+        theme.colorScheme = .dark
+
+        // Padding ("10") alone yields a 20x20 container; require larger dimensions to prove the dark image rendered.
+        let paddingOnlyWidth: CGFloat = 20
+        let paddingOnlyHeight: CGFloat = 20
+        let recovered = expectation(for: NSPredicate { _, _ in
+            window.layoutIfNeeded()
+            return latestSize.width > paddingOnlyWidth && latestSize.height > paddingOnlyHeight
+        }, evaluatedWith: nil)
+        wait(for: [recovered], timeout: 3)
+    }
+
+    @MainActor
+    func test_staticImage_sameFailedURLAcrossThemes_staysCollapsed() {
+        let failedURL = "http://example.test/invalid-shared.png"
+        let model = StaticImageViewModel(
+            url: StaticImageUrl(light: failedURL, dark: nil),
+            alt: "",
+            stylingProperties: [
+                BasicStateStylingBlock<BaseStyles>(
+                    default: BaseStyles(spacing: SpacingStylingProperties(padding: "10", margin: nil, offset: nil)),
+                    pressed: nil,
+                    hovered: nil,
+                    focussed: nil,
+                    disabled: nil
+                )
+            ],
+            layoutState: nil
+        )
+
+        let theme = StaticImageThemeHarness()
+        let screenSize = GlobalScreenSize()
+        screenSize.width = 200
+        screenSize.height = 200
+
+        var latestSize = CGSize(width: -1, height: -1)
+        var checkingDark = false
+        var darkRendered = false
+        var maxSizeAfterDark = CGSize.zero
+        let darkSchemeApplied = expectation(description: "Dark color scheme rendered")
+
+        let root = StaticImageThemeHost(
+            theme: theme,
+            globalScreenSize: screenSize,
+            onSchemeRendered: { scheme in
+                if scheme == .dark && !darkRendered {
+                    darkRendered = true
+                    darkSchemeApplied.fulfill()
+                }
+            },
+            onSizeChange: { size in
+                latestSize = size
+                if checkingDark {
+                    maxSizeAfterDark.width = max(maxSizeAfterDark.width, size.width)
+                    maxSizeAfterDark.height = max(maxSizeAfterDark.height, size.height)
+                }
+            },
+            content: {
+                StaticImageViewComponent(
+                    config: ComponentConfig(parent: .column, position: 0),
+                    model: model,
+                    parentWidth: .constant(200),
+                    parentHeight: .constant(nil),
+                    styleState: .constant(.default),
+                    parentOverride: nil,
+                    expandsToContainerOnSelfAlign: false
+                )
+            }
+        )
+
+        let host = UIHostingController(rootView: root)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 200))
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.layoutIfNeeded()
+
+        let collapsed = expectation(for: NSPredicate { _, _ in
+            window.layoutIfNeeded()
+            return latestSize == .zero
+        }, evaluatedWith: nil)
+        wait(for: [collapsed], timeout: 3)
+
+        checkingDark = true
+        theme.colorScheme = .dark
+        wait(for: [darkSchemeApplied], timeout: 3)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+        window.layoutIfNeeded()
+
+        XCTAssertEqual(latestSize, .zero)
+        XCTAssertEqual(maxSizeAfterDark, .zero)
     }
 
     func get_model(_ layoutName: LayoutName) throws -> StaticImageViewModel {
@@ -195,5 +353,38 @@ final class TestStaticImageComponent: XCTestCase {
             ],
             layoutState: nil
         )
+    }
+}
+
+private final class StaticImageThemeHarness: ObservableObject {
+    @Published var colorScheme: ColorScheme = .light
+}
+
+@available(iOS 15.0, *)
+private struct StaticImageThemeHost<Content: View>: View {
+    @ObservedObject var theme: StaticImageThemeHarness
+    let globalScreenSize: GlobalScreenSize
+    let onSchemeRendered: (ColorScheme) -> Void
+    let onSizeChange: (CGSize) -> Void
+    let content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                content()
+            }
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { onSizeChange(proxy.size) }
+                        .onChange(of: proxy.size) { onSizeChange($0) }
+                }
+            )
+            Color.clear
+                .frame(width: 1, height: 1)
+                .onChange(of: theme.colorScheme) { onSchemeRendered($0) }
+        }
+        .environment(\.colorScheme, theme.colorScheme)
+        .environmentObject(globalScreenSize)
     }
 }

@@ -38,7 +38,11 @@ struct DataImageViewComponent: View {
     @Binding var parentHeight: CGFloat?
     @Binding var styleState: StyleState
 
-    @State private var isImageValid = true
+    @State private var failedImageURL: String?
+
+    private var activeImageURL: String {
+        (colorScheme == .dark ? model.image?.dark : model.image?.light) ?? ""
+    }
 
     let parentOverride: ComponentParentOverride?
 
@@ -53,9 +57,16 @@ struct DataImageViewComponent: View {
     }
 
     var body: some View {
-        if !isImageValid || !hasUrlForColorScheme() {
+        content.onChange(of: activeImageURL) { url in
+            if failedImageURL != url { failedImageURL = nil }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if activeImageURL.isEmpty || failedImageURL == activeImageURL {
             EmptyView()
-        } else if isImageValid && hasUrlForColorScheme() {
+        } else {
             build()
                 .applyLayoutModifier(
                     verticalAlignmentProperty: verticalAlignment,
@@ -85,16 +96,15 @@ struct DataImageViewComponent: View {
     }
 
     func build() -> some View {
-        AsyncImageView(imageUrl: ThemeUrl(light: model.image?.light ?? "",
-                                          dark: model.image?.dark ?? ""),
-                       scale: imageScale,
-                       alt: model.accessibilityHidden ? nil : model.image?.accessibilityAltText,
-                       imageLoader: model.imageLoader,
-                       isImageValid: $isImageValid)
-    }
-
-    func hasUrlForColorScheme() -> Bool {
-        return (model.image?.light?.isEmpty == false && colorScheme == .light)
-        || (model.image?.dark?.isEmpty == false && colorScheme == .dark)
+        let url = activeImageURL
+        return AsyncImageView(
+            imageUrl: ThemeUrl(light: model.image?.light ?? "", dark: model.image?.dark ?? ""),
+            scale: imageScale,
+            alt: model.accessibilityHidden ? nil : model.image?.accessibilityAltText,
+            imageLoader: model.imageLoader,
+            isImageValid: Binding(get: { failedImageURL != url }, set: { valid in
+                if !valid { failedImageURL = url }
+            })
+        )
     }
 }
