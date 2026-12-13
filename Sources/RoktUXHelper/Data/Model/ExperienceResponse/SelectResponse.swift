@@ -150,7 +150,7 @@ enum SelectDecodeLimits {
     static let maxLayoutNodeCount = 4_096
     /// Bounds the outer layout and each distribution's slot layouts, including authored text,
     /// progress indicator page views, and the structural cost of catalog templates, gallery images,
-    /// and carousel image-key matching.
+    /// and image-key matching.
     static let maxExpandedLayoutCost = 4_096
     static let maxExpandedLayoutNodeCount = maxExpandedLayoutCost
     /// Bounds dropdown option and eligibility work separately from the expanded layout node/text budget.
@@ -159,8 +159,10 @@ enum SelectDecodeLimits {
     static let maxSingleLayoutSchemaBytes = 1_048_576
     /// Bounds the aggregate UTF-8 length of the outer and slot layout JSON across a placement.
     static let maxLayoutSchemaBytes = 16_777_216
-    /// Maximum UTF-8 length of a carousel image key or a creative image key it compares against.
+    /// Maximum UTF-8 length of an image node's image key or a creative image key a carousel compares against.
     static let maxImageKeyLength = 256
+    /// Bounds aggregate decode-time DataImage catalog key lookups across a placement.
+    static let maxImageKeyLookupWork = 16_384
 
     static let expandedLayoutCostKey = CodingUserInfoKey(rawValue: "RoktUXHelper.selectExpandedLayoutCost")
     /// An internal decoder may request a stricter limit; the wire response cannot set it.
@@ -240,17 +242,32 @@ enum SelectDecodeLimits {
         private let perSchemaLimit: Int
         private let placementLimit: Int
         private var remaining: Int
+        let imageKeyLookupLimit: Int
+        private(set) var remainingImageKeyLookups: Int
 
-        init(perSchemaLimit: Int, placementLimit: Int) {
+        init(
+            perSchemaLimit: Int,
+            placementLimit: Int,
+            imageKeyLookupLimit: Int = SelectDecodeLimits.maxImageKeyLookupWork
+        ) {
             self.perSchemaLimit = perSchemaLimit
             self.placementLimit = placementLimit
             remaining = placementLimit
+            self.imageKeyLookupLimit = imageKeyLookupLimit
+            remainingImageKeyLookups = imageKeyLookupLimit
         }
 
         mutating func charge(_ bytes: Int) throws {
             guard bytes <= perSchemaLimit else { throw Exceeded.layoutSchemaBytes(limit: perSchemaLimit) }
             guard bytes <= remaining else { throw Exceeded.layoutSchemaBytes(limit: placementLimit) }
             remaining -= bytes
+        }
+
+        mutating func chargeImageKeyLookups(_ count: Int) throws {
+            guard count <= remainingImageKeyLookups else {
+                throw Exceeded.imageKeyLookupWork(limit: imageKeyLookupLimit)
+            }
+            remainingImageKeyLookups -= count
         }
     }
 
@@ -262,6 +279,7 @@ enum SelectDecodeLimits {
         case dropdownOptionWork(count: Int, distributions: Int, limit: Int)
         case layoutSchemaBytes(limit: Int)
         case imageKey
+        case imageKeyLookupWork(limit: Int)
 
         var description: String {
             switch self {
@@ -280,7 +298,9 @@ enum SelectDecodeLimits {
             case .layoutSchemaBytes(let limit):
                 return "layout schema JSON over \(limit) bytes in a placement"
             case .imageKey:
-                return "an image carousel with an image key over \(SelectDecodeLimits.maxImageKeyLength) bytes"
+                return "an image key (node or creative image map) over \(SelectDecodeLimits.maxImageKeyLength) bytes"
+            case .imageKeyLookupWork(let limit):
+                return "data image key lookups over \(limit) in a placement"
             }
         }
     }
@@ -420,7 +440,9 @@ struct SelectLayoutVariant {
         let schema = try container.decodeIfPresent(String.self, forKey: .layoutVariantSchema)
         try budget.charge(schema?.utf8.count ?? 0)
         let limit = SelectDecodeLimits.expandedLayoutCostLimit(from: decoder)
-        let variant = try SelectSchemaParsing.decodeLayoutVariantSchema(schema, offer: offer, limit: limit)
+        let variant = try SelectSchemaParsing.decodeLayoutVariantSchema(
+            schema, offer: offer, limit: limit, budget: &budget
+        )
         layoutVariantSchema = variant?.schema
         baseCost = variant?.cost ?? 0
         baseDropdownOptionWork = variant?.dropdownOptionWork ?? 0

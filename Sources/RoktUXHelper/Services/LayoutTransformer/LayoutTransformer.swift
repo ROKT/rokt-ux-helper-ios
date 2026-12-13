@@ -1241,13 +1241,18 @@ where CreativeSyntaxMapper.Context == CreativeContext,
     }
 
     private func findImage(for key: String, in images: [String: CreativeImage]?) -> CreativeImage? {
-        let imageKeys = key.split(separator: "|").map {
-            $0.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        for imageKey in imageKeys {
-            if let image = images?[imageKey] {
-                return image
+        guard let images, !images.isEmpty else { return nil }
+        var start = key.startIndex
+        while start < key.endIndex {
+            let end = key[start...].firstIndex(of: "|") ?? key.endIndex
+            if start < end {
+                let imageKey = key[start..<end].trimmingCharacters(in: .whitespacesAndNewlines)
+                if let image = images[imageKey] {
+                    return image
+                }
             }
+            guard end < key.endIndex else { break }
+            start = key.index(after: end)
         }
         return nil
     }

@@ -1957,6 +1957,138 @@ final class SelectResponseTests: XCTestCase {
         XCTAssertEqual(try slotCost(combined), 6)
     }
 
+    func test_rejects_data_image_with_image_key_over_max_length() throws {
+        let longKey = String(repeating: "k", count: SelectDecodeLimits.maxImageKeyLength + 1)
+        let maxKey = String(repeating: "k", count: SelectDecodeLimits.maxImageKeyLength)
+        func dataImageNode(_ key: String, hidden: Bool = false) -> [String: Any] {
+            var node: [String: Any] = ["imageKey": key]
+            if hidden { node["accessibilityHidden"] = true }
+            return ["type": "DataImage", "node": node]
+        }
+        func slot(_ layout: [String: Any], itemCount: Int = 0) throws -> [String: Any] {
+            var slot = try layoutVariantSlot(layout)
+            var offer: [String: Any] = ["creative": [String: Any]()]
+            if itemCount > 0 {
+                offer["catalog_items"] = Array(repeating: ["images": ["other": [String: Any]()]], count: itemCount)
+            }
+            slot["offer"] = offer
+            return slot
+        }
+
+        let longRow: [String: Any] = ["type": "Row", "node": ["children": [dataImageNode(longKey)]]]
+        let groupedLong: [String: Any] = ["type": "AccessibilityGrouped", "node": ["child": longRow]]
+        let response = try decodePlacements([
+            placement("long-creative-key", slots: [try slot(dataImageNode(longKey))]),
+            placement("long-hidden-key", slots: [try slot(dataImageNode(longKey, hidden: true))]),
+            placement("long-grouped-key", slots: [try slot(groupedLong)]),
+            placement("long-combined-key", slots: [
+                try slot(catalog("CatalogCombinedCollection", template: longRow), itemCount: 2)
+            ]),
+            placement("long-stacked-key", slots: [
+                try slot(catalog("CatalogStackedCollection", template: longRow), itemCount: 2)
+            ]),
+            placement("long-outer-key", outerLayout: dataImageNode(longKey)),
+            placement("within-limit", slots: [try slot(dataImageNode(maxKey))])
+        ])
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["within-limit"])
+        XCTAssertEqual(response.rejectedPlacements, Array(repeating: .imageKey, count: 6))
+    }
+
+    func test_data_image_charges_image_key_alternatives_across_catalog_collections() throws {
+        let multiKey = (0..<32).map { "k\($0)" }.joined(separator: "|")
+        let dataImage: [String: Any] = ["type": "DataImage", "node": ["imageKey": multiKey]]
+        let primaryHitImage: [String: Any] = ["type": "DataImage", "node": ["imageKey": "primary|fallback|other"]]
+        let hiddenDataImage: [String: Any] = [
+            "type": "DataImage",
+            "node": ["imageKey": multiKey, "accessibilityHidden": true]
+        ]
+        let combinedOverTemplate: [String: Any] = [
+            "type": "Row", "node": ["children": Array(repeating: dataImage, count: 5)]
+        ]
+        let combinedWithinTemplate: [String: Any] = [
+            "type": "Row", "node": ["children": Array(repeating: dataImage, count: 4)]
+        ]
+        let halfBudgetTemplate: [String: Any] = [
+            "type": "Row", "node": ["children": Array(repeating: dataImage, count: 3)]
+        ]
+        let primaryHitTemplate: [String: Any] = [
+            "type": "Row", "node": ["children": Array(repeating: primaryHitImage, count: 7)]
+        ]
+        let hiddenOverTemplate: [String: Any] = [
+            "type": "Row", "node": ["children": Array(repeating: hiddenDataImage, count: 5)]
+        ]
+        let hiddenWithinTemplate: [String: Any] = [
+            "type": "Row", "node": ["children": Array(repeating: hiddenDataImage, count: 4)]
+        ]
+
+        func catalogSlot(
+            _ type: String,
+            template: [String: Any],
+            itemCount: Int,
+            imageKey: String? = "other"
+        ) throws -> [String: Any] {
+            var slot = try layoutVariantSlot(catalog(type, template: template))
+            let item: [String: Any] = imageKey.map { ["images": [$0: [String: Any]()]] } ?? [:]
+            slot["offer"] = [
+                "creative": [String: Any](),
+                "catalog_items": Array(repeating: item, count: itemCount)
+            ]
+            return slot
+        }
+
+        let eightPrimaryHitSlots = try (0..<8).map { _ in
+            try catalogSlot(
+                "CatalogCombinedCollection", template: primaryHitTemplate, itemCount: 100, imageKey: "primary"
+            )
+        }
+        let twoHalfBudgetSlots = try (0..<2).map { _ in
+            try catalogSlot("CatalogCombinedCollection", template: halfBudgetTemplate, itemCount: 100)
+        }
+
+        let response = try decodePlacements([
+            placement("combined-over-lookup-budget", slots: [
+                try catalogSlot("CatalogCombinedCollection", template: combinedOverTemplate, itemCount: 128)
+            ]),
+            placement("combined-within-lookup-budget", slots: [
+                try catalogSlot("CatalogCombinedCollection", template: combinedWithinTemplate, itemCount: 128)
+            ]),
+            placement("combined-multi-slot-over-lookup-budget", slots: twoHalfBudgetSlots),
+            placement("combined-multi-slot-single-within-budget", slots: [twoHalfBudgetSlots[0]]),
+            placement("combined-without-item-images", slots: [
+                try catalogSlot(
+                    "CatalogCombinedCollection",
+                    template: combinedOverTemplate,
+                    itemCount: 128,
+                    imageKey: nil
+                )
+            ]),
+            placement("combined-primary-hits-within-budget", slots: eightPrimaryHitSlots),
+            placement("stacked-hidden-over-lookup-budget", slots: [
+                try catalogSlot("CatalogStackedCollection", template: hiddenOverTemplate, itemCount: 128)
+            ]),
+            placement("stacked-hidden-within-lookup-budget", slots: [
+                try catalogSlot("CatalogStackedCollection", template: hiddenWithinTemplate, itemCount: 128)
+            ])
+        ])
+
+        XCTAssertEqual(
+            response.plugins?.compactMap { $0.plugin?.id },
+            [
+                "combined-within-lookup-budget",
+                "combined-multi-slot-single-within-budget",
+                "combined-without-item-images",
+                "combined-primary-hits-within-budget",
+                "stacked-hidden-within-lookup-budget"
+            ]
+        )
+        XCTAssertEqual(response.rejectedPlacements, [
+            .imageKeyLookupWork(limit: SelectDecodeLimits.maxImageKeyLookupWork),
+            .imageKeyLookupWork(limit: SelectDecodeLimits.maxImageKeyLookupWork),
+            .imageKeyLookupWork(limit: SelectDecodeLimits.maxImageKeyLookupWork)
+        ])
+    }
+
     func test_data_image_carousel_charges_matched_image_alt_text_and_rejects_overflow() throws {
         let longAlt = String(repeating: "m", count: 10_000)
         let carousel: [String: Any] = ["type": "DataImageCarousel", "node": ["imageKey": "hero", "duration": 1000]]

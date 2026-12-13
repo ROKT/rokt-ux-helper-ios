@@ -155,12 +155,21 @@ enum SelectSchemaParsing {
 
     /// Decodes a size-checked slot schema and calculates its cost for this offer.
     static func decodeLayoutVariantSchema(
-        _ schema: String?, offer: SelectOffer?, limit: Int
+        _ schema: String?,
+        offer: SelectOffer?,
+        limit: Int,
+        budget: inout SelectDecodeLimits.SchemaByteBudget
     ) throws -> DecodedSlotLayout? {
         guard let schema, !schema.isEmpty else { return nil }
         let model = try JSONDecoder().decode(LayoutSchemaModel.self, from: Data(schema.utf8))
-        var counter = LayoutNodeCounter(offer: offer, limit: limit)
+        var counter = LayoutNodeCounter(
+            offer: offer,
+            limit: limit,
+            imageKeyLookupLimit: budget.remainingImageKeyLookups,
+            placementImageKeyLookupLimit: budget.imageKeyLookupLimit
+        )
         try counter.validate(model)
+        try budget.chargeImageKeyLookups(counter.imageKeyLookupWork)
         // Keep validating slot nodes even when unused. The outer layout only pays for their text
         // when it renders the slots through a distribution.
         return DecodedSlotLayout(
@@ -1451,6 +1460,9 @@ private struct LayoutNodeCounter {
     private let isOuter: Bool
     private let catalogItems: [SelectCatalogItem]
     private var catalogItemCount: Int { catalogItems.count }
+    private lazy var catalogItemsWithImagesCount = catalogItems.reduce(0) { total, item in
+        total + (item.images?.isEmpty == false ? 1 : 0)
+    }
     private lazy var maxCatalogImages = catalogItems.lazy.map { $0.images?.count ?? 0 }.max() ?? 0
     private let creativeImages: [String: SelectImage]?
     private lazy var hasOversizedCreativeImageKey = creativeImages?.keys.contains {
@@ -1472,12 +1484,15 @@ private struct LayoutNodeCounter {
     private let responseOptions: [String: SelectResponseOption]?
     private lazy var creativeResponseKeys: Set<String> = Self.availableResponseKeys(responseOptions)
     private let limit: Int
+    private let imageKeyLookupLimit: Int
+    private let placementImageKeyLookupLimit: Int
     /// Distribution nodes are counted as one node here; the caller charges their slot expansion.
     private(set) var distributionCount = 0
     private(set) var distributions: [LayoutDistribution] = []
     private var expandedNodeCost = 0
     private var expandedContentCost = 0
     private(set) var dropdownOptionWork = 0
+    private(set) var imageKeyLookupWork = 0
     /// Work deferred until the placement knows which offers may supply visible choices.
     private(set) var fallbackDropdowns: [SelectSchemaParsing.FallbackDropdownText] = []
     private var progressIndicators: [ProgressIndicatorEntry] = []
@@ -1497,7 +1512,13 @@ private struct LayoutNodeCounter {
 
     private var renderableCatalogItemCount: Int { hasRenderableOffer ? catalogItemCount : 0 }
 
-    init(isOuter: Bool = false, offer: SelectOffer? = nil, limit: Int) {
+    init(
+        isOuter: Bool = false,
+        offer: SelectOffer? = nil,
+        limit: Int,
+        imageKeyLookupLimit: Int = SelectDecodeLimits.maxImageKeyLookupWork,
+        placementImageKeyLookupLimit: Int = SelectDecodeLimits.maxImageKeyLookupWork
+    ) {
         self.isOuter = isOuter
         catalogItems = offer?.catalogItems ?? []
         let creative = offer?.creative
@@ -1508,6 +1529,8 @@ private struct LayoutNodeCounter {
         catalogItemGroup = offer?.catalogItemGroup
         responseOptions = creative?.responseOptionsMap
         self.limit = limit
+        self.imageKeyLookupLimit = imageKeyLookupLimit
+        self.placementImageKeyLookupLimit = placementImageKeyLookupLimit
     }
 
     private static func availableResponseKeys(_ options: [String: SelectResponseOption]?) -> Set<String> {
@@ -1566,10 +1589,14 @@ private struct LayoutNodeCounter {
         if image.accessibilityHidden != true { chargeText(image.alt) }
     }
 
-    private static func findImage(for key: String, in images: [String: SelectImage]?) -> SelectImage? {
+    private static func parsedImageKeys(for key: String) -> [String] {
+        key.split(separator: "|").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+    }
+
+    private mutating func findImage(for keys: [String], in images: [String: SelectImage]?) throws -> SelectImage? {
         guard let images, !images.isEmpty else { return nil }
-        for part in key.split(separator: "|") {
-            let imageKey = part.trimmingCharacters(in: .whitespacesAndNewlines)
+        for imageKey in keys {
+            try chargeImageKeyLookups(1)
             if let image = images[imageKey] {
                 return image
             }
@@ -1577,24 +1604,53 @@ private struct LayoutNodeCounter {
         return nil
     }
 
-    private mutating func chargeDataImage<Predicates: Decodable>(_ image: DataImageModel<Predicates>) {
-        guard image.accessibilityHidden != true, weight.text > 0 else { return }
+    private mutating func chargeImageKeyLookups(_ count: Int) throws {
+        let total = SelectDecodeLimits.expandedCost(imageKeyLookupWork, units: count)
+        guard total <= imageKeyLookupLimit else {
+            throw SelectDecodeLimits.Exceeded.imageKeyLookupWork(limit: placementImageKeyLookupLimit)
+        }
+        imageKeyLookupWork = total
+    }
+
+    private mutating func chargeDataImage<Predicates: Decodable>(_ image: DataImageModel<Predicates>) throws {
+        guard image.imageKey.utf8.count <= SelectDecodeLimits.maxImageKeyLength else {
+            throw SelectDecodeLimits.Exceeded.imageKey
+        }
+        let chargesAltText = image.accessibilityHidden != true && weight.text > 0
         switch weight.imageSource {
         case .creative:
-            chargeText(Self.findImage(for: image.imageKey, in: creativeImages)?.alt)
+            guard let creativeImages, !creativeImages.isEmpty else { return }
+            let imageKeys = Self.parsedImageKeys(for: image.imageKey)
+            let matched = try findImage(for: imageKeys, in: creativeImages)
+            if chargesAltText { chargeText(matched?.alt) }
         case .catalogCombined:
-            let maxBytes = catalogItems.lazy.map {
-                Self.findImage(for: image.imageKey, in: $0.images)?.alt?.utf8.count ?? 0
-            }.max() ?? 0
-            chargeText(bytes: maxBytes)
-        case .catalogPerItem:
-            guard renderableCatalogItemCount > 0 else { return }
-            let outerWeight = max(weight.text/renderableCatalogItemCount, 1)
-            let units = catalogItems.reduce(0) { total, item in
-                let bytes = Self.findImage(for: image.imageKey, in: item.images)?.alt?.utf8.count ?? 0
-                return SelectDecodeLimits.expandedCost(total, units: SelectSchemaParsing.textUnits(bytes: bytes))
+            guard catalogItemsWithImagesCount > 0 else { return }
+            let imageKeys = Self.parsedImageKeys(for: image.imageKey)
+            var maxBytes = 0
+            for item in catalogItems {
+                if let alt = try findImage(for: imageKeys, in: item.images)?.alt, chargesAltText {
+                    maxBytes = max(maxBytes, alt.utf8.count)
+                }
             }
-            expandedContentCost = SelectDecodeLimits.expandedCost(expandedContentCost, units: units, weight: outerWeight)
+            if chargesAltText { chargeText(bytes: maxBytes) }
+        case .catalogPerItem:
+            guard renderableCatalogItemCount > 0, catalogItemsWithImagesCount > 0 else { return }
+            let imageKeys = Self.parsedImageKeys(for: image.imageKey)
+            let outerWeight = chargesAltText ? max(weight.text/renderableCatalogItemCount, 1) : 0
+            var units = 0
+            for item in catalogItems {
+                let matched = try findImage(for: imageKeys, in: item.images)
+                if chargesAltText, let alt = matched?.alt {
+                    units = SelectDecodeLimits.expandedCost(
+                        units, units: SelectSchemaParsing.textUnits(bytes: alt.utf8.count)
+                    )
+                }
+            }
+            if chargesAltText {
+                expandedContentCost = SelectDecodeLimits.expandedCost(
+                    expandedContentCost, units: units, weight: outerWeight
+                )
+            }
         }
     }
 
@@ -1872,7 +1928,7 @@ private struct LayoutNodeCounter {
                 fallbackDropdowns.append(dropdown)
             }
         case .staticImage(let model): chargeStaticImage(model)
-        case .dataImage(let model): chargeDataImage(model)
+        case .dataImage(let model): try chargeDataImage(model)
         case .progressIndicator(let model):
             let startIndex = max(1, Int(model.startPosition ?? 1)) - 1
             if weight.renders, startIndex < SelectDecodeLimits.maxSlotCount {
@@ -1906,7 +1962,7 @@ private struct LayoutNodeCounter {
         case .when(let model): try enqueue(model.children, as: Node.accessibilityContent)
         case .basicText(let model): chargeText(model.value)
         case .staticImage(let model): chargeStaticImage(model)
-        case .dataImage(let model): chargeDataImage(model)
+        case .dataImage(let model): try chargeDataImage(model)
         }
     }
 
@@ -1942,7 +1998,7 @@ private struct LayoutNodeCounter {
         case .richText(let model): chargeText(model.value)
         case .basicText(let model): chargeText(model.value)
         case .staticImage(let model): chargeStaticImage(model)
-        case .dataImage(let model): chargeDataImage(model)
+        case .dataImage(let model): try chargeDataImage(model)
         }
     }
 
@@ -1958,7 +2014,7 @@ private struct LayoutNodeCounter {
         case .richText(let model): chargeText(model.value)
         case .basicText(let model): chargeText(model.value)
         case .staticImage(let model): chargeStaticImage(model)
-        case .dataImage(let model): chargeDataImage(model)
+        case .dataImage(let model): try chargeDataImage(model)
         }
     }
 }

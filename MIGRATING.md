@@ -2,6 +2,15 @@
 
 This document provides guidance on migrating to newer versions of `rokt-ux-helper-ios`.
 
+## DataImage key length and lookup limits
+
+Compatible dependency updates pick up stricter decode-time limits for `DataImage` image keys:
+
+- **256-byte key ceiling**: each `DataImage` `imageKey` (and each creative image map key compared by a carousel) must be at most 256 UTF-8 bytes.
+- **16,384-lookups-per-placement ceiling**: decode-time `DataImage` key resolution across all slots in a placement is capped at 16,384 dictionary lookups.
+
+Exceeding either limit drops the affected placement during decoding (other valid placements in the same response continue to decode). To stay within the limits, use shorter pipe-delimited fallback key lists or reduce the number of catalog or template `DataImage` lookups per placement.
+
 ## Default remote image loader bounds and HTTPS requirement
 
 When no custom `RoktUXImageLoader` is configured, the default remote image loader now
