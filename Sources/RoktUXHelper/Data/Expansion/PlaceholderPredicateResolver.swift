@@ -23,6 +23,8 @@ struct PlaceholderResolutionContext {
 
 final class PlaceholderPredicateResolver {
 
+    static let shared = PlaceholderPredicateResolver()
+
     private let creativeExtractor: CreativeDataExtractor<PlaceholderValidator<DataSanitiser>>
     private let catalogExtractor: CatalogDataExtractor<PlaceholderValidator<DataSanitiser>>
     private let parser: PropertyChainDataParsing

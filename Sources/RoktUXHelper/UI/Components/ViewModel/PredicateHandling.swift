@@ -4,6 +4,40 @@ import SwiftUI
 import Combine
 
 @available(iOS 13.0, *)
+final class PlaceholderPredicateCache {
+    static let maxMemoizedStringBytes = 65_536
+
+    private struct Entry {
+        let offerIndex: Int
+        let activeCatalogItem: CatalogItem?
+        let matched: Bool
+    }
+
+    private var lastEntry: Entry?
+
+    static func make(for predicates: [WhenPredicate]?) -> PlaceholderPredicateCache? {
+        guard let predicates, predicates.contains(where: {
+            if case .placeholder = $0 { return true }
+            return false
+        }) else { return nil }
+        return PlaceholderPredicateCache()
+    }
+
+    func value(offerIndex: Int, activeCatalogItem: CatalogItem?) -> Bool? {
+        guard let lastEntry,
+              lastEntry.offerIndex == offerIndex,
+              lastEntry.activeCatalogItem == activeCatalogItem else {
+            return nil
+        }
+        return lastEntry.matched
+    }
+
+    func store(_ matched: Bool, offerIndex: Int, activeCatalogItem: CatalogItem?) {
+        lastEntry = Entry(offerIndex: offerIndex, activeCatalogItem: activeCatalogItem, matched: matched)
+    }
+}
+
+@available(iOS 13.0, *)
 protocol PredicateHandling {
     var layoutState: (any LayoutStateRepresenting)? { get }
     var predicates: [WhenPredicate]? { get }
@@ -15,6 +49,8 @@ protocol PredicateHandling {
     var offers: [OfferModel?] { get }
     var catalogItemContext: CatalogItemContext? { get }
     var predicateOfferIndex: Int? { get }
+    var placeholderResolver: PlaceholderPredicateResolver { get }
+    var placeholderPredicateCache: PlaceholderPredicateCache? { get }
     var width: CGFloat { get }
     var componentConfig: ComponentConfig? { get }
     var animate: Bool { get set }
@@ -27,10 +63,11 @@ protocol PredicateHandling {
 @available(iOS 13.0, *)
 extension PredicateHandling {
 
-    var placeholderResolver: PlaceholderPredicateResolver { PlaceholderPredicateResolver() }
+    var placeholderResolver: PlaceholderPredicateResolver { .shared }
 
     var catalogItemContext: CatalogItemContext? { nil }
     var predicateOfferIndex: Int? { nil }
+    var placeholderPredicateCache: PlaceholderPredicateCache? { nil }
 
     var currentProgress: Binding<Int> {
         layoutState?.items[LayoutState.currentProgressKey] as? Binding<Int> ?? .constant(0)
@@ -141,31 +178,29 @@ extension PredicateHandling {
         // don't apply if the predicates is empty
         guard !progressionPredicates.isEmpty else { return nil }
 
-        // Predicates need to applied if all of the preicates are met.
-        // The default is true and will be used by && operation on each predicates
-        var matched = true
-
-        progressionPredicates.forEach { predicate in
+        for predicate in progressionPredicates {
             if let value = Int(predicate.value) {
                 // If the predicate value is negative, the value should be calculated from last
                 // Eg: Total items = 4, Predicate value = -1 then the result should be 3(last position)
                 //     Total items = 4, Predicate value = -2 then the result should be 2(second last position)
                 let totalPages = Int(ceil(Double(totalItems))/Double(viewableItems.wrappedValue))
                 let progression = value >= 0 ? value : totalPages + value
+                let isMatch: Bool
                 switch predicate.condition {
                 case .is:
-                    matched = matched && currentProgress == progression
+                    isMatch = currentProgress == progression
                 case .isNot:
-                    matched = matched && currentProgress != progression
+                    isMatch = currentProgress != progression
                 case .isAbove:
-                    matched = matched && currentProgress > progression
+                    isMatch = currentProgress > progression
                 case .isBelow:
-                    matched = matched && currentProgress < progression
+                    isMatch = currentProgress < progression
                 }
+                if !isMatch { return false }
             }
         }
 
-        return matched
+        return true
     }
 
     private func positionPredicatesMatched(offerPosition: Int?, totalOffers: Int) -> Bool? {
@@ -176,31 +211,29 @@ extension PredicateHandling {
         // position should not apply on outer layer to match web behaviour
         guard let offerPosition else { return false}
 
-        // Predicates need to applied if all of the preicates are met.
-        // The default is true and will be used by && operation on each predicates
-        var matched = true
-
-        positionPredicates.forEach { predicate in
+        for predicate in positionPredicates {
             if let value = Int(predicate.value) {
                 // If the predicate value is negative, the value should be calculated from last
                 // Eg: Total offers = 4, Predicate value = -1 then the result should be 3(last position)
                 //     Total offers = 4, Predicate value = -2 then the result should be 2(second last position)
                 let position = value >= 0 ? value : totalOffers + value
 
+                let isMatch: Bool
                 switch predicate.condition {
                 case .is:
-                    matched = matched && offerPosition == position
+                    isMatch = offerPosition == position
                 case .isNot:
-                    matched = matched && offerPosition != position
+                    isMatch = offerPosition != position
                 case .isAbove:
-                    matched = matched && offerPosition > position
+                    isMatch = offerPosition > position
                 case .isBelow:
-                    matched = matched && offerPosition < position
+                    isMatch = offerPosition < position
                 }
+                if !isMatch { return false }
             }
         }
 
-        return matched
+        return true
     }
 
     private func breakPointOrientationPredicatesMatched(width: CGFloat) -> Bool? {
@@ -208,86 +241,82 @@ extension PredicateHandling {
                 let globalBreakPoints, !globalBreakPoints.isEmpty
         else { return nil }
 
-        var matched = true
-
-        breakPointPredicates.forEach { predicate in
+        let preciseWidth = Double(width).precised()
+        for predicate in breakPointPredicates {
             if let globalBreakPointValue = globalBreakPoints[predicate.value] {
+                let threshold = Double(globalBreakPointValue).precised()
+                let isMatch: Bool
                 switch predicate.condition {
                 case .is:
-                    matched = matched && Double(width).precised() == (Double(globalBreakPointValue).precised())
+                    isMatch = preciseWidth == threshold
                 case .isNot:
-                    matched = matched && Double(width).precised() != (Double(globalBreakPointValue).precised())
+                    isMatch = preciseWidth != threshold
                 case .isAbove:
-                    matched = matched && Double(width).precised() > (Double(globalBreakPointValue).precised())
+                    isMatch = preciseWidth > threshold
                 case .isBelow:
-                    matched = matched && Double(width).precised() < (Double(globalBreakPointValue).precised())
+                    isMatch = preciseWidth < threshold
                 }
+                if !isMatch { return false }
             }
         }
 
-        return matched
+        return true
     }
 
     private func darkModePredicatesMatched(isDarkMode: Bool) -> Bool? {
         // don't apply if the predicates is empty
         guard !darkModePredicates.isEmpty else { return nil }
 
-        // Predicates need to applied if all of the predicates are met.
-        // The default is true and will be used by && operation on each predicate
-        var matched = true
-
-        darkModePredicates.forEach { predicate in
+        for predicate in darkModePredicates {
+            let isMatch: Bool
             switch predicate.condition {
             case .is:
-                matched = matched && isDarkMode == predicate.value
+                isMatch = isDarkMode == predicate.value
             case .isNot:
-                matched = matched && isDarkMode != predicate.value
+                isMatch = isDarkMode != predicate.value
             }
+            if !isMatch { return false }
         }
 
-        return matched
+        return true
     }
 
     private func staticBooleanPredicatesMatched() -> Bool? {
 
         guard !staticBooleanPredicates.isEmpty else { return nil }
 
-        // Predicates need to applied if all of the predicates are met.
-        // The default is true and will be used by && operation on each predicate
-        var matched = true
-
-        staticBooleanPredicates.forEach { predicate in
+        for predicate in staticBooleanPredicates {
+            let isMatch: Bool
             switch predicate.condition {
             case .isTrue:
-                matched = matched && predicate.value
+                isMatch = predicate.value
             case .isFalse:
-                matched = matched && !predicate.value
+                isMatch = !predicate.value
             }
+            if !isMatch { return false }
         }
 
-        return matched
+        return true
     }
 
     private func creativeCopyMatched(offerPosition: Int) -> Bool? {
         guard !creativeCopyPredicates.isEmpty else { return nil }
 
-        // Predicates need to applied if all of the predicates are met.
-        // The default is true and will be used by && operation on each predicate
-        var matched = true
-
-        creativeCopyPredicates.forEach { predicate in
+        let creativeCopy = getCreativeCopy(offerPosition)
+        let catalogCopy = getCatalogCopy()
+        for predicate in creativeCopyPredicates {
             let value = predicate.value
-
+            let isMatch: Bool
             switch predicate.condition {
             case .exists:
-                matched = matched &&
-                    (!(getCreativeCopy(offerPosition)[value] ?? "").isEmpty || !(getCatalogCopy()[value] ?? "").isEmpty)
+                isMatch = !(creativeCopy[value] ?? "").isEmpty || !(catalogCopy[value] ?? "").isEmpty
             case .notExists:
-                matched = matched && (getCreativeCopy(offerPosition)[value] == nil && getCatalogCopy()[value] == nil)
+                isMatch = creativeCopy[value] == nil && catalogCopy[value] == nil
             }
+            if !isMatch { return false }
         }
 
-        return matched
+        return true
     }
 
     private func getCreativeCopy(_ offerPosition: Int) -> [String: String] {
@@ -304,20 +333,18 @@ extension PredicateHandling {
 
         guard !staticStringPredicates.isEmpty else { return nil }
 
-        // Predicates need to applied if all of the predicates are met.
-        // The default is true and will be used by && operation on each predicate
-        var matched = true
-
-        staticStringPredicates.forEach { predicate in
+        for predicate in staticStringPredicates {
+            let isMatch: Bool
             switch predicate.condition {
             case .is:
-                matched = matched && (predicate.input == predicate.value)
+                isMatch = predicate.input == predicate.value
             case .isNot:
-                matched = matched && (predicate.input != predicate.value)
+                isMatch = predicate.input != predicate.value
             }
+            if !isMatch { return false }
         }
 
-        return matched
+        return true
     }
 
     private func customStatePredicatesMatched(customStateMap: RoktUXCustomStateMap?,
@@ -325,11 +352,7 @@ extension PredicateHandling {
                                               position: Int?) -> Bool? {
         guard !customStatePredicates.isEmpty else { return nil }
 
-        // Predicates need to applied if all of the predicates are met.
-        // The default is true and will be used by && operation on each predicate
-        var matched = true
-
-        customStatePredicates.forEach { predicate in
+        for predicate in customStatePredicates {
             let localIdentifier = CustomStateIdentifiable(position: position, key: predicate.key)
             let globalIdentifier = CustomStateIdentifiable(position: nil, key: predicate.key)
             let customStateValue: Int
@@ -341,172 +364,172 @@ extension PredicateHandling {
             } else {
                 customStateValue = 0
             }
+            let isMatch: Bool
             switch predicate.condition {
             case .is:
-                matched = matched && customStateValue == predicate.value
+                isMatch = customStateValue == predicate.value
             case .isNot:
-                matched = matched && customStateValue != predicate.value
+                isMatch = customStateValue != predicate.value
             case .isAbove:
-                matched = matched && customStateValue > predicate.value
+                isMatch = customStateValue > predicate.value
             case .isBelow:
-                matched = matched && customStateValue < predicate.value
+                isMatch = customStateValue < predicate.value
             }
+            if !isMatch { return false }
         }
 
-        return matched
+        return true
     }
 
     func shouldApply(_ uiState: WhenComponentUIState) -> Bool {
+        guard let predicates, !predicates.isEmpty else { return true }
 
-        let progressionMatched = progressionPredicatesMatched(currentProgress: uiState.currentProgress)
-        let positionMatched = positionPredicatesMatched(offerPosition: uiState.position,
-                                                        totalOffers: uiState.totalOffers)
-        let breakPointsMatched = breakPointOrientationPredicatesMatched(width: uiState.width)
-        let darkModeMatched = darkModePredicatesMatched(isDarkMode: uiState.isDarkMode)
-        let staticBooleanMatched = staticBooleanPredicatesMatched()
-        let creativeCopyMatched = creativeCopyMatched(offerPosition: predicateOfferIndex ?? uiState.currentProgress)
-        let staticStringMatched = staticStringPredicatesMatched()
-        let customStateMatched = customStatePredicatesMatched(customStateMap: uiState.customStateMap,
-                                                              globalCustomStateMap: uiState.globalCustomStateMap,
-                                                              position: uiState.position)
-        let placeholderMatched = placeholderPredicatesMatched(uiState: uiState)
-
-        if progressionMatched == nil &&
-            breakPointsMatched == nil &&
-            positionMatched == nil &&
-            darkModeMatched == nil &&
-            staticBooleanMatched == nil &&
-            creativeCopyMatched == nil &&
-            staticStringMatched == nil &&
-            customStateMatched == nil &&
-            placeholderMatched == nil { return true }
-
-        var matched = true
-
-        if let progressionMatched {
-            matched = matched && progressionMatched
+        if staticBooleanPredicatesMatched() == false { return false }
+        if staticStringPredicatesMatched() == false { return false }
+        if darkModePredicatesMatched(isDarkMode: uiState.isDarkMode) == false { return false }
+        if progressionPredicatesMatched(currentProgress: uiState.currentProgress) == false { return false }
+        if positionPredicatesMatched(offerPosition: uiState.position, totalOffers: uiState.totalOffers) == false {
+            return false
         }
-
-        if let positionMatched {
-            matched = matched && positionMatched
+        if breakPointOrientationPredicatesMatched(width: uiState.width) == false { return false }
+        if customStatePredicatesMatched(customStateMap: uiState.customStateMap,
+                                        globalCustomStateMap: uiState.globalCustomStateMap,
+                                        position: uiState.position) == false {
+            return false
         }
-
-        if let breakPointsMatched {
-            matched = matched && breakPointsMatched
+        if creativeCopyMatched(offerPosition: predicateOfferIndex ?? uiState.currentProgress) == false {
+            return false
         }
+        if placeholderPredicatesMatched(uiState: uiState) == false { return false }
 
-        if let darkModeMatched {
-            matched = matched && darkModeMatched
-        }
-
-        if let staticBooleanMatched {
-            matched = matched && staticBooleanMatched
-        }
-
-        if let creativeCopyMatched {
-            matched = matched && creativeCopyMatched
-        }
-
-        if let staticStringMatched {
-            matched = matched && staticStringMatched
-        }
-
-        if let customStateMatched {
-            matched = matched && customStateMatched
-        }
-
-        if let placeholderMatched {
-            matched = matched && placeholderMatched
-        }
-
-        return matched
+        return true
     }
 
     private func placeholderPredicatesMatched(uiState: WhenComponentUIState) -> Bool? {
         guard !placeholderPredicates.isEmpty else { return nil }
+
+        let effectiveOfferIndex = catalogItemContext?.offerIndex ?? predicateOfferIndex ?? uiState.currentProgress
+        let effectiveCatalogItem = catalogItemContext?.catalogItem ?? activeCatalogItem
+        if let cached = placeholderPredicateCache?.value(
+            offerIndex: effectiveOfferIndex,
+            activeCatalogItem: effectiveCatalogItem
+        ) {
+            return cached
+        }
 
         let context: PlaceholderResolutionContext
         if let catalogItemContext {
             context = PlaceholderResolutionContext(catalogItemContext: catalogItemContext)
         } else {
             context = PlaceholderResolutionContext(offers: offers,
-                                                   currentOfferIndex: predicateOfferIndex ?? uiState.currentProgress,
-                                                   activeCatalogItem: activeCatalogItem)
+                                                   currentOfferIndex: effectiveOfferIndex,
+                                                   activeCatalogItem: effectiveCatalogItem)
+        }
+
+        let resolver = placeholderResolver
+        var resolvedStrings: [String: String?] = [:]
+        var resolvedStringBytes = 0
+        var resolvedLengths: [String: Int?] = [:]
+        var resolvedDecimals: [String: Decimal?] = [:]
+
+        func resolveString(_ key: String) -> String? {
+            if let cached = resolvedStrings[key] { return cached }
+            let value = resolver.resolveString(placeholder: key, context: context)
+            let valueBytes = value?.utf8.count ?? 0
+            if valueBytes <= PlaceholderPredicateCache.maxMemoizedStringBytes - resolvedStringBytes {
+                resolvedStrings[key] = value
+                resolvedStringBytes += valueBytes
+            }
+            return value
+        }
+
+        func resolveTextLength(_ key: String) -> Int? {
+            if let cached = resolvedLengths[key] { return cached }
+            let length: Int?
+            if let cachedString = resolvedStrings[key] {
+                length = cachedString?.count
+            } else {
+                length = resolver.resolveTextLength(placeholder: key, context: context)
+            }
+            resolvedLengths[key] = length
+            return length
+        }
+
+        func resolveDecimal(_ key: String) -> Decimal? {
+            if let cached = resolvedDecimals[key] { return cached }
+            let value = resolver.resolveDecimal(placeholder: key, context: context)
+            resolvedDecimals[key] = value
+            return value
+        }
+
+        func resolveInt(_ key: String) -> Int? {
+            resolveDecimal(key).map { NSDecimalNumber(decimal: $0).intValue }
         }
 
         var matched = true
 
-        placeholderPredicates.forEach { predicate in
+        for predicate in placeholderPredicates {
+            let isMatch: Bool
             switch predicate {
             case .textValue(let stringPredicate):
-                let resolved = placeholderResolver.resolveString(placeholder: stringPredicate.input,
-                                                                 context: context)
-                // Resolve the RHS value as a placeholder too, falling back to the literal string
-                let expectedValue = placeholderResolver.resolveString(placeholder: stringPredicate.value,
-                                                                      context: context) ?? stringPredicate.value
+                let resolved = resolveString(stringPredicate.input)
                 switch stringPredicate.condition {
                 case .is:
-                    matched = matched && resolved == expectedValue
+                    let expectedValue = resolveString(stringPredicate.value) ?? stringPredicate.value
+                    isMatch = resolved == expectedValue
                 case .isNot:
-                    matched = matched && resolved != expectedValue
+                    let expectedValue = resolveString(stringPredicate.value) ?? stringPredicate.value
+                    isMatch = resolved != expectedValue
                 case .exists:
-                    matched = matched && resolved != nil && !resolved!.isEmpty
+                    isMatch = resolved != nil && !resolved!.isEmpty
                 case .notExists:
-                    matched = matched && (resolved == nil || resolved!.isEmpty)
+                    isMatch = resolved == nil || resolved!.isEmpty
                 }
             case .textLength(let lengthPredicate):
-                guard let resolvedLength = placeholderResolver.resolveTextLength(placeholder: lengthPredicate.input,
-                                                                                 context: context) else {
-                    matched = false
-                    return
-                }
-                let expectedInt: Int
-                if let resolved = placeholderResolver.resolveInt(placeholder: lengthPredicate.value, context: context) {
-                    expectedInt = resolved
-                } else if let literal = Int(lengthPredicate.value) {
-                    expectedInt = literal
+                if let resolvedLength = resolveTextLength(lengthPredicate.input),
+                   let expectedInt = resolveInt(lengthPredicate.value) ?? Int(lengthPredicate.value) {
+                    switch lengthPredicate.condition {
+                    case .is:
+                        isMatch = resolvedLength == expectedInt
+                    case .isNot:
+                        isMatch = resolvedLength != expectedInt
+                    case .isAbove:
+                        isMatch = resolvedLength > expectedInt
+                    case .isBelow:
+                        isMatch = resolvedLength < expectedInt
+                    }
                 } else {
-                    matched = false
-                    return
-                }
-                switch lengthPredicate.condition {
-                case .is:
-                    matched = matched && resolvedLength == expectedInt
-                case .isNot:
-                    matched = matched && resolvedLength != expectedInt
-                case .isAbove:
-                    matched = matched && resolvedLength > expectedInt
-                case .isBelow:
-                    matched = matched && resolvedLength < expectedInt
+                    isMatch = false
                 }
             case .numeric(let numericPredicate):
-                guard let resolvedInputDecimal = placeholderResolver.resolveDecimal(placeholder: numericPredicate.input,
-                                                                                    context: context) else {
-                    matched = false
-                    return
-                }
-                let expectedDecimal: Decimal
-                if let resolved = placeholderResolver.resolveDecimal(placeholder: numericPredicate.value, context: context) {
-                    expectedDecimal = resolved
-                } else if let literal = Decimal(string: numericPredicate.value) {
-                    expectedDecimal = literal
+                if let resolvedInputDecimal = resolveDecimal(numericPredicate.input),
+                   let expectedDecimal = resolveDecimal(numericPredicate.value)
+                    ?? Decimal(string: numericPredicate.value) {
+                    switch numericPredicate.condition {
+                    case .is:
+                        isMatch = resolvedInputDecimal == expectedDecimal
+                    case .isNot:
+                        isMatch = resolvedInputDecimal != expectedDecimal
+                    case .isAbove:
+                        isMatch = resolvedInputDecimal > expectedDecimal
+                    case .isBelow:
+                        isMatch = resolvedInputDecimal < expectedDecimal
+                    }
                 } else {
-                    matched = false
-                    return
+                    isMatch = false
                 }
-                switch numericPredicate.condition {
-                case .is:
-                    matched = matched && resolvedInputDecimal == expectedDecimal
-                case .isNot:
-                    matched = matched && resolvedInputDecimal != expectedDecimal
-                case .isAbove:
-                    matched = matched && resolvedInputDecimal > expectedDecimal
-                case .isBelow:
-                    matched = matched && resolvedInputDecimal < expectedDecimal
-                }
+            }
+            if !isMatch {
+                matched = false
+                break
             }
         }
 
+        placeholderPredicateCache?.store(
+            matched,
+            offerIndex: effectiveOfferIndex,
+            activeCatalogItem: effectiveCatalogItem
+        )
         return matched
     }
 }

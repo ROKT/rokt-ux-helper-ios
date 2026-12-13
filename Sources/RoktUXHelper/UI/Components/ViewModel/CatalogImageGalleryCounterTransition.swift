@@ -36,6 +36,7 @@ final class GalleryCounterTransitionViewModel: ObservableObject, PredicateHandli
     let predicateOfferIndex: Int?
     var componentConfig: ComponentConfig?
     var cancellable: AnyCancellable?
+    let placeholderPredicateCache: PlaceholderPredicateCache?
 
     var predicates: [WhenPredicate]? { transition?.predicates }
 
@@ -63,6 +64,7 @@ final class GalleryCounterTransitionViewModel: ObservableObject, PredicateHandli
         self.offers = transition == nil ? [] : offers
         self.catalogItemContext = transition == nil ? nil : catalogItemContext
         self.predicateOfferIndex = transition == nil ? nil : predicateOfferIndex
+        self.placeholderPredicateCache = PlaceholderPredicateCache.make(for: transition?.predicates)
 
         guard transition != nil else { return }
         refresh()

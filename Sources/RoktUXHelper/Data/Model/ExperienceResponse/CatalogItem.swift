@@ -1,6 +1,6 @@
 import Foundation
 
-struct CatalogItem: Codable {
+struct CatalogItem: Codable, Equatable {
     let images: [String: CreativeImage]
     let catalogItemId: String
     let cartItemId: String

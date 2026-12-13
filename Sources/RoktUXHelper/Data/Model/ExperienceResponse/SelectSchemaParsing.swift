@@ -1564,11 +1564,11 @@ private struct LayoutNodeCounter {
         try chargeExpandedNodes(count)
     }
 
-    private mutating func chargeExpandedNodes(_ units: Int) throws {
+    private mutating func chargeExpandedNodes(_ units: Int, weight nodeWeight: Int? = nil) throws {
         expandedNodeCost = try SelectDecodeLimits.addExpandedCost(
             expandedNodeCost,
             units: units,
-            weight: weight.nodes,
+            weight: nodeWeight ?? weight.nodes,
             distributions: distributionCount,
             limit: limit
         )
@@ -1687,11 +1687,35 @@ private struct LayoutNodeCounter {
         }
     }
 
+    private mutating func chargePredicates(
+        _ count: Int,
+        includedInNode: Int = 0,
+        nodeWeight: Int? = nil,
+        requiresBuiltNode: Bool = false
+    ) throws {
+        guard count > 0 else { return }
+        guard count <= predicateBudget else {
+            throw SelectDecodeLimits.Exceeded.layoutNodes
+        }
+        predicateBudget -= count
+        if requiresBuiltNode && weight.text == 0 { return }
+        let extra = count - includedInNode
+        if extra > 0 {
+            try chargeExpandedNodes(extra, weight: nodeWeight)
+        }
+    }
+
+    private mutating func chargeTransitionPredicates(_ count: Int?, nodeWeight: Int? = nil) throws {
+        try chargePredicates(count ?? 0, nodeWeight: nodeWeight, requiresBuiltNode: true)
+    }
+
     private mutating func chargeInlineText(_ children: [NonInteractableInlineChildren]) throws {
         try charge(children.count)
         for child in children {
             switch child {
-            case .basicText(let model): chargeText(model.value)
+            case .basicText(let model):
+                try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
+                chargeText(model.value)
             }
         }
     }
@@ -1700,7 +1724,9 @@ private struct LayoutNodeCounter {
         try charge(children.count)
         for child in children {
             switch child {
-            case .basicText(let model): chargeText(model.value)
+            case .basicText(let model):
+                try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
+                chargeText(model.value)
             }
         }
     }
@@ -1777,18 +1803,19 @@ private struct LayoutNodeCounter {
 
     private mutating func visitLayout(_ node: LayoutSchemaModel) throws {
         switch node {
-        case .row(let model): try enqueue(model.children, as: Node.layout)
+        case .row(let model):
+            try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
+            try enqueue(model.children, as: Node.layout)
         case .column(let model): try enqueue(model.children, as: Node.layout)
-        case .scrollableRow(let model): try enqueue(model.children, as: Node.layout)
+        case .scrollableRow(let model):
+            try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
+            try enqueue(model.children, as: Node.layout)
         case .scrollableColumn(let model): try enqueue(model.children, as: Node.layout)
         case .zStack(let model): try enqueue(model.children, as: Node.layout)
         case .overlay(let model): try enqueue(model.children, as: Node.layout)
         case .bottomSheet(let model): try enqueue(model.children, as: Node.layout)
         case .when(let model):
-            guard model.predicates.count <= predicateBudget else {
-                throw SelectDecodeLimits.Exceeded.layoutNodes
-            }
-            predicateBudget -= model.predicates.count
+            try chargePredicates(model.predicates.count, includedInNode: 1)
             let fadesOut = Self.hasFadeOut(model.transition)
             if !fadesOut, !Self.staticPredicatesSatisfied(model.predicates, isOuter: isOuter) {
                 weight.renders = false
@@ -1830,7 +1857,9 @@ private struct LayoutNodeCounter {
             weight.imageSource = .catalogPerItem
             try charge(1) // Template root.
             switch model.template {
-            case .row(let row): try enqueue(row.children, as: Node.layout)
+            case .row(let row):
+                try chargeTransitionPredicates(row.styles?.conditionalTransitions?.predicates.count)
+                try enqueue(row.children, as: Node.layout)
             case .column(let column): try enqueue(column.children, as: Node.layout)
             }
         case .catalogCombinedCollection(let model):
@@ -1849,29 +1878,39 @@ private struct LayoutNodeCounter {
                 nextCombinedDropdownIndices.append(0)
             }
             switch model.template {
-            case .row(let row): try enqueue(row.children, as: Node.layout)
+            case .row(let row):
+                try chargeTransitionPredicates(row.styles?.conditionalTransitions?.predicates.count)
+                try enqueue(row.children, as: Node.layout)
             case .column(let column): try enqueue(column.children, as: Node.layout)
             }
         case .catalogCarouselCollection(let model):
+            try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
             // Adaptation counts as structural work; only the rendered cards carry text.
             weight.nodes *= catalogItemCount + 1
             weight.text *= renderableCatalogItemCount
             weight.imageSource = .catalogPerItem
             try charge(1)
             switch model.template {
-            case .row(let row): try enqueue(row.children, as: Node.catalogCard)
+            case .row(let row):
+                try chargeTransitionPredicates(row.styles?.conditionalTransitions?.predicates.count)
+                try enqueue(row.children, as: Node.catalogCard)
             case .column(let column): try enqueue(column.children, as: Node.catalogCard)
             }
         case .inlineContainer(let model):
+            try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
             chargeText(model.a11yLabel)
             try charge(model.children.count)
             for child in model.children {
                 switch child {
-                case .basicText(let text): chargeText(text.value)
+                case .basicText(let text):
+                    try chargeTransitionPredicates(text.styles?.conditionalTransitions?.predicates.count)
+                    chargeText(text.value)
                 case .staticLink(let link):
+                    try chargeTransitionPredicates(link.styles?.conditionalTransitions?.predicates.count)
                     chargeText(link.a11yLabel)
                     try chargeInlineText(link.children)
                 case .toggleButtonStateTrigger(let toggle):
+                    try chargeTransitionPredicates(toggle.styles?.conditionalTransitions?.predicates.count)
                     chargeText(toggle.a11yLabel)
                     try chargeInlineText(toggle.children)
                 }
@@ -1884,6 +1923,28 @@ private struct LayoutNodeCounter {
             recordDistribution(.carousel(model.viewableItems))
         case .catalogImageGallery(let model):
             let images = maxCatalogImages
+            if model.showIndicators ?? true,
+               (model.indicatorType ?? .dots) == .counter,
+               let transition = model.styles?.conditionalTransitions,
+               transition.value.counterIndicator != nil {
+                switch weight.imageSource {
+                case .creative:
+                    if (catalogItems.first?.images?.count ?? 0) > 1 {
+                        try chargeTransitionPredicates(transition.predicates.count)
+                    }
+                case .catalogCombined:
+                    if images > 1 {
+                        try chargeTransitionPredicates(transition.predicates.count)
+                    }
+                case .catalogPerItem:
+                    let multiImageCount = catalogItems.filter { ($0.images?.count ?? 0) > 1 }.count
+                    if multiImageCount > 0 {
+                        let outerWeight = max(weight.nodes/max(catalogItemCount, 1), 1)
+                        let counterWeight = SelectDecodeLimits.expandedCost(0, units: multiImageCount, weight: outerWeight)
+                        try chargeTransitionPredicates(transition.predicates.count, nodeWeight: counterWeight)
+                    }
+                }
+            }
             try chargeExpandedNodes(images)
             if hasRenderableOffer {
                 chargeText(model.a11yLabel)
@@ -1948,7 +2009,9 @@ private struct LayoutNodeCounter {
 
     private mutating func visitAccessibility(_ node: AccessibilityGroupedLayoutChildren) throws {
         switch node {
-        case .row(let model): try enqueue(model.children, as: Node.accessibilityContent)
+        case .row(let model):
+            try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
+            try enqueue(model.children, as: Node.accessibilityContent)
         case .column(let model): try enqueue(model.children, as: Node.accessibilityContent)
         case .zStack(let model): try enqueue(model.children, as: Node.accessibilityContent)
         }
@@ -1956,10 +2019,14 @@ private struct LayoutNodeCounter {
 
     private mutating func visitAccessibilityContent(_ node: AccessibilityGroupedContentChildren) throws {
         switch node {
-        case .row(let model): try enqueue(model.children, as: Node.accessibilityContent)
+        case .row(let model):
+            try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
+            try enqueue(model.children, as: Node.accessibilityContent)
         case .column(let model): try enqueue(model.children, as: Node.accessibilityContent)
         case .zStack(let model): try enqueue(model.children, as: Node.accessibilityContent)
-        case .when(let model): try enqueue(model.children, as: Node.accessibilityContent)
+        case .when(let model):
+            try chargePredicates(model.predicates.count, includedInNode: 1)
+            try enqueue(model.children, as: Node.accessibilityContent)
         case .basicText(let model): chargeText(model.value)
         case .staticImage(let model): chargeStaticImage(model)
         case .dataImage(let model): try chargeDataImage(model)
@@ -1968,10 +2035,14 @@ private struct LayoutNodeCounter {
 
     private mutating func visitCatalogCard(_ node: CatalogCarouselCollectionTemplateNodeChildren) throws {
         switch node {
-        case .row(let model): try enqueue(model.children, as: Node.catalogCard)
+        case .row(let model):
+            try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
+            try enqueue(model.children, as: Node.catalogCard)
         case .column(let model): try enqueue(model.children, as: Node.catalogCard)
         case .zStack(let model): try enqueue(model.children, as: Node.catalogCard)
-        case .when(let model): try enqueue(model.children, as: Node.catalogCard)
+        case .when(let model):
+            try chargePredicates(model.predicates.count, includedInNode: 1)
+            try enqueue(model.children, as: Node.catalogCard)
         case .staticLink(let model):
             chargeText(model.a11yLabel)
             try enqueue(model.children, as: Node.catalogAction)
@@ -1982,15 +2053,20 @@ private struct LayoutNodeCounter {
             chargeText(model.a11yLabel)
             try enqueue(model.children, as: Node.catalogAction)
         case .inlineContainer(let model):
+            try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
             chargeText(model.a11yLabel)
             try charge(model.children.count)
             for child in model.children {
                 switch child {
-                case .basicText(let text): chargeText(text.value)
+                case .basicText(let text):
+                    try chargeTransitionPredicates(text.styles?.conditionalTransitions?.predicates.count)
+                    chargeText(text.value)
                 case .staticLink(let link):
+                    try chargeTransitionPredicates(link.styles?.conditionalTransitions?.predicates.count)
                     chargeText(link.a11yLabel)
                     try chargeInlineText(link.children)
                 case .toggleButtonStateTrigger(let toggle):
+                    try chargeTransitionPredicates(toggle.styles?.conditionalTransitions?.predicates.count)
                     chargeText(toggle.a11yLabel)
                     try chargeInlineText(toggle.children)
                 }
@@ -2004,11 +2080,16 @@ private struct LayoutNodeCounter {
 
     private mutating func visitCatalogAction(_ node: CatalogCarouselCollectionNonInteractableChildren) throws {
         switch node {
-        case .row(let model): try enqueue(model.children, as: Node.catalogAction)
+        case .row(let model):
+            try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
+            try enqueue(model.children, as: Node.catalogAction)
         case .column(let model): try enqueue(model.children, as: Node.catalogAction)
         case .zStack(let model): try enqueue(model.children, as: Node.catalogAction)
-        case .when(let model): try enqueue(model.children, as: Node.catalogAction)
+        case .when(let model):
+            try chargePredicates(model.predicates.count, includedInNode: 1)
+            try enqueue(model.children, as: Node.catalogAction)
         case .inlineContainer(let model):
+            try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
             chargeText(model.a11yLabel)
             try chargeInlineText(model.children)
         case .richText(let model): chargeText(model.value)

@@ -17,6 +17,7 @@ class RowViewModel: Identifiable, Hashable, BaseStyleAdaptive, PredicateHandling
     var width: CGFloat = 0
     var cancellable: AnyCancellable?
     var componentConfig: ComponentConfig?
+    let placeholderPredicateCache: PlaceholderPredicateCache?
 
     @Published var animate: Bool = false
 
@@ -46,13 +47,14 @@ class RowViewModel: Identifiable, Hashable, BaseStyleAdaptive, PredicateHandling
         self.globalBreakPoints = globalBreakPoints
         self.offers = offers
         self.catalogItemContext = catalogItemContext
+        self.placeholderPredicateCache = PlaceholderPredicateCache.make(for: predicates)
 
-        animate = shouldApply() && !animatableStyle.isNil
+        animate = !animatableStyle.isNil && shouldApply()
         cancellable = layoutState?.itemsPublisher
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 guard let self else { return }
-                animate = shouldApply() && !animatableStyle.isNil
+                animate = !animatableStyle.isNil && shouldApply()
             }
     }
 

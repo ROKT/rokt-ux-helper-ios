@@ -704,8 +704,8 @@ final class SelectResponseTests: XCTestCase {
             breakpoints: ["narrow": 300, "wide": 600]
         )
 
-        // 4 outer + 4 slot nodes + 1 progress view (the unreachable distribution cannot write totalItems).
-        try assertPlacementBudget(candidate, expected: 9, distributions: 1)
+        // 4 outer nodes + 1 extra predicate + 4 slot nodes + 1 progress view (the unreachable distribution cannot write totalItems).
+        try assertPlacementBudget(candidate, expected: 10, distributions: 1)
     }
 
     func test_decoded_slot_variants_clear_layout_expansion_after_config_decode() throws {
@@ -2458,6 +2458,275 @@ final class SelectResponseTests: XCTestCase {
         let response = try decodePlacements([candidate])
         XCTAssertTrue(response.rejectedPlacements.isEmpty)
         XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["progress"])
+    }
+
+    func test_charges_when_predicates_across_distributions_and_rejects_overflow() throws {
+        let placeholderPredicate: [String: Any] = [
+            "type": "Placeholder",
+            "predicate": [
+                "type": "TextValue",
+                "content": ["condition": "is", "input": "%^DATA.creativeCopy.title^%", "value": "Example"]
+            ]
+        ]
+        let slotLayout: [String: Any] = [
+            "type": "When",
+            "node": ["predicates": Array(repeating: placeholderPredicate, count: 20), "children": [] as [Any]]
+        ]
+        let slot = try layoutVariantSlot(slotLayout)
+        let outer: [String: Any] = [
+            "type": "Column",
+            "node": ["children": Array(repeating: distribution("OneByOneDistribution"), count: 3)]
+        ]
+        let candidate = try placement("progress", slots: [slot], outerLayout: outer)
+
+        // 4 outer nodes + 3 distributions * (1 When node + 19 extra predicates).
+        try assertPlacementBudget(candidate, expected: 64, distributions: 3)
+    }
+
+    func test_charges_when_predicates_in_accessibility_and_catalog_walkers() throws {
+        let placeholderPredicate: [String: Any] = [
+            "type": "Placeholder",
+            "predicate": [
+                "type": "TextValue",
+                "content": ["condition": "is", "input": "%^DATA.creativeCopy.title^%", "value": "Example"]
+            ]
+        ]
+        let whenNode: [String: Any] = [
+            "type": "When",
+            "node": ["predicates": Array(repeating: placeholderPredicate, count: 5), "children": [] as [Any]]
+        ]
+        let row: [String: Any] = ["type": "Row", "node": ["children": [whenNode]]]
+        let group: [String: Any] = ["type": "AccessibilityGrouped", "node": ["child": row]]
+        // 1 group + 1 row + 1 when + 4 extra predicates.
+        XCTAssertEqual(try variantCost(group), 7)
+
+        let cardCarousel = catalog("CatalogCarouselCollection", template: row)
+        // 1 carousel + (2 items + 1 template adaptation) * (1 row + 1 when + 4 extra predicates).
+        XCTAssertEqual(try variantCost(cardCarousel, itemCount: 2), 19)
+
+        let actionRow: [String: Any] = ["type": "Row", "node": ["children": [textLink(children: [whenNode])]]]
+        let actionCarousel = catalog("CatalogCarouselCollection", template: actionRow)
+        // 1 carousel + (1 item + 1 template adaptation) * (1 row + 1 link + 1 when + 4 extra predicates).
+        XCTAssertEqual(try variantCost(actionCarousel, itemCount: 1), 15)
+    }
+
+    func test_charges_conditional_transition_predicates_against_expanded_budget() throws {
+        let placeholderPredicate: [String: Any] = [
+            "type": "Placeholder",
+            "predicate": [
+                "type": "TextValue",
+                "content": ["condition": "is", "input": "%^DATA.creativeCopy.title^%", "value": "Example"]
+            ]
+        ]
+        let row: [String: Any] = [
+            "type": "Row",
+            "node": [
+                "styles": [
+                    "conditionalTransitions": [
+                        "duration": 0,
+                        "value": ["own": ["container": ["opacity": 0.5]]],
+                        "predicates": Array(repeating: placeholderPredicate, count: 10)
+                    ]
+                ],
+                "children": [] as [Any]
+            ]
+        ]
+        // 1 row + 10 conditional transition predicates.
+        XCTAssertEqual(try variantCost(row), 11)
+
+        let slot = try layoutVariantSlot(row)
+        let outer: [String: Any] = [
+            "type": "Column",
+            "node": ["children": Array(repeating: distribution("OneByOneDistribution"), count: 2)]
+        ]
+        let candidate = try placement("progress", slots: [slot], outerLayout: outer)
+        // 3 outer nodes + 2 distributions * (1 row + 10 conditional transition predicates).
+        try assertPlacementBudget(candidate, expected: 25, distributions: 2)
+    }
+
+    func test_gallery_counter_transition_charges_standalone_combined_and_stacked_budgets() throws {
+        let oneImage: [String: Any] = ["images": ["front": [String: Any]()]]
+        let twoImages: [String: Any] = ["images": ["front": [String: Any](), "side": [String: Any]()]]
+        let noImages: [String: Any] = [:]
+        let gallery = counterTransitionGallery(predicateCount: 5)
+
+        // Standalone: charges counter predicates only when the first catalog item has more than one image.
+        var standaloneActiveSlot = try layoutVariantSlot(gallery)
+        standaloneActiveSlot["offer"] = ["creative": [String: Any](), "catalog_items": [twoImages, oneImage]]
+        var standaloneSingleFirstSlot = try layoutVariantSlot(gallery)
+        standaloneSingleFirstSlot["offer"] = ["creative": [String: Any](), "catalog_items": [oneImage, twoImages]]
+        let standalonePlacements = try [
+            placement("standalone-active", slots: [standaloneActiveSlot]),
+            placement("standalone-single-first", slots: [standaloneSingleFirstSlot]),
+            placement("other")
+        ]
+        // Active: gallery (1) + max images (2) + counter predicates (5) = 8;
+        // single-image first item: gallery (1) + max images (2) = 3.
+        let standaloneAtActiveLimit = try decodePlacements(standalonePlacements, expandedLayoutCostLimit: 8)
+        XCTAssertEqual(
+            standaloneAtActiveLimit.plugins?.compactMap { $0.plugin?.id },
+            ["standalone-active", "standalone-single-first", "other"]
+        )
+        XCTAssertTrue(standaloneAtActiveLimit.rejectedPlacements.isEmpty)
+        let standaloneBelowActiveLimit = try decodePlacements(standalonePlacements, expandedLayoutCostLimit: 7)
+        XCTAssertEqual(
+            standaloneBelowActiveLimit.plugins?.compactMap { $0.plugin?.id },
+            ["standalone-single-first", "other"]
+        )
+        XCTAssertEqual(
+            standaloneBelowActiveLimit.rejectedPlacements,
+            [.expandedLayoutNodes(count: 8, distributions: 0, limit: 7)]
+        )
+        let standaloneBelowSingleLimit = try decodePlacements(
+            try [placement("standalone-single-first", slots: [standaloneSingleFirstSlot]), placement("other")],
+            expandedLayoutCostLimit: 2
+        )
+        XCTAssertEqual(standaloneBelowSingleLimit.plugins?.compactMap { $0.plugin?.id }, ["other"])
+        XCTAssertEqual(
+            standaloneBelowSingleLimit.rejectedPlacements,
+            [.expandedLayoutNodes(count: 3, distributions: 0, limit: 2)]
+        )
+
+        // Combined: charges once when any selectable catalog item has more than one image, even with multiple multi-image items.
+        let combinedLayout = catalog(
+            "CatalogCombinedCollection",
+            template: ["type": "Column", "node": ["children": [gallery]]]
+        )
+        var combinedMixedSlot = try layoutVariantSlot(combinedLayout)
+        combinedMixedSlot["offer"] = ["creative": [String: Any](), "catalog_items": [oneImage, twoImages, twoImages]]
+        var combinedSingleSlot = try layoutVariantSlot(combinedLayout)
+        combinedSingleSlot["offer"] = ["creative": [String: Any](), "catalog_items": [oneImage, noImages]]
+        let combinedPlacements = try [
+            placement("combined-mixed", slots: [combinedMixedSlot]),
+            placement("combined-single", slots: [combinedSingleSlot]),
+            placement("other")
+        ]
+        // Mixed (2 multi-image items): collection (1) + column (1) + gallery (1) + max images (2) + counter predicates (5) = 10;
+        // single-image items only: collection (1) + column (1) + gallery (1) + max image (1) = 4.
+        let combinedAtLimit = try decodePlacements(combinedPlacements, expandedLayoutCostLimit: 10)
+        XCTAssertEqual(
+            combinedAtLimit.plugins?.compactMap { $0.plugin?.id },
+            ["combined-mixed", "combined-single", "other"]
+        )
+        XCTAssertTrue(combinedAtLimit.rejectedPlacements.isEmpty)
+        let combinedBelowMixedLimit = try decodePlacements(combinedPlacements, expandedLayoutCostLimit: 9)
+        XCTAssertEqual(combinedBelowMixedLimit.plugins?.compactMap { $0.plugin?.id }, ["combined-single", "other"])
+        XCTAssertEqual(
+            combinedBelowMixedLimit.rejectedPlacements,
+            [.expandedLayoutNodes(count: 10, distributions: 0, limit: 9)]
+        )
+        let combinedBelowSingleLimit = try decodePlacements(
+            try [placement("combined-single", slots: [combinedSingleSlot]), placement("other")],
+            expandedLayoutCostLimit: 3
+        )
+        XCTAssertEqual(combinedBelowSingleLimit.plugins?.compactMap { $0.plugin?.id }, ["other"])
+        XCTAssertEqual(
+            combinedBelowSingleLimit.rejectedPlacements,
+            [.expandedLayoutNodes(count: 4, distributions: 0, limit: 3)]
+        )
+
+        // Stacked: charges counter predicates once per catalog item that has more than one image.
+        let stackedLayout = catalog(
+            "CatalogStackedCollection",
+            template: ["type": "Column", "node": ["children": [gallery]]]
+        )
+        var stackedMixedSlot = try layoutVariantSlot(stackedLayout)
+        stackedMixedSlot["offer"] = ["creative": [String: Any](), "catalog_items": [twoImages, oneImage, twoImages]]
+        var stackedSingleSlot = try layoutVariantSlot(stackedLayout)
+        stackedSingleSlot["offer"] = ["creative": [String: Any](), "catalog_items": [oneImage, noImages]]
+        let stackedPlacements = try [
+            placement("stacked-mixed", slots: [stackedMixedSlot]),
+            placement("stacked-single", slots: [stackedSingleSlot]),
+            placement("other")
+        ]
+        // Mixed (3 items, 2 multi-image): collection (1) + 3 * (column + gallery + 2 images) (12) + 2 * 5 predicates (10) = 23;
+        // single-image items only (2 items, 0 multi-image): collection (1) + 2 * (column + gallery + 1 image) (6) = 7.
+        let stackedAtLimit = try decodePlacements(stackedPlacements, expandedLayoutCostLimit: 23)
+        XCTAssertEqual(
+            stackedAtLimit.plugins?.compactMap { $0.plugin?.id },
+            ["stacked-mixed", "stacked-single", "other"]
+        )
+        XCTAssertTrue(stackedAtLimit.rejectedPlacements.isEmpty)
+        let stackedBelowMixedLimit = try decodePlacements(stackedPlacements, expandedLayoutCostLimit: 22)
+        XCTAssertEqual(stackedBelowMixedLimit.plugins?.compactMap { $0.plugin?.id }, ["stacked-single", "other"])
+        XCTAssertEqual(
+            stackedBelowMixedLimit.rejectedPlacements,
+            [.expandedLayoutNodes(count: 23, distributions: 0, limit: 22)]
+        )
+        let stackedBelowSingleLimit = try decodePlacements(
+            try [placement("stacked-single", slots: [stackedSingleSlot]), placement("other")],
+            expandedLayoutCostLimit: 6
+        )
+        XCTAssertEqual(stackedBelowSingleLimit.plugins?.compactMap { $0.plugin?.id }, ["other"])
+        XCTAssertEqual(
+            stackedBelowSingleLimit.rejectedPlacements,
+            [.expandedLayoutNodes(count: 7, distributions: 0, limit: 6)]
+        )
+    }
+
+    func test_gallery_counter_transition_skips_inactive_counters() throws {
+        let twoImages: [String: Any] = ["images": ["front": [String: Any](), "side": [String: Any]()]]
+        let dotsGallery = counterTransitionGallery(predicateCount: 5, indicatorType: "dots")
+        let hiddenIndicatorsGallery = counterTransitionGallery(predicateCount: 5, showIndicators: false)
+        let nonCounterTransitionGallery = counterTransitionGallery(
+            predicateCount: 5,
+            transitionValue: ["own": ["container": ["opacity": 0.5]]]
+        )
+
+        var dotsSlot = try layoutVariantSlot(dotsGallery)
+        dotsSlot["offer"] = ["creative": [String: Any](), "catalog_items": [twoImages]]
+        var hiddenSlot = try layoutVariantSlot(hiddenIndicatorsGallery)
+        hiddenSlot["offer"] = ["creative": [String: Any](), "catalog_items": [twoImages]]
+        var nonCounterSlot = try layoutVariantSlot(nonCounterTransitionGallery)
+        nonCounterSlot["offer"] = ["creative": [String: Any](), "catalog_items": [twoImages]]
+
+        let placements = try [
+            placement("dots", slots: [dotsSlot]),
+            placement("hidden", slots: [hiddenSlot]),
+            placement("non-counter-style", slots: [nonCounterSlot]),
+            placement("other")
+        ]
+        // Inactive counters charge only gallery (1) + max images (2) = 3, with no transition predicates.
+        let atLimit = try decodePlacements(placements, expandedLayoutCostLimit: 3)
+        XCTAssertEqual(
+            atLimit.plugins?.compactMap { $0.plugin?.id },
+            ["dots", "hidden", "non-counter-style", "other"]
+        )
+        XCTAssertTrue(atLimit.rejectedPlacements.isEmpty)
+
+        let belowLimit = try decodePlacements(placements, expandedLayoutCostLimit: 2)
+        let rejection = SelectDecodeLimits.Exceeded.expandedLayoutNodes(count: 3, distributions: 0, limit: 2)
+        XCTAssertEqual(belowLimit.plugins?.compactMap { $0.plugin?.id }, ["other"])
+        XCTAssertEqual(belowLimit.rejectedPlacements, Array(repeating: rejection, count: 3))
+    }
+
+    private func counterTransitionGallery(
+        predicateCount: Int,
+        indicatorType: String = "counter",
+        showIndicators: Bool? = nil,
+        transitionValue: [String: Any] = ["counterIndicator": ["container": ["opacity": 0.5]]]
+    ) -> [String: Any] {
+        let placeholderPredicate: [String: Any] = [
+            "type": "Placeholder",
+            "predicate": [
+                "type": "TextValue",
+                "content": ["condition": "is", "input": "%^DATA.creativeCopy.title^%", "value": "Example"]
+            ]
+        ]
+        var node: [String: Any] = [
+            "indicatorType": indicatorType,
+            "styles": [
+                "conditionalTransitions": [
+                    "duration": 0,
+                    "value": transitionValue,
+                    "predicates": Array(repeating: placeholderPredicate, count: predicateCount)
+                ]
+            ]
+        ]
+        if let showIndicators {
+            node["showIndicators"] = showIndicators
+        }
+        return ["type": "CatalogImageGallery", "node": node]
     }
 
     // MARK: - Fixtures

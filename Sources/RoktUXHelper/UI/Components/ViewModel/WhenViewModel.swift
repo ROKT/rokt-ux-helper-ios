@@ -19,6 +19,8 @@ class WhenViewModel: Identifiable, Hashable, PredicateHandling, ObservableObject
     var componentConfig: ComponentConfig?
     var width: CGFloat = 0
     var cancellable: AnyCancellable?
+    var placeholderResolver: PlaceholderPredicateResolver { .shared }
+    let placeholderPredicateCache: PlaceholderPredicateCache?
     @Published var animate: Bool = false
 
     init(children: [LayoutSchemaViewModel]? = nil,
@@ -37,12 +39,13 @@ class WhenViewModel: Identifiable, Hashable, PredicateHandling, ObservableObject
         self.layoutState = layoutState
         self.catalogItemContext = catalogItemContext
         self.predicateOfferIndex = predicateOfferIndex
+        self.placeholderPredicateCache = PlaceholderPredicateCache.make(for: predicates)
 
         cancellable = layoutState?.itemsPublisher
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in
                 guard let self else { return }
-                animate = shouldApply() && predicates?.isEmpty == false
+                animate = predicates?.isEmpty == false && shouldApply()
             }
     }
 
