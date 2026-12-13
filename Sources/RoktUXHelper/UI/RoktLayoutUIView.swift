@@ -25,10 +25,12 @@ import SwiftUI
 
     public override init(frame: CGRect) {
         super.init(frame: frame)
+        clipsToBounds = true
     }
 
     public required init?(coder aDecoder: NSCoder) {
         super.init(coder: aDecoder)
+        clipsToBounds = true
     }
 
     /// Initializes a new instance with the specified parameters.
@@ -52,6 +54,7 @@ import SwiftUI
         self.onPlatformEvent = onPlatformEvent
         self.onEmbeddedSizeChange = onEmbeddedSizeChange
         super.init(frame: .zero)
+        clipsToBounds = true
     }
 
     override public func layoutSubviews() {
@@ -176,6 +179,8 @@ extension RoktLayoutUIView: LayoutLoader {
         let vc = ResizableHostingController(rootView: AnyView(injectedView()))
         guard let swiftUIView = vc.view else { return }
 
+        clipsToBounds = true
+        swiftUIView.clipsToBounds = true
         self.roktEmbeddedSwiftUIView = swiftUIView
         parentViewControllers?.addChild(vc)
         swiftUIView.translatesAutoresizingMaskIntoConstraints = false

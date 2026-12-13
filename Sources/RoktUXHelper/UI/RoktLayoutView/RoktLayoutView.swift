@@ -6,6 +6,7 @@ import SwiftUI
 @available(iOS 15, *)
 public struct RoktLayoutView: View {
     @StateObject private var viewModel: RoktLayoutViewModel
+    @State private var slotClipBounds: CGRect?
 
     /// Initializes a new instance with the specified parameters.
     /// - Parameters:
@@ -37,6 +38,10 @@ public struct RoktLayoutView: View {
                 view
                     .frame(height: viewModel.height)
                     .frame(maxWidth: .infinity)
+                    .clipped()
+                    .contentShape(Rectangle())
+                    .readGlobalFrame { slotClipBounds = $0 }
+                    .environment(\.embeddedSlotClipBounds, slotClipBounds)
             case .empty:
                 EmptyView()
             }

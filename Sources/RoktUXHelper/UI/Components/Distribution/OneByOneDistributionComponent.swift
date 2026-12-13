@@ -164,7 +164,7 @@ struct OneByOneDistributionComponent: View {
                         frameChangeIndex += 1
                     }
                 }
-                .onBecomingViewed(currentOffer: currentOffer) { visibilityInfo in
+                .onBecomingViewed(currentOffer: currentOffer, visibilityFrameReportDepth: 2) { visibilityInfo in
                     if visibilityInfo.isInViewAndCorrectSize {
                         model.sendCreativeViewedEvent(currentOffer: currentOffer)
                     }

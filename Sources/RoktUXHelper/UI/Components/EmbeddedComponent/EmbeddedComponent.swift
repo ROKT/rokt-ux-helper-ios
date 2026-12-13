@@ -4,11 +4,13 @@ import SwiftUI
 struct EmbeddedComponent: View {
 
     @SwiftUI.Environment(\.colorScheme) var colorScheme
+    @SwiftUI.Environment(\.embeddedSlotClipBounds) private var hostSlotClipBounds
     @StateObject var globalScreenSize = GlobalScreenSize()
 
     @StateObject private var viewModel: EmbeddedComponentViewModel
     @State private var availableWidth: CGFloat?
     @State private var availableHeight: CGFloat?
+    @State private var slotClipBounds: CGRect?
 
     init(
         layout: LayoutSchemaViewModel,
@@ -47,16 +49,33 @@ struct EmbeddedComponent: View {
             globalScreenSize.width = size.width
             globalScreenSize.height = size.height
         }
-        .onLoad {
-            viewModel.onLoad()
-        }
         .onFirstTouch {
             viewModel.onFirstTouch()
+        }
+        .clipped()
+        .contentShape(Rectangle())
+        .readGlobalFrame { slotClipBounds = $0 }
+        .onLoad {
+            viewModel.onLoad()
         }
         .onChange(of: colorScheme) { newColor in
             viewModel.updateColorScheme(newColor)
         }
+        .environment(\.embeddedSlotClipBounds, effectiveSlotClipBounds)
         .environmentObject(globalScreenSize)
+    }
+
+    private var effectiveSlotClipBounds: CGRect? {
+        switch (hostSlotClipBounds, slotClipBounds) {
+        case let (host?, own?):
+            return host.intersection(own)
+        case let (host?, nil):
+            return host
+        case let (nil, own?):
+            return own
+        case (nil, nil):
+            return nil
+        }
     }
 
     func notifyHeightChanged(_ newHeight: CGFloat) {

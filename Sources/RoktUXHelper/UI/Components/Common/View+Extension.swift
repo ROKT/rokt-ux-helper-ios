@@ -15,6 +15,17 @@ extension View {
         )
     }
 
+    func readGlobalFrame(onChange: @escaping (CGRect) -> Void) -> some View {
+        background(
+            GeometryReader { geometryProxy in
+                let frame = geometryProxy.frame(in: .global)
+                Color.clear
+                    .onAppear { onChange(frame) }
+                    .onChange(of: frame) { onChange($0) }
+            }
+        )
+    }
+
     func readSize(spacing: SpacingStylingProperties? = nil, onChange: ((CGSize) -> Void)?) -> some View {
         background(
             GeometryReader { geometryProxy in
@@ -74,9 +85,29 @@ extension View {
     // cancel when dropping below threshold, and trigger once per offer.
     func onBecomingViewed(
         currentOffer: Int? = nil,
+        visibilityFrameReportDepth: Int = 1,
         execute: ((_ visibilityInfo: ComponentVisibilityInfo) -> Void)?
     ) -> some View {
-        modifier(BecomingViewedModifier(currentOffer: currentOffer, execute: execute))
+        modifier(
+            BecomingViewedModifier(
+                currentOffer: currentOffer,
+                visibilityFrameReportDepth: visibilityFrameReportDepth,
+                execute: execute
+            )
+        )
+    }
+
+    func reportRenderedVisibilityFrameIfNeeded(_ shouldReport: Bool) -> some View {
+        background {
+            if shouldReport {
+                GeometryReader { proxy in
+                    Color.clear.preference(
+                        key: RenderedVisibilityFrameKey.self,
+                        value: proxy.frame(in: .global)
+                    )
+                }
+            }
+        }
     }
 
     @ViewBuilder func `ifLet`<Content: View, T>(
@@ -127,46 +158,102 @@ class ComponentVisibilityInfo {
     }
 }
 
+private struct EmbeddedSlotClipBoundsKey: EnvironmentKey {
+    static let defaultValue: CGRect? = nil
+}
+
+private struct VisibilityFrameReportDepthKey: EnvironmentKey {
+    static let defaultValue: Int = 0
+}
+
+private struct RenderedVisibilityFrameKey: PreferenceKey {
+    static var defaultValue: CGRect?
+    static func reduce(value: inout CGRect?, nextValue: () -> CGRect?) {
+        if value == nil {
+            value = nextValue()
+        }
+    }
+}
+
+extension EnvironmentValues {
+    var embeddedSlotClipBounds: CGRect? {
+        get { self[EmbeddedSlotClipBoundsKey.self] }
+        set { self[EmbeddedSlotClipBoundsKey.self] = newValue }
+    }
+
+    var visibilityFrameReportDepth: Int {
+        get { self[VisibilityFrameReportDepthKey.self] }
+        set { self[VisibilityFrameReportDepthKey.self] = newValue }
+    }
+}
+
 // MARK: - Internal visibility tracking
+
+private struct VisibilityMetrics: Equatable {
+    let intersectPercent: CGFloat
+    let screenIntersectPercent: CGFloat
+}
 
 @available(iOS 15, *)
 private struct BecomingViewedModifier: ViewModifier {
     let currentOffer: Int?
+    let visibilityFrameReportDepth: Int
     let execute: ((_ visibilityInfo: ComponentVisibilityInfo) -> Void)?
 
+    @SwiftUI.Environment(\.embeddedSlotClipBounds) private var embeddedSlotClipBounds
+    @State private var renderedVisibilityFrame: CGRect?
     @State private var visibilityTimer: Timer?
     @State private var lastTriggeredOffer: Int?
     @State private var latestIntersectPercent: CGFloat = 0
+    @State private var latestScreenIntersectPercent: CGFloat = 0
     @State private var latestProxySize: CGSize = .zero
 
     func body(content: Content) -> some View {
+        let isEmbedded = embeddedSlotClipBounds != nil
         content
+            .environment(\.visibilityFrameReportDepth, isEmbedded ? visibilityFrameReportDepth : 0)
+            .onPreferenceChange(RenderedVisibilityFrameKey.self) { frame in
+                renderedVisibilityFrame = frame
+            }
             .background(
                 GeometryReader { proxy in
-                    let intersectPercent = UIScreen.main.bounds.intersectPercent(proxy)
-                    let proxySize = proxy.size
+                    let wrapperFrame = proxy.frame(in: .global)
+                    let screenBounds = UIScreen.main.bounds
+                    let visibleBounds = screenBounds
+                        .clippedVisibilityBounds(slotBounds: embeddedSlotClipBounds)
+                    let targetFrame = isEmbedded
+                        ? (renderedVisibilityFrame ?? wrapperFrame)
+                        : wrapperFrame
+                    let intersectPercent = visibleBounds.intersectPercent(of: targetFrame)
+                    let screenIntersectPercent = screenBounds.intersectPercent(of: wrapperFrame)
+                    let metrics = VisibilityMetrics(
+                        intersectPercent: intersectPercent,
+                        screenIntersectPercent: screenIntersectPercent
+                    )
+                    let proxySize = targetFrame.size
                     Color.clear
                         .onAppear {
-                            handleVisibilityChange(intersectPercent: intersectPercent, proxySize: proxySize)
+                            handleVisibilityChange(metrics: metrics, proxySize: proxySize)
                         }
-                        .onChange(of: intersectPercent) { newValue in
-                            handleVisibilityChange(intersectPercent: newValue, proxySize: proxySize)
+                        .onChange(of: metrics) { newValue in
+                            handleVisibilityChange(metrics: newValue, proxySize: proxySize)
                         }
                         .onChange(of: currentOffer) { _ in
                             // Reset once per offer gate and cancel any pending timer when the offer changes
                             cancelTimer()
                             lastTriggeredOffer = nil
-                            handleVisibilityChange(intersectPercent: intersectPercent, proxySize: proxySize)
+                            handleVisibilityChange(metrics: metrics, proxySize: proxySize)
                         }
                         .onDisappear { cancelTimer() }
                 }
             )
     }
 
-    private func handleVisibilityChange(intersectPercent: CGFloat, proxySize: CGSize) {
-        latestIntersectPercent = intersectPercent
+    private func handleVisibilityChange(metrics: VisibilityMetrics, proxySize: CGSize) {
+        latestIntersectPercent = metrics.intersectPercent
+        latestScreenIntersectPercent = metrics.screenIntersectPercent
         latestProxySize = proxySize
-        let aboveThreshold = intersectPercent > 0.5
+        let aboveThreshold = metrics.intersectPercent > 0.5
 
         if aboveThreshold {
             guard shouldTriggerForCurrentOffer() else { return }
@@ -174,10 +261,11 @@ private struct BecomingViewedModifier: ViewModifier {
             if visibilityTimer == nil {
                 visibilityTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: false) { _ in
                     let currentIntersect = latestIntersectPercent
+                    let currentScreenIntersect = latestScreenIntersectPercent
                     if currentIntersect > 0.5 {
                         let info = ComponentVisibilityInfo(
                             isVisible: true,
-                            isObscured: currentIntersect < 1.0,
+                            isObscured: currentScreenIntersect < 1.0,
                             incorrectlySized: latestProxySize.width <= 0 || latestProxySize.height <= 0
                         )
                         execute?(info)

@@ -74,6 +74,7 @@ enum ContentWidthPolicy {
 @available(iOS 15, *)
 struct LayoutSchemaModifier: ViewModifier, SpacingStyleable {
     @SwiftUI.Environment(\.useContentHeightForPercentages) private var useContentHeightForPercentages
+    @SwiftUI.Environment(\.visibilityFrameReportDepth) private var visibilityFrameReportDepth
     @SwiftUI.Environment(\.useContentWidthForPercentages) private var useContentWidthForPercentages
     @SwiftUI.Environment(\.widthOfferFollowsContent) private var widthOfferFollowsContent
     @State private var hasPercentageWidthSubtree = false
@@ -147,6 +148,7 @@ struct LayoutSchemaModifier: ViewModifier, SpacingStyleable {
     }
 
     func body(content: Content) -> some View {
+        let renderedOffset = getOffset()
         let resolvesOwnPercentageWidth = PercentageWidthModifier(
             width: useContentWidthForPercentages ? nil : parentWidth,
             percentage: dimension?.width,
@@ -158,6 +160,7 @@ struct LayoutSchemaModifier: ViewModifier, SpacingStyleable {
             .onPreferenceChange(ResolvedPercentageWidthKey.self) { hasPercentageWidthSubtree = $0 }
             // Wrapping columns need content-height children to avoid a sizing feedback loop.
             .environment(\.useContentHeightForPercentages, usesContentHeightForPercentages)
+            .environment(\.visibilityFrameReportDepth, max(0, visibilityFrameReportDepth - 1))
             // Ordinary layout components reset this for their content. The three transparent forwarding
             // containers pass it on instead, until a wrapper whose width is set from outside stops it.
             .environment(\.useContentWidthForPercentages, false)
@@ -199,7 +202,8 @@ struct LayoutSchemaModifier: ViewModifier, SpacingStyleable {
                 isContainer: isContainer
             )
             .opacity(Double(container?.opacity ?? 1))
-            .offset(offset: getOffset())
+            .reportRenderedVisibilityFrameIfNeeded(visibilityFrameReportDepth > 0 && renderedOffset != .zeroOffset)
+            .offset(offset: renderedOffset)
             .ifLet(dimension?.rotateZ) { $0.rotate(rotateZ: $1) }
             // HAS TO BE APPLIED AFTER BACKGROUND BUT BEFORE MARGIN
             .alignSelf(
