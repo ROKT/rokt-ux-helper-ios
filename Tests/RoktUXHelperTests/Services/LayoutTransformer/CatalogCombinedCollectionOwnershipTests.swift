@@ -818,4 +818,33 @@ final class CatalogCombinedCollectionOwnershipTests: XCTestCase {
         XCTAssertEqual((layoutState.items[LayoutState.activeCatalogItemKey] as? CatalogItem)?.catalogItemId, "blue-small")
         XCTAssertNil(layoutState.items[LayoutState.activeCatalogItemScopeKey] as? String)
     }
+
+    func test_inStockItemIDs_returnsEmptyWhenOfferHasNoInStockItems() {
+        let outOfStock = CatalogItem.mock(catalogItemId: "item-1", inventoryStatus: "OutOfStock")
+        let offer = OfferModel(
+            campaignId: "oos",
+            creative: OfferModel.mock().creative,
+            catalogItems: [outOfStock],
+            catalogItemGroup: CatalogItemGroup(
+                groupId: "g1",
+                catalogItemIds: (0..<500).map { "item-\($0)" },
+                attributes: nil,
+                metadata: nil
+            ),
+            transactionData: nil
+        )
+
+        XCTAssertTrue(CatalogTemplateScope.inStockItemIDs(for: offer).isEmpty)
+    }
+
+    func test_multipleDistributionsWithDistinctDropdownLayouts_prepareAndResolveIndependently() throws {
+        let offers = [variantOffer(marker: "a"), variantOffer(marker: "b")]
+        let transformed = try transformPlacement(offers, outerChildren: [
+            whenNode(below: true, children: [placementDropdownNode, oneByOneNode, placementDropdownNode]),
+            whenNode(below: false, children: [oneByOneNode, placementDropdownNode])
+        ], eventService: eventService, templateDropdownCounts: [0: 0, 1: 0])
+        let dropdowns = placementDropdowns(in: transformed)
+        XCTAssertEqual(dropdowns.map(\.attributeLabel), ["Color", "Size", "Color"])
+        XCTAssertEqual(dropdowns.map { $0.options.map(\.label) }, [["Red", "Blue"], ["Small", "Large"], ["Red", "Blue"]])
+    }
 }

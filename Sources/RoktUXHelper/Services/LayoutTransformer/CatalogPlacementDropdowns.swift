@@ -57,7 +57,7 @@ final class CatalogPlacementDropdowns {
     }
 
     func prepare(scopes: [Int: CatalogTemplateScope]) {
-        guard !groups.isEmpty else { return }
+        guard !groups.isEmpty, !dropdowns.isEmpty else { return }
         for id in dropdowns.indices {
             // Use a distribution in the same `when` branch or an enclosing one: the nearest before the
             // dropdown, else the first after it.
@@ -73,12 +73,17 @@ final class CatalogPlacementDropdowns {
                 ? groups[group].leadingCount.advanceAndReturnPrevious()
                 : groups[group].trailingCount.advanceAndReturnPrevious()
         }
+        var stockByAttribute: [Int: [Int: Bool]] = [:]
         for index in groups.indices {
-            groups[index].slots = slots(for: groups[index], scopes: scopes)
+            groups[index].slots = slots(for: groups[index], scopes: scopes, stockByAttribute: &stockByAttribute)
         }
     }
 
-    private func slots(for group: Group, scopes: [Int: CatalogTemplateScope]) -> [Int: Slot] {
+    private func slots(
+        for group: Group,
+        scopes: [Int: CatalogTemplateScope],
+        stockByAttribute: inout [Int: [Int: Bool]]
+    ) -> [Int: Slot] {
         let leadingCount = group.leadingCount
         let trailingCount = group.trailingCount
         guard leadingCount + trailingCount > 0 else { return [:] }
@@ -101,13 +106,24 @@ final class CatalogPlacementDropdowns {
             let firstTrailingIndex = usesAlignedIndex ? alignedIndex : max(leadingCount, templateCount)
             var hasDropdown = false
             var selectableDropdownCount = 0
-            for (attributeIndex, attribute) in attributes.enumerated() {
-                let isTrailing = (firstTrailingIndex..<(firstTrailingIndex + trailingCount)).contains(attributeIndex)
-                guard attributeIndex < leadingCount || isTrailing,
-                      let options = attribute.options, options.count > 1 else { continue }
-                hasDropdown = true
-                if options.contains(where: { $0.hasStock(in: scope.inStockItemIDs) }) {
-                    selectableDropdownCount += 1
+            let leadingEnd = min(leadingCount, attributes.count)
+            let trailingStart = min(firstTrailingIndex, attributes.count)
+            let trailingEnd = min(firstTrailingIndex + trailingCount, attributes.count)
+            for range in [0..<leadingEnd, trailingStart..<trailingEnd] {
+                for attributeIndex in range {
+                    guard let options = attributes[attributeIndex].options, options.count > 1 else { continue }
+                    hasDropdown = true
+                    let hasStock: Bool
+                    if let cached = stockByAttribute[index]?[attributeIndex] {
+                        hasStock = cached
+                    } else {
+                        let computed = options.contains { $0.hasStock(in: scope.inStockItemIDs) }
+                        stockByAttribute[index, default: [:]][attributeIndex] = computed
+                        hasStock = computed
+                    }
+                    if hasStock {
+                        selectableDropdownCount += 1
+                    }
                 }
             }
             if hasDropdown {

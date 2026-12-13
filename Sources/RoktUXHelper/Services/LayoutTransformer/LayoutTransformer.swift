@@ -75,6 +75,10 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         }
     }
 
+    private final class ScopeCache {
+        var scopes: [Int: CatalogTemplateScope] = [:]
+    }
+
     let layoutPlugin: LayoutPlugin
     let layoutState: LayoutState
     private let textBudget: BNFPlacementTextBudget
@@ -85,6 +89,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
     let extractor: Extractor
     let depthCounter: LayoutDepthCounter
     let placementDropdowns: CatalogPlacementDropdowns
+    private let offerCatalogScopes = ScopeCache()
     private let slotOffers: [OfferModel?]
     let slotsContainNewAction: Bool
 
@@ -139,10 +144,21 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         case .inner(.generic(.some(let offer), let offerIndex)),
              .inner(.positive(let offer, let offerIndex)),
              .inner(.negative(let offer, let offerIndex)):
-            return CatalogTemplateScope(offer: offer, offerIndex: offerIndex)
+            return cachedCatalogScope(for: offer, offerIndex: offerIndex)
         default:
             return nil
         }
+    }
+
+    private func cachedCatalogScope(for offer: OfferModel, offerIndex: Int?) -> CatalogTemplateScope {
+        if let offerIndex, let cached = offerCatalogScopes.scopes[offerIndex] {
+            return cached
+        }
+        let scope = CatalogTemplateScope(offer: offer, offerIndex: offerIndex)
+        if let offerIndex {
+            offerCatalogScopes.scopes[offerIndex] = scope
+        }
+        return scope
     }
 
     private func transactionData(for context: Context) -> TransactionData? {
@@ -600,7 +616,7 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         }
 
         // Set the first catalog item as active.
-        let templateScope = CatalogTemplateScope(offer: offer, offerIndex: context.offerIndex)
+        let templateScope = cachedCatalogScope(for: offer, offerIndex: context.offerIndex)
         if let firstCatalogItem = offer.catalogItems?.first {
             layoutState.publishActiveCatalogItem(firstCatalogItem, scopeId: templateScope.id)
         }

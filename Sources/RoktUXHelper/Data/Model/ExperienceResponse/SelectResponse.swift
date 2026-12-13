@@ -147,6 +147,9 @@ private struct SelectPlugins: Decodable {
 enum SelectDecodeLimits {
     static let maxSlotCount = 128
     static let maxCatalogItemCount = 128
+    static let maxCatalogItemGroupIdCount = maxCatalogItemCount
+    static let maxCatalogItemGroupAttributeCount = 64
+    static let maxCatalogItemGroupOptionCount = maxCatalogItemCount
     static let maxLayoutNodeCount = 4_096
     /// Bounds the outer layout and each distribution's slot layouts, including authored text,
     /// progress indicator page views, and the structural cost of catalog templates, gallery images,
@@ -274,6 +277,7 @@ enum SelectDecodeLimits {
     enum Exceeded: Error, Equatable, CustomStringConvertible {
         case slots
         case catalogItems
+        case catalogItemGroup
         case layoutNodes
         case expandedLayoutNodes(count: Int, distributions: Int, limit: Int = SelectDecodeLimits.maxExpandedLayoutCost)
         case dropdownOptionWork(count: Int, distributions: Int, limit: Int)
@@ -287,6 +291,8 @@ enum SelectDecodeLimits {
                 return "more than \(SelectDecodeLimits.maxSlotCount) slots"
             case .catalogItems:
                 return "an offer with more than \(SelectDecodeLimits.maxCatalogItemCount) catalog items"
+            case .catalogItemGroup:
+                return "an offer with an oversized catalog item group"
             case .layoutNodes:
                 return "a layout schema over \(SelectDecodeLimits.maxLayoutNodeCount) nodes"
             case let .expandedLayoutNodes(count, distributions, limit):
@@ -597,6 +603,24 @@ struct SelectCatalogItemGroup: Decodable {
         case attributes
         case metadata
     }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        groupId = try container.decodeIfPresent(String.self, forKey: .groupId)
+        catalogItemIds = try container.decodeBoundedArrayIfPresent(
+            String.self,
+            forKey: .catalogItemIds,
+            limit: SelectDecodeLimits.maxCatalogItemGroupIdCount,
+            exceeded: .catalogItemGroup
+        )
+        attributes = try container.decodeBoundedArrayIfPresent(
+            SelectCatalogItemGroupAttribute.self,
+            forKey: .attributes,
+            limit: SelectDecodeLimits.maxCatalogItemGroupAttributeCount,
+            exceeded: .catalogItemGroup
+        )
+        metadata = try container.decodeIfPresent([String: String].self, forKey: .metadata)
+    }
 }
 
 struct SelectCatalogItemGroupAttribute: Decodable {
@@ -611,6 +635,19 @@ struct SelectCatalogItemGroupAttribute: Decodable {
         case options
         case metadata
     }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        attributeId = try container.decodeIfPresent(String.self, forKey: .attributeId)
+        label = try container.decodeIfPresent(String.self, forKey: .label)
+        options = try container.decodeBoundedArrayIfPresent(
+            SelectCatalogItemGroupOption.self,
+            forKey: .options,
+            limit: SelectDecodeLimits.maxCatalogItemGroupOptionCount,
+            exceeded: .catalogItemGroup
+        )
+        metadata = try container.decodeIfPresent([String: String].self, forKey: .metadata)
+    }
 }
 
 struct SelectCatalogItemGroupOption: Decodable {
@@ -622,6 +659,39 @@ struct SelectCatalogItemGroupOption: Decodable {
         case label
         case catalogItemIds = "catalog_item_ids"
         case metadata
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        label = try container.decodeIfPresent(String.self, forKey: .label)
+        catalogItemIds = try container.decodeBoundedArrayIfPresent(
+            String.self,
+            forKey: .catalogItemIds,
+            limit: SelectDecodeLimits.maxCatalogItemGroupIdCount,
+            exceeded: .catalogItemGroup
+        )
+        metadata = try container.decodeIfPresent([String: String].self, forKey: .metadata)
+    }
+}
+
+private extension KeyedDecodingContainer {
+    func decodeBoundedArrayIfPresent<T: Decodable>(
+        _ type: T.Type,
+        forKey key: Key,
+        limit: Int,
+        exceeded: SelectDecodeLimits.Exceeded
+    ) throws -> [T]? {
+        guard contains(key), !(try decodeNil(forKey: key)) else { return nil }
+        var arrayContainer = try nestedUnkeyedContainer(forKey: key)
+        if let count = arrayContainer.count, count > limit {
+            throw exceeded
+        }
+        var values: [T] = []
+        while !arrayContainer.isAtEnd {
+            guard values.count < limit else { throw exceeded }
+            values.append(try arrayContainer.decode(T.self))
+        }
+        return values
     }
 }
 

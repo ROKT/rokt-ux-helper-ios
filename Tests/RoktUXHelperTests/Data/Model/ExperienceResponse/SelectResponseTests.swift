@@ -836,6 +836,107 @@ final class SelectResponseTests: XCTestCase {
         XCTAssertEqual(response.rejectedPlacements, [.catalogItems])
     }
 
+    func test_rejects_only_the_placement_whose_catalog_item_group_exceeds_max_id_count() throws {
+        let count = SelectDecodeLimits.maxCatalogItemGroupIdCount
+        let overOffer: [String: Any] = [
+            "catalog_item_group": ["group_id": "g1", "catalog_item_ids": Array(repeating: "item", count: count + 1)]
+        ]
+        let atOffer: [String: Any] = [
+            "catalog_item_group": ["group_id": "g1", "catalog_item_ids": Array(repeating: "item", count: count)]
+        ]
+        let response = try decodePlacements([
+            placement("over-limit", slots: [["offer": overOffer]]),
+            placement("at-limit", slots: [["offer": atOffer]])
+        ])
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["at-limit"])
+        XCTAssertEqual(response.rejectedPlacements, [.catalogItemGroup])
+    }
+
+    func test_rejects_only_the_placement_whose_catalog_item_group_exceeds_max_attribute_count() throws {
+        let count = SelectDecodeLimits.maxCatalogItemGroupAttributeCount
+        let attr: [String: Any] = ["attribute_id": "a1", "label": "Size"]
+        let overOffer: [String: Any] = [
+            "catalog_item_group": ["group_id": "g1", "attributes": Array(repeating: attr, count: count + 1)]
+        ]
+        let atOffer: [String: Any] = [
+            "catalog_item_group": ["group_id": "g1", "attributes": Array(repeating: attr, count: count)]
+        ]
+        let response = try decodePlacements([
+            placement("over-limit", slots: [["offer": overOffer]]),
+            placement("at-limit", slots: [["offer": atOffer]])
+        ])
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["at-limit"])
+        XCTAssertEqual(response.rejectedPlacements, [.catalogItemGroup])
+    }
+
+    func test_rejects_oversized_catalog_item_group_attributes_before_decoding_elements() throws {
+        let count = SelectDecodeLimits.maxCatalogItemGroupAttributeCount
+        let overOffer: [String: Any] = [
+            "catalog_item_group": ["group_id": "g1", "attributes": Array(repeating: "invalid-element", count: count + 1)]
+        ]
+        let response = try decodePlacements([
+            placement("over-limit", slots: [["offer": overOffer]])
+        ])
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, [])
+        XCTAssertEqual(response.rejectedPlacements, [.catalogItemGroup])
+    }
+
+    func test_rejects_only_the_placement_whose_catalog_item_group_exceeds_max_option_count() throws {
+        let count = SelectDecodeLimits.maxCatalogItemGroupOptionCount
+        let option: [String: Any] = ["label": "Small", "catalog_item_ids": ["item-1"]]
+        let overOffer: [String: Any] = [
+            "catalog_item_group": [
+                "group_id": "g1",
+                "attributes": [["attribute_id": "a1", "options": Array(repeating: option, count: count + 1)]]
+            ]
+        ]
+        let atOffer: [String: Any] = [
+            "catalog_item_group": [
+                "group_id": "g1",
+                "attributes": [["attribute_id": "a1", "options": Array(repeating: option, count: count)]]
+            ]
+        ]
+        let response = try decodePlacements([
+            placement("over-limit", slots: [["offer": overOffer]]),
+            placement("at-limit", slots: [["offer": atOffer]])
+        ])
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["at-limit"])
+        XCTAssertEqual(response.rejectedPlacements, [.catalogItemGroup])
+    }
+
+    func test_rejects_only_the_placement_whose_catalog_item_group_option_exceeds_max_id_count() throws {
+        let count = SelectDecodeLimits.maxCatalogItemGroupIdCount
+        let overOffer: [String: Any] = [
+            "catalog_item_group": [
+                "group_id": "g1",
+                "attributes": [[
+                    "attribute_id": "a1",
+                    "options": [["label": "Small", "catalog_item_ids": Array(repeating: "item", count: count + 1)]]
+                ]]
+            ]
+        ]
+        let atOffer: [String: Any] = [
+            "catalog_item_group": [
+                "group_id": "g1",
+                "attributes": [[
+                    "attribute_id": "a1",
+                    "options": [["label": "Small", "catalog_item_ids": Array(repeating: "item", count: count)]]
+                ]]
+            ]
+        ]
+        let response = try decodePlacements([
+            placement("over-limit", slots: [["offer": overOffer]]),
+            placement("at-limit", slots: [["offer": atOffer]])
+        ])
+
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["at-limit"])
+        XCTAssertEqual(response.rejectedPlacements, [.catalogItemGroup])
+    }
+
     func test_charges_catalog_templates_once_per_catalog_item() throws {
         // The variant is 1 collection node plus a 512-node template built once per item; a carousel
         // also adapts its template once before building any card.

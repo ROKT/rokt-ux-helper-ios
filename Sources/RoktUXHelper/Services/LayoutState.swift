@@ -270,7 +270,8 @@ struct CatalogTemplateScope {
 
     static func inStockItemIDs(for offer: OfferModel) -> Set<String> {
         guard let group = offer.catalogItemGroup else { return [] }
-        return Set((offer.catalogItems ?? []).filter(\.isInStock).map(\.catalogItemId))
-            .intersection(group.catalogItemIds)
+        let inStock = Set((offer.catalogItems ?? []).filter(\.isInStock).map(\.catalogItemId))
+        guard !inStock.isEmpty else { return [] }
+        return inStock.intersection(group.catalogItemIds)
     }
 }
