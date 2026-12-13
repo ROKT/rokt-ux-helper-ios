@@ -808,6 +808,689 @@ final class TestAsyncImageView: XCTestCase {
         XCTAssertEqual(session.activeTransferCount(), 0)
     }
 
+    private final class GatedURLProtocol: URLProtocol {
+        private static let lock = NSLock()
+        private static var startHandler: ((URL, URLProtocol) -> Void)?
+        private static var requestCounts: [URL: Int] = [:]
+        private static var stoppedURLs: Set<URL> = []
+        private var finished = false
+
+        static func configure(onStart: @escaping (URL, URLProtocol) -> Void) {
+            lock.lock()
+            defer { lock.unlock() }
+            startHandler = onStart
+            requestCounts = [:]
+            stoppedURLs = []
+        }
+
+        static func reset() {
+            lock.lock()
+            defer { lock.unlock() }
+            startHandler = nil
+            requestCounts = [:]
+            stoppedURLs = []
+        }
+
+        static func requestCount(for url: URL) -> Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return requestCounts[url, default: 0]
+        }
+
+        static func wasStopped(_ url: URL) -> Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return stoppedURLs.contains(url)
+        }
+
+        override static func canInit(with request: URLRequest) -> Bool { true }
+        override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+        override func startLoading() {
+            guard let url = request.url else {
+                client?.urlProtocol(self, didFailWithError: URLError(.badURL))
+                return
+            }
+            Self.lock.lock()
+            Self.requestCounts[url, default: 0] += 1
+            let handler = Self.startHandler
+            Self.lock.unlock()
+            handler?(url, self)
+        }
+
+        func send(statusCode: Int = 200, headers: [String: String]? = nil, chunks: [Data], finish: Bool) {
+            guard let url = request.url else { return }
+            Self.lock.lock()
+            let alreadyFinished = finished
+            if finish { finished = true }
+            Self.lock.unlock()
+            guard !alreadyFinished else { return }
+
+            if let response = HTTPURLResponse(url: url, statusCode: statusCode, httpVersion: nil, headerFields: headers) {
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            }
+            for chunk in chunks {
+                client?.urlProtocol(self, didLoad: chunk)
+            }
+            if finish {
+                client?.urlProtocolDidFinishLoading(self)
+            }
+        }
+
+        func sendChunk(_ chunk: Data, finish: Bool) {
+            Self.lock.lock()
+            let alreadyFinished = finished
+            if finish { finished = true }
+            Self.lock.unlock()
+            guard !alreadyFinished else { return }
+            client?.urlProtocol(self, didLoad: chunk)
+            if finish {
+                client?.urlProtocolDidFinishLoading(self)
+            }
+        }
+
+        func complete() {
+            Self.lock.lock()
+            let alreadyFinished = finished
+            finished = true
+            Self.lock.unlock()
+            guard !alreadyFinished else { return }
+            client?.urlProtocolDidFinishLoading(self)
+        }
+
+        func fail(_ error: Error) {
+            Self.lock.lock()
+            let alreadyFinished = finished
+            finished = true
+            Self.lock.unlock()
+            guard !alreadyFinished else { return }
+            client?.urlProtocol(self, didFailWithError: error)
+        }
+
+        override func stopLoading() {
+            guard let url = request.url else { return }
+            Self.lock.lock()
+            let wasFinished = finished
+            finished = true
+            if !wasFinished {
+                Self.stoppedURLs.insert(url)
+            }
+            Self.lock.unlock()
+        }
+    }
+
+    func test_remoteImageSession_capsConcurrentTransfersQueuesExcessAndRejectsQueueOverflow() async throws {
+        let urlA = try XCTUnwrap(URL(string: "https://example.test/a.png"))
+        let urlB = try XCTUnwrap(URL(string: "https://example.test/b.png"))
+        let urlC = try XCTUnwrap(URL(string: "https://example.test/c.png"))
+        let urlD = try XCTUnwrap(URL(string: "https://example.test/d.png"))
+        let payload = Data([1, 2, 3, 4])
+
+        let twoStarted = expectation(description: "Two concurrent transfers started")
+        twoStarted.expectedFulfillmentCount = 2
+        let releaseGate = DispatchSemaphore(value: 0)
+
+        GatedURLProtocol.configure { url, proto in
+            if url == urlA || url == urlB {
+                twoStarted.fulfill()
+            }
+            DispatchQueue.global().async {
+                guard let gated = proto as? GatedURLProtocol else { return }
+                guard releaseGate.wait(timeout: .now() + 10) == .success else {
+                    gated.fail(URLError(.timedOut))
+                    return
+                }
+                gated.send(chunks: [payload], finish: true)
+            }
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [GatedURLProtocol.self]
+        let session = RemoteImageSession(
+            configuration: config,
+            maxConcurrentTransfers: 2,
+            maxPendingTransfers: 1,
+            maxAggregateBytes: 1_024
+        )
+        defer {
+            for _ in 0..<4 { releaseGate.signal() }
+            session.invalidate()
+            GatedURLProtocol.reset()
+        }
+
+        let taskA = Task { try await session.fetch(url: urlA, maxBytes: 256) }
+        let taskB = Task { try await session.fetch(url: urlB, maxBytes: 256) }
+        await fulfillment(of: [twoStarted], timeout: 5)
+        XCTAssertEqual(session.activeTransferCount(), 2)
+
+        let taskC = Task { try await session.fetch(url: urlC, maxBytes: 256) }
+        let pendingDeadline = Date().addingTimeInterval(5)
+        while session.pendingTransferCount() < 1 && Date() < pendingDeadline {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertEqual(session.activeTransferCount(), 2)
+        XCTAssertEqual(session.pendingTransferCount(), 1)
+
+        do {
+            _ = try await session.fetch(url: urlD, maxBytes: 256)
+            XCTFail("Expected queueFull when pending transfer queue is full")
+        } catch let error as RemoteImageFetchError {
+            XCTAssertEqual(error, .queueFull)
+        }
+
+        for _ in 0..<3 { releaseGate.signal() }
+        let results = try await [taskA.value, taskB.value, taskC.value]
+        XCTAssertEqual(results, [payload, payload, payload])
+        XCTAssertEqual(session.activeTransferCount(), 0)
+        XCTAssertEqual(session.pendingTransferCount(), 0)
+    }
+
+    func test_remoteImageSession_deduplicatesConcurrentFetchesAndSurvivesPartialCancellation() async throws {
+        let sharedURL = try XCTUnwrap(URL(string: "https://example.test/shared.png"))
+        let payload = Data([9, 8, 7, 6])
+
+        let started = expectation(description: "Single shared transfer started")
+        let releaseGate = DispatchSemaphore(value: 0)
+
+        GatedURLProtocol.configure { _, proto in
+            started.fulfill()
+            DispatchQueue.global().async {
+                guard let gated = proto as? GatedURLProtocol else { return }
+                guard releaseGate.wait(timeout: .now() + 10) == .success else {
+                    gated.fail(URLError(.timedOut))
+                    return
+                }
+                gated.send(chunks: [payload], finish: true)
+            }
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [GatedURLProtocol.self]
+        let session = RemoteImageSession(configuration: config, maxConcurrentTransfers: 2, maxAggregateBytes: 1_024)
+        defer {
+            releaseGate.signal()
+            session.invalidate()
+            GatedURLProtocol.reset()
+        }
+
+        let firstCancelled = expectation(description: "First waiter cancelled")
+        let firstTask = Task<Result<Data, Error>, Never> {
+            defer { firstCancelled.fulfill() }
+            do {
+                return .success(try await session.fetch(url: sharedURL, maxBytes: 256))
+            } catch {
+                return .failure(error)
+            }
+        }
+        await fulfillment(of: [started], timeout: 5)
+
+        let secondTask = Task { try await session.fetch(url: sharedURL, maxBytes: 256) }
+        let attachDeadline = Date().addingTimeInterval(5)
+        while session.totalWaiterCount() < 2 && Date() < attachDeadline {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertEqual(session.totalWaiterCount(), 2)
+        XCTAssertEqual(GatedURLProtocol.requestCount(for: sharedURL), 1)
+
+        firstTask.cancel()
+        await fulfillment(of: [firstCancelled], timeout: 5)
+        switch await firstTask.value {
+        case .success:
+            XCTFail("Expected CancellationError for cancelled waiter")
+        case .failure(let error):
+            XCTAssertTrue(error is CancellationError)
+        }
+
+        XCTAssertFalse(GatedURLProtocol.wasStopped(sharedURL))
+        XCTAssertEqual(session.activeTransferCount(), 1)
+
+        releaseGate.signal()
+        let secondData = try await secondTask.value
+        XCTAssertEqual(secondData, payload)
+        XCTAssertEqual(GatedURLProtocol.requestCount(for: sharedURL), 1)
+        XCTAssertEqual(session.activeTransferCount(), 0)
+    }
+
+    func test_remoteImageSession_exceedingAggregateInFlightByteBudget_rejectsOverflowAndReleasesBytes() async throws {
+        let firstURL = try XCTUnwrap(URL(string: "https://example.test/first-chunk.png"))
+        let secondURL = try XCTUnwrap(URL(string: "https://example.test/second-chunk.png"))
+        let firstChunk = Data(repeating: 1, count: 1_000)
+        let secondPrefix = Data(repeating: 2, count: 600)
+        let secondOverflow = Data(repeating: 2, count: 600)
+
+        let firstBuffered = expectation(description: "First transfer delivered initial chunk")
+        let secondPrefixSent = expectation(description: "Second transfer delivered initial prefix")
+        let releaseFirst = DispatchSemaphore(value: 0)
+        let releaseSecondOverflow = DispatchSemaphore(value: 0)
+
+        GatedURLProtocol.configure { url, proto in
+            guard let gated = proto as? GatedURLProtocol else { return }
+            if url == firstURL {
+                gated.send(headers: ["Content-Type": "image/png"], chunks: [firstChunk], finish: false)
+                firstBuffered.fulfill()
+                DispatchQueue.global().async {
+                    guard releaseFirst.wait(timeout: .now() + 10) == .success else {
+                        gated.fail(URLError(.timedOut))
+                        return
+                    }
+                    gated.complete()
+                }
+            } else if url == secondURL {
+                gated.send(headers: ["Content-Type": "image/png"], chunks: [secondPrefix], finish: false)
+                secondPrefixSent.fulfill()
+                DispatchQueue.global().async {
+                    guard releaseSecondOverflow.wait(timeout: .now() + 10) == .success else {
+                        gated.fail(URLError(.timedOut))
+                        return
+                    }
+                    gated.sendChunk(secondOverflow, finish: true)
+                }
+            }
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [GatedURLProtocol.self]
+        let session = RemoteImageSession(
+            configuration: config,
+            maxConcurrentTransfers: 2,
+            maxAggregateBytes: 2_000
+        )
+        defer {
+            releaseFirst.signal()
+            releaseSecondOverflow.signal()
+            session.invalidate()
+            GatedURLProtocol.reset()
+        }
+
+        let firstTask = Task { try await session.fetch(url: firstURL, maxBytes: 2_000) }
+        await fulfillment(of: [firstBuffered], timeout: 5)
+        let firstBytesDeadline = Date().addingTimeInterval(5)
+        while session.activeByteCount() < firstChunk.count && Date() < firstBytesDeadline {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertEqual(session.activeByteCount(), 1_000)
+
+        let secondTask = Task<Result<Data, Error>, Never> {
+            do {
+                return .success(try await session.fetch(url: secondURL, maxBytes: 2_000))
+            } catch {
+                return .failure(error)
+            }
+        }
+        await fulfillment(of: [secondPrefixSent], timeout: 5)
+        let combinedBytesDeadline = Date().addingTimeInterval(5)
+        while session.activeByteCount() < 1_600 && Date() < combinedBytesDeadline {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertEqual(session.activeByteCount(), 1_600)
+
+        releaseSecondOverflow.signal()
+        switch await secondTask.value {
+        case .success:
+            XCTFail("Expected budgetExceeded when aggregate in-flight bytes exceed cap")
+        case .failure(let error):
+            XCTAssertEqual(error as? RemoteImageFetchError, .budgetExceeded)
+        }
+        XCTAssertEqual(session.activeByteCount(), 1_000)
+
+        releaseFirst.signal()
+        let firstData = try await firstTask.value
+        XCTAssertEqual(firstData, firstChunk)
+        XCTAssertEqual(session.activeByteCount(), 0)
+        XCTAssertEqual(session.activeTransferCount(), 0)
+    }
+
+    func test_remoteImageFetcher_reusesContentHashedCacheAndSkipsNoStoreResponses() async throws {
+        let pngV1 = try makeRemoteTestPNG(width: 8, height: 8)
+        let pngV2 = try makeRemoteTestPNG(width: 12, height: 12)
+        let urlOne = try XCTUnwrap(URL(string: "https://example.test/cache-one.png"))
+        let urlTwo = try XCTUnwrap(URL(string: "https://example.test/cache-two.png"))
+        let noStoreURL = try XCTUnwrap(URL(string: "https://example.test/no-store.png"))
+
+        let versionLock = NSLock()
+        var urlOneBody = pngV1
+
+        GatedURLProtocol.configure { url, proto in
+            let body: Data
+            var headers: [String: String] = [:]
+            if url == urlOne {
+                versionLock.lock()
+                body = urlOneBody
+                versionLock.unlock()
+            } else if url == urlTwo {
+                body = pngV1
+            } else {
+                body = pngV2
+                headers["Cache-Control"] = "no-store"
+            }
+            headers["Content-Length"] = "\(body.count)"
+            (proto as? GatedURLProtocol)?.send(headers: headers, chunks: [body], finish: true)
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [GatedURLProtocol.self]
+        let session = RemoteImageSession(configuration: config)
+        let cache = RemoteImageCache(countLimit: 8, totalCostLimit: 64 * 1024)
+        defer {
+            session.invalidate()
+            GatedURLProtocol.reset()
+        }
+
+        let firstImage = try await BoundedRemoteImageFetcher.load(url: urlOne, session: session, cache: cache)
+        let sharedImage = try await BoundedRemoteImageFetcher.load(url: urlTwo, session: session, cache: cache)
+        XCTAssertTrue(firstImage === sharedImage)
+        XCTAssertEqual(
+            cache.currentCost,
+            RemoteImageCache.decodedByteCost(of: firstImage, encodedByteCount: pngV1.count)
+        )
+
+        versionLock.lock()
+        urlOneBody = pngV2
+        versionLock.unlock()
+        let updatedImage = try await BoundedRemoteImageFetcher.load(url: urlOne, session: session, cache: cache)
+        XCTAssertEqual(updatedImage.size, CGSize(width: 12, height: 12))
+        XCTAssertFalse(updatedImage === firstImage)
+
+        let noStoreWhileCached = try await BoundedRemoteImageFetcher.load(
+            url: noStoreURL,
+            session: session,
+            cache: cache
+        )
+        XCTAssertEqual(noStoreWhileCached.size, CGSize(width: 12, height: 12))
+        XCTAssertFalse(noStoreWhileCached === updatedImage)
+
+        cache.removeAll()
+        let noStoreImage = try await BoundedRemoteImageFetcher.load(url: noStoreURL, session: session, cache: cache)
+        XCTAssertEqual(noStoreImage.size, CGSize(width: 12, height: 12))
+        XCTAssertEqual(cache.currentCount, 0)
+    }
+
+    func test_remoteImageCache_evictsLeastRecentlyUsedEntriesByCountAndByteLimits() throws {
+        let smallA = try XCTUnwrap(Base64Image.decode(data: try makeRemoteTestPNG(width: 8, height: 8)))
+        let smallB = try XCTUnwrap(Base64Image.decode(data: try makeRemoteTestPNG(width: 8, height: 8)))
+        let smallC = try XCTUnwrap(Base64Image.decode(data: try makeRemoteTestPNG(width: 8, height: 8)))
+        let smallCost = RemoteImageCache.decodedByteCost(of: smallA)
+
+        let countBounded = RemoteImageCache(countLimit: 2, totalCostLimit: smallCost * 10)
+        countBounded.store(smallA, forContentKey: "a")
+        countBounded.store(smallB, forContentKey: "b")
+        XCTAssertTrue(countBounded.image(forContentKey: "a") === smallA)
+        countBounded.store(smallC, forContentKey: "c")
+        XCTAssertEqual(countBounded.currentCount, 2)
+        XCTAssertNotNil(countBounded.image(forContentKey: "a"))
+        XCTAssertNil(countBounded.image(forContentKey: "b"))
+        XCTAssertNotNil(countBounded.image(forContentKey: "c"))
+
+        let byteBounded = RemoteImageCache(countLimit: 10, totalCostLimit: smallCost * 2)
+        byteBounded.store(smallA, forContentKey: "a")
+        byteBounded.store(smallB, forContentKey: "b")
+        XCTAssertTrue(byteBounded.image(forContentKey: "a") === smallA)
+        byteBounded.store(smallC, forContentKey: "c")
+        XCTAssertEqual(byteBounded.currentCount, 2)
+        XCTAssertLessThanOrEqual(byteBounded.currentCost, smallCost * 2)
+        XCTAssertNotNil(byteBounded.image(forContentKey: "a"))
+        XCTAssertNil(byteBounded.image(forContentKey: "b"))
+        XCTAssertNotNil(byteBounded.image(forContentKey: "c"))
+
+        let encodedBytes = 4_096
+        let expectedEncodedCost = smallCost + encodedBytes
+        let encodedBounded = RemoteImageCache(countLimit: 10, totalCostLimit: expectedEncodedCost)
+        encodedBounded.store(smallA, forContentKey: "a", encodedByteCount: encodedBytes)
+        XCTAssertEqual(encodedBounded.currentCost, expectedEncodedCost)
+        encodedBounded.store(smallB, forContentKey: "b", encodedByteCount: encodedBytes)
+        XCTAssertEqual(encodedBounded.currentCount, 1)
+        XCTAssertNil(encodedBounded.image(forContentKey: "a"))
+        XCTAssertNotNil(encodedBounded.image(forContentKey: "b"))
+    }
+
+    func test_remoteImageSession_stalledTransferTimesOutAndUnblocksQueuedOrigin() async throws {
+        let stalledA = try XCTUnwrap(URL(string: "https://stalled.example.test/a.png"))
+        let stalledB = try XCTUnwrap(URL(string: "https://stalled.example.test/b.png"))
+        let fastURL = try XCTUnwrap(URL(string: "https://fast.example.test/c.png"))
+        let fastPayload = Data([4, 3, 2, 1])
+
+        let twoStalledStarted = expectation(description: "Two stalled transfers occupied both slots")
+        twoStalledStarted.expectedFulfillmentCount = 2
+
+        GatedURLProtocol.configure { url, proto in
+            guard let gated = proto as? GatedURLProtocol else { return }
+            if url == stalledA || url == stalledB {
+                twoStalledStarted.fulfill()
+            } else if url == fastURL {
+                gated.send(chunks: [fastPayload], finish: true)
+            }
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [GatedURLProtocol.self]
+        let session = RemoteImageSession(
+            configuration: config,
+            maxConcurrentTransfers: 2,
+            maxPendingTransfers: 4,
+            maxAggregateBytes: 1_024,
+            stallTimeout: 0.5
+        )
+        defer {
+            session.invalidate()
+            GatedURLProtocol.reset()
+        }
+
+        let taskA = Task<Result<Data, Error>, Never> {
+            do {
+                return .success(try await session.fetch(url: stalledA, maxBytes: 256))
+            } catch {
+                return .failure(error)
+            }
+        }
+        let taskB = Task<Result<Data, Error>, Never> {
+            do {
+                return .success(try await session.fetch(url: stalledB, maxBytes: 256))
+            } catch {
+                return .failure(error)
+            }
+        }
+        await fulfillment(of: [twoStalledStarted], timeout: 5)
+
+        let fastTask = Task { try await session.fetch(url: fastURL, maxBytes: 256) }
+        let queuedDeadline = Date().addingTimeInterval(2)
+        while session.pendingTransferCount() < 1 && Date() < queuedDeadline {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertEqual(session.pendingTransferCount(), 1)
+
+        let fastData = try await fastTask.value
+        XCTAssertEqual(fastData, fastPayload)
+
+        for result in await [taskA.value, taskB.value] {
+            switch result {
+            case .success:
+                XCTFail("Expected stalled transfer to time out")
+            case .failure(let error):
+                XCTAssertEqual((error as? URLError)?.code, .timedOut)
+            }
+        }
+        XCTAssertEqual(session.activeTransferCount(), 0)
+        XCTAssertEqual(session.pendingTransferCount(), 0)
+    }
+
+    @MainActor
+    func test_boundedRemoteAsyncImage_recoversAfterQueueSaturationWithoutMarkingInvalid() async throws {
+        let png = try makeRemoteTestPNG(width: 8, height: 8)
+        let urlA = try XCTUnwrap(URL(string: "https://example.test/sat-a.png"))
+        let urlB = try XCTUnwrap(URL(string: "https://example.test/sat-b.png"))
+        let urlC = try XCTUnwrap(URL(string: "https://example.test/sat-c.png"))
+
+        let firstStarted = expectation(description: "First transfer started")
+        let releaseGate = DispatchSemaphore(value: 0)
+
+        GatedURLProtocol.configure { url, proto in
+            guard let gated = proto as? GatedURLProtocol else { return }
+            if url == urlA {
+                firstStarted.fulfill()
+            }
+            DispatchQueue.global().async {
+                guard releaseGate.wait(timeout: .now() + 10) == .success else {
+                    gated.fail(URLError(.timedOut))
+                    return
+                }
+                gated.send(headers: ["Content-Length": "\(png.count)"], chunks: [png], finish: true)
+            }
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [GatedURLProtocol.self]
+        let session = RemoteImageSession(
+            configuration: config,
+            maxConcurrentTransfers: 1,
+            maxPendingTransfers: 1,
+            maxAggregateBytes: 64 * 1024
+        )
+        let cache = RemoteImageCache(countLimit: 0, totalCostLimit: 0)
+        defer {
+            for _ in 0..<4 { releaseGate.signal() }
+            session.invalidate()
+            GatedURLProtocol.reset()
+        }
+
+        let activeTask = Task { try await session.fetch(url: urlA, maxBytes: 64 * 1024) }
+        await fulfillment(of: [firstStarted], timeout: 5)
+        let queuedTask = Task { try await session.fetch(url: urlB, maxBytes: 64 * 1024) }
+        let queueDeadline = Date().addingTimeInterval(5)
+        while session.pendingTransferCount() < 1 && Date() < queueDeadline {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertEqual(session.activeTransferCount(), 1)
+        XCTAssertEqual(session.pendingTransferCount(), 1)
+
+        var invalidCount = 0
+        var imagePresent = false
+        let view = BoundedRemoteAsyncImage(
+            urlString: urlC.absoluteString,
+            scale: nil,
+            session: session,
+            cache: cache,
+            retryDelayNanoseconds: 10_000_000,
+            onImagePresenceChange: { imagePresent = $0 },
+            onInvalid: { invalidCount += 1 }
+        )
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.layoutIfNeeded()
+
+        let rejectionDeadline = Date().addingTimeInterval(5)
+        while session.queueFullRejectionCount() < 1 && Date() < rejectionDeadline {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertGreaterThanOrEqual(session.queueFullRejectionCount(), 1)
+        XCTAssertEqual(invalidCount, 0)
+        XCTAssertFalse(imagePresent)
+
+        for _ in 0..<3 { releaseGate.signal() }
+        _ = try await [activeTask.value, queuedTask.value]
+
+        let loadDeadline = Date().addingTimeInterval(5)
+        while !imagePresent && Date() < loadDeadline {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(imagePresent)
+        XCTAssertEqual(invalidCount, 0)
+    }
+
+    @MainActor
+    func test_boundedRemoteAsyncImage_clearsLoadedStateOnDisappearAndResumesOnReappear() async throws {
+        let png = try makeRemoteTestPNG(width: 8, height: 8)
+        let url = try XCTUnwrap(URL(string: "https://example.test/disappear-reappear.png"))
+
+        GatedURLProtocol.configure { _, proto in
+            (proto as? GatedURLProtocol)?.send(
+                headers: ["Content-Length": "\(png.count)"],
+                chunks: [png],
+                finish: true
+            )
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [GatedURLProtocol.self]
+        let session = RemoteImageSession(configuration: config)
+        let cache = RemoteImageCache(countLimit: 0, totalCostLimit: 0)
+        defer {
+            session.invalidate()
+            GatedURLProtocol.reset()
+        }
+
+        var presenceHistory: [Bool] = []
+        var imagePresent = false
+        var invalidCount = 0
+        let view = BoundedRemoteAsyncImage(
+            urlString: url.absoluteString,
+            scale: nil,
+            session: session,
+            cache: cache,
+            onImagePresenceChange: { present in
+                imagePresent = present
+                presenceHistory.append(present)
+            },
+            onInvalid: { invalidCount += 1 }
+        )
+
+        let parent = UIViewController()
+        let host = UIHostingController(rootView: view)
+        host.view.frame = CGRect(x: 0, y: 0, width: 100, height: 100)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        window.rootViewController = parent
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        parent.addChild(host)
+        parent.view.addSubview(host.view)
+        host.didMove(toParent: parent)
+        parent.view.layoutIfNeeded()
+
+        let firstLoadDeadline = Date().addingTimeInterval(5)
+        while !imagePresent && Date() < firstLoadDeadline {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(imagePresent)
+        XCTAssertEqual(GatedURLProtocol.requestCount(for: url), 1)
+
+        host.willMove(toParent: nil)
+        host.view.removeFromSuperview()
+        host.removeFromParent()
+
+        let disappearDeadline = Date().addingTimeInterval(5)
+        while imagePresent && Date() < disappearDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertFalse(imagePresent)
+
+        parent.addChild(host)
+        parent.view.addSubview(host.view)
+        host.didMove(toParent: parent)
+        parent.view.layoutIfNeeded()
+
+        let reloadDeadline = Date().addingTimeInterval(5)
+        while (!imagePresent || GatedURLProtocol.requestCount(for: url) < 2) && Date() < reloadDeadline {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(imagePresent)
+        XCTAssertGreaterThanOrEqual(GatedURLProtocol.requestCount(for: url), 2)
+        XCTAssertEqual(invalidCount, 0)
+        XCTAssertTrue(presenceHistory.contains(true))
+    }
+
     // MARK: - Pre-decoding and caching
 
     func test_repeatedBodyEvaluation_reusesPreDecodedBase64ImageWithoutReparsing() throws {
