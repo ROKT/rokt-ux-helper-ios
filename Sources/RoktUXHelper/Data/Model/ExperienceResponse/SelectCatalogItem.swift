@@ -69,4 +69,38 @@ struct SelectCatalogItem: Decodable, Equatable {
         case productSku = "product_sku"
         case catalogId = "catalog_id"
     }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        catalogItemId = try container.decodeBoundedPlaceholderIfPresent(forKey: .catalogItemId)
+        instanceGuid = try container.decodeBoundedPlaceholderIfPresent(forKey: .instanceGuid)
+        cartItemId = try container.decodeBoundedPlaceholderIfPresent(forKey: .cartItemId)
+        title = try container.decodeBoundedPlaceholderIfPresent(forKey: .title)
+        description = try container.decodeBoundedPlaceholderIfPresent(forKey: .description)
+        price = try container.decodeIfPresent(Double.self, forKey: .price)
+        originalPrice = try container.decodeIfPresent(Double.self, forKey: .originalPrice)
+        priceFormatted = try container.decodeBoundedPlaceholderIfPresent(forKey: .priceFormatted)
+        originalPriceFormatted = try container.decodeBoundedPlaceholderIfPresent(forKey: .originalPriceFormatted)
+        currency = try container.decodeBoundedPlaceholderIfPresent(forKey: .currency)
+        url = try container.decodeBoundedPlaceholderIfPresent(forKey: .url)
+        urlBehavior = try container.decodeBoundedPlaceholderIfPresent(forKey: .urlBehavior)
+        signalType = try container.decodeBoundedPlaceholderIfPresent(forKey: .signalType)
+        minItemCount = try container.decodeIfPresent(Int.self, forKey: .minItemCount)
+        maxItemCount = try container.decodeIfPresent(Int.self, forKey: .maxItemCount)
+        preSelectedQuantity = try container.decodeIfPresent(Int.self, forKey: .preSelectedQuantity)
+        providerData = try container.decodeBoundedPlaceholderIfPresent(forKey: .providerData)
+        linkedProductId = try container.decodeBoundedPlaceholderIfPresent(forKey: .linkedProductId)
+        quantityMustBeSynchronized = try container.decodeIfPresent(Bool.self, forKey: .quantityMustBeSynchronized)
+        positiveResponseText = try container.decodeBoundedPlaceholderIfPresent(forKey: .positiveResponseText)
+        negativeResponseText = try container.decodeBoundedPlaceholderIfPresent(forKey: .negativeResponseText)
+        inventoryStatus = try container.decodeBoundedPlaceholderIfPresent(forKey: .inventoryStatus)
+        copy = try container.decodeBoundedPlaceholderDictionaryIfPresent(forKey: .copy)
+        images = try container.decodeIfPresent([String: SelectImage].self, forKey: .images)
+        token = try container.decodeBoundedPlaceholderIfPresent(forKey: .token)
+        responseOptionsMap = try container.decodeIfPresent([String: SelectResponseOption].self, forKey: .responseOptionsMap)
+        productCartAttribute1 = try container.decodeBoundedPlaceholderIfPresent(forKey: .productCartAttribute1)
+        productCartAttribute2 = try container.decodeBoundedPlaceholderIfPresent(forKey: .productCartAttribute2)
+        productSku = try container.decodeBoundedPlaceholderIfPresent(forKey: .productSku)
+        catalogId = try container.decodeBoundedPlaceholderIfPresent(forKey: .catalogId)
+    }
 }

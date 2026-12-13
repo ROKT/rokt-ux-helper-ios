@@ -69,6 +69,7 @@ struct CreativeMapper<Extractor: DataExtracting>: SyntaxMapping where Extractor.
         do {
             guard let offerModel = context.offerModel else { throw LayoutTransformerError.InvalidSyntaxMapping() }
             guard let regex = BNFExpander.standardRegex else { return BNFExpander.Result(text: fullText, truncation: nil) }
+            let maxExpandedLength = BNFExpander.effectiveMaxLength(for: fullText.utf16.count, maxLength: maxLength)
             return try BNFExpander.expand(
                 fullText, matching: regex, maxLength: maxLength, replaceAfterUnresolvedOverlap: true
             ) { token in
@@ -79,7 +80,8 @@ struct CreativeMapper<Extractor: DataExtracting>: SyntaxMapping where Extractor.
                     String.self,
                     propertyChain: token.chain,
                     responseKey: context.creativeResponse?.rawValue,
-                    from: offerModel
+                    from: offerModel,
+                    maxExpandedLength: maxExpandedLength
                 )
                 guard case .value(let value) = resolved else { return nil }
                 return value

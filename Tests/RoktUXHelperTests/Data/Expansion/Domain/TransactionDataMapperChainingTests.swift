@@ -159,6 +159,63 @@ final class TransactionDataMapperChainingTests: XCTestCase {
         mapper.map(consumer: .basicText(model), context: txData)
         XCTAssertEqual(model.currentTemplateText, String(repeating: "a", count: BNFExpansionLimits.maxExpandedLength))
     }
+
+    func test_basicText_forwardsPlacementBudgetMaxLengthToExtractor() {
+        let txData = TransactionData(
+            shippingAddress: nil,
+            billingAddress: nil,
+            paymentType: nil,
+            supportedPaymentMethods: nil,
+            isPartnerManagedPurchase: false,
+            partnerPaymentReference: nil,
+            confirmationRef: nil,
+            metadata: ["k": "v"]
+        )
+        var recordedMaxLength: Int?
+        let extractor = RecordingMaxLengthTransactionExtractor { maxLength in
+            recordedMaxLength = maxLength
+            return "v"
+        }
+        let template = "%^DATA.transactionData.metadata.k^%"
+        let mapper = TransactionDataMapper(extractor: extractor)
+        let model = BasicTextViewModel(
+            value: template,
+            defaultStyle: nil,
+            pressedStyle: nil,
+            hoveredStyle: nil,
+            disabledStyle: nil,
+            layoutState: nil,
+            diagnosticService: nil,
+            textBudget: BNFPlacementTextBudget(limit: 10)
+        )
+
+        mapper.map(consumer: .basicText(model), context: txData)
+        XCTAssertEqual(recordedMaxLength, template.utf16.count + 10)
+    }
+}
+
+private struct RecordingMaxLengthTransactionExtractor: DataExtracting {
+    typealias MappingSource = TransactionData
+    let resolver: (Int) -> String
+
+    func extractDataRepresentedBy<T>(
+        _ type: T.Type,
+        propertyChain: String,
+        responseKey: String?,
+        from data: TransactionData?
+    ) throws -> DataBinding<T> {
+        .value(resolver(BNFExpansionLimits.maxExpandedLength) as! T)
+    }
+
+    func extractDataRepresentedBy<T>(
+        _ type: T.Type,
+        propertyChain: String,
+        responseKey: String?,
+        from data: TransactionData?,
+        maxExpandedLength: Int
+    ) throws -> DataBinding<T> {
+        .value(resolver(maxExpandedLength) as! T)
+    }
 }
 
 private struct StubTransactionExtractor: DataExtracting {

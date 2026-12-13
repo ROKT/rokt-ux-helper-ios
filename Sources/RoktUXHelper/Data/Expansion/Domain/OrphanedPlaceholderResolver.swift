@@ -36,10 +36,14 @@ enum OrphanedPlaceholderResolver {
 
         do {
             return try BNFExpander.expand(text, matching: regex, maxLength: maxLength) { token in
+                let parsed = parser.parse(propertyChain: token.chain)
+                if parsed.exceededAlternativeLimit {
+                    throw MandatoryOrphan()
+                }
                 if deferredPrefixes.contains(where: { token.chain.contains($0) }) { return nil }
                 // Mandatory and unresolved → fail-loud, even for a token that overlaps its
                 // neighbor's delimiter and so cannot itself be spliced (see BNFTokenScanner).
-                guard let fallback = parser.parse(propertyChain: token.chain).defaultValue else {
+                guard let fallback = parsed.defaultValue else {
                     throw MandatoryOrphan()
                 }
                 return fallback

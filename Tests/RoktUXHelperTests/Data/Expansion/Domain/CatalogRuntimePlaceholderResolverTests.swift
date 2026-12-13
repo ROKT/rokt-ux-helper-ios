@@ -159,6 +159,43 @@ final class CatalogRuntimePlaceholderResolverTests: XCTestCase {
         XCTAssertEqual(result, "^DATA.catalogRuntime.y|^%")
     }
 
+    func test_oversizedRuntimeValueWithLargeSliceStillReportsTruncation() {
+        let oversized = String(repeating: "x", count: BNFExpansionLimits.maxExpandedLength + 128)
+        let text = "%^DATA.catalogRuntime.title:sliceText[Chars,\(BNFExpansionLimits.maxExpandedLength + 64)]^%"
+
+        let result = CatalogRuntimePlaceholderResolver.expand(text: text, catalogRuntimeData: ["title": oversized])
+
+        XCTAssertEqual(result.text.utf16.count, BNFExpansionLimits.maxExpandedLength)
+        XCTAssertEqual(result.truncation, .expandedLength)
+    }
+
+    func test_longTemplateAllowsRuntimeSliceUpToEffectiveExpansionBudget() {
+        let requestedLength = 70_000
+        let fallback = String(repeating: "f", count: requestedLength + 500)
+        let runtimeValue = String(repeating: "a", count: requestedLength + 100)
+        let text = "%^DATA.catalogRuntime.title:sliceText[Chars,\(requestedLength)]|\(fallback)^%"
+
+        let result = CatalogRuntimePlaceholderResolver.expand(text: text, catalogRuntimeData: ["title": runtimeValue])
+
+        XCTAssertEqual(result.text.utf16.count, requestedLength)
+        XCTAssertNil(result.truncation)
+    }
+
+    func test_customMaxLengthAllowsRuntimeSliceUpToCallerBudget() {
+        let requestedLength = BNFExpansionLimits.maxExpandedLength + 128
+        let runtimeValue = String(repeating: "a", count: requestedLength + 32)
+        let text = "%^DATA.catalogRuntime.title:sliceText[Chars,\(requestedLength)]^%"
+
+        let result = CatalogRuntimePlaceholderResolver.expand(
+            text: text,
+            catalogRuntimeData: ["title": runtimeValue],
+            maxLength: requestedLength
+        )
+
+        XCTAssertEqual(result.text.utf16.count, requestedLength)
+        XCTAssertNil(result.truncation)
+    }
+
     func test_adjacentOccurrencesSharingADelimiter_resolveTheFirstFromRuntimeData() {
         let text = "Total %^DATA.catalogRuntime.x^%^DATA.catalogRuntime.y^% now"
 

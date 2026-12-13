@@ -30,7 +30,16 @@ struct PropertyChainDataParser<Sanitiser: DataSanitising>: PropertyChainDataPars
         }
 
         // Convert to [DATA.creativeCopy.firstValue, DATA.creativeCopy.secondValue]
-        let sanitisedFullChainList = sanitisedFullChain.components(separatedBy: BNFSeparator.alternative.rawValue)
+        let alternativeSeparator = BNFSeparator.alternative.rawValue.first!
+        let splitParts = sanitisedFullChain.split(
+            separator: alternativeSeparator,
+            maxSplits: BNFExpansionLimits.maxAlternativesPerToken,
+            omittingEmptySubsequences: false
+        )
+        guard splitParts.count <= BNFExpansionLimits.maxAlternativesPerToken else {
+            return BNFPlaceholder(parseableChains: [], defaultValue: nil, exceededAlternativeLimit: true)
+        }
+        let sanitisedFullChainList = splitParts.map(String.init)
 
         // Prepare namespace and generate ["firstValue": BNFNamespace.dataCreativeCopy, "secondValue": BNFNamespace.dataCreativeCopy]
         // This does not extract data yet. This is in preparation for the extraction
@@ -57,9 +66,19 @@ struct PropertyChainDataParser<Sanitiser: DataSanitising>: PropertyChainDataPars
 
             let chainWithoutNamespace = sanitiser.sanitiseNamespace(data: $0, namespace: namespace)
 
-            let parts = chainWithoutNamespace.components(separatedBy: ":")
-            return BNFKeyAndNamespace(key: parts[0], namespace: namespace,
-                                      textOperations: parts.dropFirst().map(BNFTextOperation.init))
+            let parts = chainWithoutNamespace.split(
+                separator: ":",
+                maxSplits: BNFExpansionLimits.maxTextOperationsPerAlternative + 1,
+                omittingEmptySubsequences: false
+            )
+            let key = String(parts[0])
+            let operations: [BNFTextOperation]
+            if parts.count - 1 > BNFExpansionLimits.maxTextOperationsPerAlternative {
+                operations = [.invalid]
+            } else {
+                operations = parts.dropFirst().map { BNFTextOperation(String($0)) }
+            }
+            return BNFKeyAndNamespace(key: key, namespace: namespace, textOperations: operations)
         }
     }
 

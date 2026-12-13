@@ -6,6 +6,10 @@ enum BNFExpansionLimits {
     static let maxPlaceholderCount = 256
     /// UTF-16 length one pass may grow a text to. A template already longer than this is never cut.
     static let maxExpandedLength = 65_536
+    /// Maximum `|`-separated alternatives parsed in a single placeholder token.
+    static let maxAlternativesPerToken = 16
+    /// Maximum `:`-separated text operations parsed on a single placeholder alternative.
+    static let maxTextOperationsPerAlternative = 16
     /// Aggregate allowance (in UTF-16 units) for generated text across one placement.
     static let maxPlacementExpandedLength = 1_048_576
 }
@@ -328,13 +332,79 @@ enum BNFExpander {
         let scan = BNFTokenScanner.scan(text, matching: regex, limit: maxPlaceholders)
         guard !scan.tokens.isEmpty || scan.overflowLocation != nil else { return Result(text: text, truncation: nil) }
 
-        let utf16 = text.utf16
-        let plan = try makePlan(textLength: utf16.count, scan: scan, maxLength: maxLength,
-                                replaceAfterUnresolvedOverlap: replaceAfterUnresolvedOverlap, resolve: resolve)
+        let plan = try makePlan(
+            textLength: text.utf16.count, scan: scan, maxLength: maxLength,
+            replaceAfterUnresolvedOverlap: replaceAfterUnresolvedOverlap, resolve: resolve
+        )
         guard plan.requiresRendering else { return Result(text: text, truncation: nil) }
+        return renderString(text, plan: plan)
+    }
 
+    static func effectiveMaxLength(
+        for utf16Length: Int,
+        maxLength: Int = BNFExpansionLimits.maxExpandedLength
+    ) -> Int {
+        max(maxLength, utf16Length)
+    }
+
+    static func expandWithScalars<Scalars: Sequence>(
+        _ text: String,
+        matching regex: NSRegularExpression,
+        maxPlaceholders: Int = BNFExpansionLimits.maxPlaceholderCount,
+        maxLength: Int = BNFExpansionLimits.maxExpandedLength,
+        replaceAfterUnresolvedOverlap: Bool = false,
+        resolveScalars: (BNFTokenScanner.Token) throws -> Scalars?
+    ) rethrows -> Result where Scalars.Element == Unicode.Scalar {
+        let scan = BNFTokenScanner.scan(text, matching: regex, limit: maxPlaceholders)
+        guard !scan.tokens.isEmpty || scan.overflowLocation != nil else { return Result(text: text, truncation: nil) }
+
+        let plan = try makeScalarPlan(
+            textLength: text.utf16.count, scan: scan, maxLength: maxLength,
+            replaceAfterUnresolvedOverlap: replaceAfterUnresolvedOverlap, resolveScalars: resolveScalars
+        )
+        guard plan.requiresRendering else { return Result(text: text, truncation: nil) }
+        return renderString(text, plan: plan)
+    }
+
+    /// Same as the `String` form. A replacement takes the attributes of the token's first character.
+    static func expand(
+        _ text: NSAttributedString,
+        matching regex: NSRegularExpression,
+        maxPlaceholders: Int = BNFExpansionLimits.maxPlaceholderCount,
+        maxLength: Int = BNFExpansionLimits.maxExpandedLength,
+        replaceAfterUnresolvedOverlap: Bool = false,
+        resolve: (BNFTokenScanner.Token) throws -> String?
+    ) rethrows -> (text: NSAttributedString, truncation: Truncation?) {
+        let scan = BNFTokenScanner.scan(text.string, matching: regex, limit: maxPlaceholders)
+        let plan = try makePlan(
+            textLength: text.length, scan: scan, maxLength: maxLength,
+            replaceAfterUnresolvedOverlap: replaceAfterUnresolvedOverlap, resolve: resolve
+        )
+        guard plan.requiresRendering else { return (text, nil) }
+        return renderAttributed(text, plan: plan)
+    }
+
+    static func expandWithScalars<Scalars: Sequence>(
+        _ text: NSAttributedString,
+        matching regex: NSRegularExpression,
+        maxPlaceholders: Int = BNFExpansionLimits.maxPlaceholderCount,
+        maxLength: Int = BNFExpansionLimits.maxExpandedLength,
+        replaceAfterUnresolvedOverlap: Bool = false,
+        resolveScalars: (BNFTokenScanner.Token) throws -> Scalars?
+    ) rethrows -> (text: NSAttributedString, truncation: Truncation?) where Scalars.Element == Unicode.Scalar {
+        let scan = BNFTokenScanner.scan(text.string, matching: regex, limit: maxPlaceholders)
+        let plan = try makeScalarPlan(
+            textLength: text.length, scan: scan, maxLength: maxLength,
+            replaceAfterUnresolvedOverlap: replaceAfterUnresolvedOverlap, resolveScalars: resolveScalars
+        )
+        guard plan.requiresRendering else { return (text, nil) }
+        return renderAttributed(text, plan: plan)
+    }
+
+    private static func renderString(_ text: String, plan: Plan) -> Result {
         // Scanner offsets are UTF-16 offsets. Advance through the original once and
         // build a plain String without bridging it through attributed storage.
+        let utf16 = text.utf16
         var sourceIndex = utf16.startIndex
         var output = ""
         var outputLength = 0
@@ -358,20 +428,10 @@ enum BNFExpander {
         return Result(text: output, truncation: truncation, clippedUTF16Ends: clippedEnds)
     }
 
-    /// Same as the `String` form. A replacement takes the attributes of the token's first character.
-    static func expand(
+    private static func renderAttributed(
         _ text: NSAttributedString,
-        matching regex: NSRegularExpression,
-        maxPlaceholders: Int = BNFExpansionLimits.maxPlaceholderCount,
-        maxLength: Int = BNFExpansionLimits.maxExpandedLength,
-        replaceAfterUnresolvedOverlap: Bool = false,
-        resolve: (BNFTokenScanner.Token) throws -> String?
-    ) rethrows -> (text: NSAttributedString, truncation: Truncation?) {
-        let scan = BNFTokenScanner.scan(text.string, matching: regex, limit: maxPlaceholders)
-        let plan = try makePlan(textLength: text.length, scan: scan, maxLength: maxLength,
-                                replaceAfterUnresolvedOverlap: replaceAfterUnresolvedOverlap, resolve: resolve)
-        guard plan.requiresRendering else { return (text, nil) }
-
+        plan: Plan
+    ) -> (text: NSAttributedString, truncation: Truncation?) {
         let output = NSMutableAttributedString()
         let truncation = render(plan, appendLiteral: { range in
             if range.length > 0 { output.append(text.attributedSubstring(from: range)) }
@@ -424,7 +484,7 @@ enum BNFExpander {
         resolve: (BNFTokenScanner.Token) throws -> String?
     ) rethrows -> Plan {
         let end = scan.overflowLocation ?? textLength
-        var headroom = max(maxLength, textLength) - end
+        var headroom = effectiveMaxLength(for: textLength, maxLength: maxLength) - end
         let truncation: Truncation? = scan.overflowLocation == nil ? nil : .placeholderCount
 
         // Plan splices before copying output. Credit shrinking replacements even when they
@@ -449,6 +509,44 @@ enum BNFExpander {
                 if bound == nil { headroom += range.length - utf16.count }
                 splices.append(Splice(range: range, value: replacement, maximumUsableLength: nil))
             }
+            cursor = NSMaxRange(range)
+        }
+        return Plan(end: end, headroom: headroom, splices: splices, truncation: truncation)
+    }
+
+    private static func makeScalarPlan<Scalars: Sequence>(
+        textLength: Int,
+        scan: BNFTokenScanner.Scan,
+        maxLength: Int,
+        replaceAfterUnresolvedOverlap: Bool,
+        resolveScalars: (BNFTokenScanner.Token) throws -> Scalars?
+    ) rethrows -> Plan where Scalars.Element == Unicode.Scalar {
+        let end = scan.overflowLocation ?? textLength
+        var headroom = effectiveMaxLength(for: textLength, maxLength: maxLength) - end
+        let truncation: Truncation? = scan.overflowLocation == nil ? nil : .placeholderCount
+
+        var reclaimable = scan.tokens.reduce(0) { $0 + $1.tokenRange.length }
+        var planningHeadroom = headroom
+        var splices: [Splice] = []
+        var cursor = 0
+        for token in scan.tokens {
+            let range = token.tokenRange
+            reclaimable -= range.length
+            let replacement = try resolveScalars(token)
+            guard let replacement, range.location >= cursor,
+                  token.isSpliceable || replaceAfterUnresolvedOverlap else { continue }
+            let available = max(0, planningHeadroom + reclaimable)
+            let prefix = scalarReplacementPrefix(of: replacement, remaining: available + range.length)
+            let prefixLength = prefix.text.utf16.count
+            let effectiveLength = prefix.usableLength ?? prefixLength
+            if effectiveLength > range.length {
+                planningHeadroom -= effectiveLength - range.length
+            } else if prefix.usableLength == nil, prefixLength < range.length {
+                let reclaimed = range.length - prefixLength
+                headroom += reclaimed
+                planningHeadroom += reclaimed
+            }
+            splices.append(Splice(range: range, value: prefix.text, maximumUsableLength: prefix.usableLength))
             cursor = NSMaxRange(range)
         }
         return Plan(end: end, headroom: headroom, splices: splices, truncation: truncation)
@@ -503,6 +601,26 @@ enum BNFExpander {
         // Leave the last complete scalar for the boundary check, even when reusing spare headroom.
         let lookaheadLength = (0xDC00...0xDFFF).contains(utf16[utf16.index(before: end)]) ? 2 : 1
         return (String(decoding: buffered, as: UTF16.self), buffered.count - lookaheadLength)
+    }
+
+    private static func scalarReplacementPrefix<Scalars: Sequence>(
+        of scalars: Scalars,
+        remaining: Int
+    ) -> (text: String, usableLength: Int?) where Scalars.Element == Unicode.Scalar {
+        guard remaining <= Int.max - 2 else {
+            return (String(String.UnicodeScalarView(scalars)), nil)
+        }
+        var prefix = ""
+        var used = 0
+        for scalar in scalars {
+            let scalarLength = scalar.value > 0xFFFF ? 2 : 1
+            prefix.unicodeScalars.append(scalar)
+            used += scalarLength
+            if used > remaining {
+                return (prefix, used - scalarLength)
+            }
+        }
+        return (prefix, nil)
     }
 
     private static func clippedReplacement(_ value: String, maximumLength: Int, after tail: String) -> String {

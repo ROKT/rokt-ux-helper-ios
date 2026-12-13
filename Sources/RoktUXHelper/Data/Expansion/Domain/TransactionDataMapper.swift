@@ -32,6 +32,7 @@ struct TransactionDataMapper<Extractor: DataExtracting>: SyntaxMapping where Ext
     private func resolveDataExpansion(_ fullText: String, context: TransactionData, maxLength: Int) -> BNFExpander.Result {
         let unchanged = BNFExpander.Result(text: fullText, truncation: nil)
         guard let regex = BNFExpander.standardRegex else { return unchanged }
+        let maxExpandedLength = BNFExpander.effectiveMaxLength(for: fullText.utf16.count, maxLength: maxLength)
         do {
             return try BNFExpander.expand(
                 fullText, matching: regex, maxLength: maxLength, replaceAfterUnresolvedOverlap: true
@@ -43,11 +44,14 @@ struct TransactionDataMapper<Extractor: DataExtracting>: SyntaxMapping where Ext
                     String.self,
                     propertyChain: token.chain,
                     responseKey: nil,
-                    from: context
+                    from: context,
+                    maxExpandedLength: maxExpandedLength
                 )
                 guard case .value(let value) = resolved else { return nil }
                 return value
             }
+        } catch BNFPlaceholderError.alternativeLimitExceeded {
+            return BNFExpander.Result(text: "", truncation: nil)
         } catch {
             return unchanged
         }

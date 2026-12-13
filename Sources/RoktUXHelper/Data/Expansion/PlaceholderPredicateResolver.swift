@@ -98,6 +98,9 @@ final class PlaceholderPredicateResolver {
     private func extract(placeholder: String,
                          context: PlaceholderResolutionContext) throws -> Any? {
         let parsedPlaceholder = parser.parse(propertyChain: placeholder)
+        guard !parsedPlaceholder.exceededAlternativeLimit else {
+            throw BNFPlaceholderError.alternativeLimitExceeded
+        }
 
         for keyAndNamespace in parsedPlaceholder.parseableChains {
             do {

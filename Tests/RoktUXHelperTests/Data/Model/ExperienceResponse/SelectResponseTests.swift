@@ -2515,6 +2515,58 @@ final class SelectResponseTests: XCTestCase {
         return try decoder.decode(SelectResponse.self, from: JSONSerialization.data(withJSONObject: json))
     }
 
+    func test_rejects_only_placements_with_placeholder_value_over_max_length() throws {
+        let maxValue = String(repeating: "a", count: SelectDecodeLimits.maxPlaceholderValueLength)
+        let oversized = maxValue + "b"
+        // Two-byte UTF-8 character: 32,769 chars fit in UTF-16/Character counts but exceed 65,536 UTF-8 bytes.
+        let halfLimit = SelectDecodeLimits.maxPlaceholderValueLength/2
+        let oversizedMultibyte = String(repeating: "é", count: halfLimit + 1)
+
+        func offerPlacement(_ id: String, offer: [String: Any]) throws -> [String: Any] {
+            try placement(id, slots: [["offer": offer]])
+        }
+
+        let validPlacements = try [
+            offerPlacement("creative-max", offer: [
+                "creative": [
+                    "copy": ["title": maxValue],
+                    "links": ["cta": ["title": maxValue]],
+                    "response_options_map": ["yes": ["short_label": maxValue, "is_positive": true]]
+                ]
+            ]),
+            offerPlacement("catalog-max", offer: [
+                "catalog_items": [["title": maxValue, "copy": ["subtitle": maxValue]]]
+            ]),
+            offerPlacement("transaction-max", offer: [
+                "transaction_data": [
+                    "metadata": ["note": maxValue],
+                    "shipping_address": ["address1": maxValue]
+                ]
+            ])
+        ]
+        let accepted = try decodePlacements(validPlacements)
+        XCTAssertTrue(accepted.rejectedPlacements.isEmpty)
+        XCTAssertEqual(accepted.plugins?.compactMap { $0.plugin?.id }, ["creative-max", "catalog-max", "transaction-max"])
+
+        let rejectedCases: [(String, [String: Any])] = [
+            ("creative-copy", ["creative": ["copy": ["title": oversized]]]),
+            ("creative-copy-utf8", ["creative": ["copy": ["title": oversizedMultibyte]]]),
+            ("creative-link", ["creative": ["links": ["cta": ["title": oversized]]]]),
+            ("creative-response", [
+                "creative": ["response_options_map": ["yes": ["short_label": oversized, "is_positive": true]]]
+            ]),
+            ("catalog-title", ["catalog_items": [["title": oversized]]]),
+            ("catalog-copy", ["catalog_items": [["copy": ["subtitle": oversized]]]]),
+            ("transaction-meta", ["transaction_data": ["metadata": ["note": oversized]]]),
+            ("transaction-address", ["transaction_data": ["shipping_address": ["address1": oversized]]])
+        ]
+        for (name, offer) in rejectedCases {
+            let decoded = try decodePlacements([try offerPlacement(name, offer: offer), try placement("valid")])
+            XCTAssertEqual(decoded.rejectedPlacements, [.placeholderValue], name)
+            XCTAssertEqual(decoded.plugins?.compactMap { $0.plugin?.id }, ["valid"], name)
+        }
+    }
+
     private func placement(
         _ id: String,
         slots: [[String: Any]] = [],

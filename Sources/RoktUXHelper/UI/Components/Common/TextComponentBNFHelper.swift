@@ -10,9 +10,16 @@ class TextComponentBNFHelper {
         maxLength: Int = BNFExpansionLimits.maxExpandedLength
     ) -> String {
         guard let regex = BNFExpander.standardRegex else { return originalString }
-        return BNFExpander.expand(originalString, matching: regex, maxLength: maxLength, replaceAfterUnresolvedOverlap: true) {
-            resolveState($0, currentOffer: currentOffer, totalOffers: totalOffers)
-        }.text
+        let effectiveMaxLength = BNFExpander.effectiveMaxLength(for: originalString.utf16.count, maxLength: maxLength)
+        do {
+            return try BNFExpander.expand(
+                originalString, matching: regex, maxLength: maxLength, replaceAfterUnresolvedOverlap: true
+            ) {
+                try resolveState($0, currentOffer: currentOffer, totalOffers: totalOffers, maxLength: effectiveMaxLength)
+            }.text
+        } catch {
+            return ""
+        }
     }
 
     // replace STATE placeholders in attributed string
@@ -22,26 +29,47 @@ class TextComponentBNFHelper {
         totalOffers: String
     ) -> NSAttributedString {
         guard let regex = BNFExpander.standardRegex else { return originalString }
-        return BNFExpander.expand(originalString, matching: regex) {
-            resolveState($0, currentOffer: currentOffer, totalOffers: totalOffers)
-        }.text
+        let maxLength = BNFExpander.effectiveMaxLength(for: originalString.length)
+        do {
+            return try BNFExpander.expand(originalString, matching: regex) {
+                try resolveState($0, currentOffer: currentOffer, totalOffers: totalOffers, maxLength: maxLength)
+            }.text
+        } catch {
+            return NSAttributedString()
+        }
     }
 
-    private static func resolveState(_ token: BNFTokenScanner.Token, currentOffer: String, totalOffers: String) -> String? {
-        guard PropertyChainDataParser().parse(propertyChain: token.chain).parseableChains.contains(where: {
+    private static func resolveState(
+        _ token: BNFTokenScanner.Token,
+        currentOffer: String,
+        totalOffers: String,
+        maxLength: Int
+    ) throws -> String? {
+        let parsedChain = PropertyChainDataParser().parse(propertyChain: token.chain)
+        if parsedChain.exceededAlternativeLimit {
+            guard token.chain.contains(BNFNamespace.state.withNamespaceSeparator) else { return nil }
+            throw BNFPlaceholderError.alternativeLimitExceeded
+        }
+        guard parsedChain.parseableChains.contains(where: {
             $0.namespace == .state
         }) else { return nil }
-        return resolveStateChain(propertyChain: token.chain, currentOfferString: currentOffer, totalOffersString: totalOffers)
+        return resolveStateChain(
+            propertyChain: token.chain,
+            parsedChain: parsedChain,
+            currentOfferString: currentOffer,
+            totalOffersString: totalOffers,
+            maxLength: maxLength
+        )
     }
 
     private static func resolveStateChain(
         propertyChain: String,
+        parsedChain: BNFPlaceholder,
         currentOfferString: String,
-        totalOffersString: String
+        totalOffersString: String,
+        maxLength: Int
     ) -> String {
         let validator = PlaceholderValidator(validatesTextOperations: false)
-        let parser = PropertyChainDataParser()
-        let parsedChain = parser.parse(propertyChain: propertyChain)
         guard validator.isValid(data: propertyChain) else {
             return parsedChain.hasTextOperations
                 ? (parsedChain.defaultValue ?? "") : propertyChain
@@ -56,9 +84,9 @@ class TextComponentBNFHelper {
             }
 
             if DataBindingStateKeys.isTotalOffers(keyAndNamespace.key) {
-                return (try? keyAndNamespace.applyingTextOperations(to: totalOffersString)) ?? ""
+                return (try? keyAndNamespace.applyingTextOperations(to: totalOffersString, maxLength: maxLength)) ?? ""
             } else if DataBindingStateKeys.isIndicatorPosition(keyAndNamespace.key) {
-                return (try? keyAndNamespace.applyingTextOperations(to: currentOfferString)) ?? ""
+                return (try? keyAndNamespace.applyingTextOperations(to: currentOfferString, maxLength: maxLength)) ?? ""
             }
         }
 

@@ -34,9 +34,15 @@ struct PlaceholderValidator<Sanitiser: DataSanitising>: DataValidating where San
     }
 
     private func areAllBindingsValid(placeholder: String) -> Bool {
-        let bindings = placeholder.components(separatedBy: BNFSeparator.alternative.rawValue)
+        let alternativeSeparator = BNFSeparator.alternative.rawValue.first!
+        let splitBindings = placeholder.split(
+            separator: alternativeSeparator,
+            maxSplits: BNFExpansionLimits.maxAlternativesPerToken,
+            omittingEmptySubsequences: false
+        )
 
-        guard !bindings.isEmpty else { return false }
+        guard !splitBindings.isEmpty, splitBindings.count <= BNFExpansionLimits.maxAlternativesPerToken else { return false }
+        let bindings = splitBindings.map(String.init)
 
         var isValid = true
         for (index, binding) in bindings.enumerated() {
@@ -65,11 +71,18 @@ struct PlaceholderValidator<Sanitiser: DataSanitising>: DataValidating where San
             sanitisedBinding = sanitiser.sanitiseNamespace(data: sanitisedBinding, namespace: namespace)
         }
 
-        let parts = sanitisedBinding.components(separatedBy: ":")
+        let parts = sanitisedBinding.split(
+            separator: ":",
+            maxSplits: BNFExpansionLimits.maxTextOperationsPerAlternative + 1,
+            omittingEmptySubsequences: false
+        )
         // Resolvers validate operations when they attempt an alternative, so an unused
         // alternative cannot reject a value that has already resolved successfully.
-        guard !validatesTextOperations || parts.dropFirst().allSatisfy({ BNFTextOperation($0) != .invalid }) else { return false }
-        sanitisedBinding = parts[0]
+        guard !validatesTextOperations || (
+            parts.count - 1 <= BNFExpansionLimits.maxTextOperationsPerAlternative &&
+            parts.dropFirst().allSatisfy { BNFTextOperation(String($0)) != .invalid }
+        ) else { return false }
+        sanitisedBinding = String(parts[0])
         let wordsInBinding = sanitisedBinding.components(separatedBy: BNFSeparator.namespace.rawValue)
 
         return wordsInBinding.allSatisfy(hasOnlyAlphaNumericOrSpace(binding:))

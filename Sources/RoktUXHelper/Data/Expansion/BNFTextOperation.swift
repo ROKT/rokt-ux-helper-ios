@@ -21,19 +21,52 @@ enum BNFTextOperation: Equatable {
         self = .sliceCharacters(count)
     }
 
-    func apply(to value: String) throws -> String {
+    func apply(to value: String, maxLength: Int = BNFExpansionLimits.maxExpandedLength) throws -> String {
         switch self {
         case .sliceCharacters(let count):
             // Match PlaceholderPredicateResolver's String.count, including joined emoji.
-            return String(value.prefix(count))
+            return Self.slicePrefix(of: value, count: count, maxUTF16Length: maxLength)
         case .invalid:
             throw BNFPlaceholderError.invalidTextOperation
         }
     }
+
+    /// Slices at most `count` characters in one bounded pass, bounding scalar consumption before
+    /// constructing the sliced string so an oversized composed character cannot scan past
+    /// `maxUTF16Length` UTF-16 code units while callers still observe overflow and report truncation.
+    static func slicePrefix(of value: String, count: Int, maxUTF16Length: Int) -> String {
+        guard count > 0, !value.isEmpty else { return "" }
+        let scalars = value.unicodeScalars
+        var scalarEnd = scalars.startIndex
+        var scalarUTF16 = 0
+        while scalarEnd < scalars.endIndex {
+            scalarUTF16 += scalars[scalarEnd].utf16.count
+            scalarEnd = scalars.index(after: scalarEnd)
+            if scalarUTF16 > maxUTF16Length { break }
+        }
+        let bounded = value[..<scalarEnd]
+        var index = bounded.startIndex
+        var taken = 0
+        while index < bounded.endIndex && taken < count {
+            index = bounded.index(after: index)
+            taken += 1
+        }
+        return String(bounded[..<index])
+    }
 }
 
 extension BNFKeyAndNamespace {
-    func applyingTextOperations(to value: String) throws -> String {
-        try textOperations.reduce(value) { try $1.apply(to: $0) }
+    func applyingTextOperations(to value: String, maxLength: Int = BNFExpansionLimits.maxExpandedLength) throws -> String {
+        var minSliceCount: Int?
+        for operation in textOperations {
+            switch operation {
+            case .sliceCharacters(let count):
+                minSliceCount = minSliceCount.map { min($0, count) } ?? count
+            case .invalid:
+                throw BNFPlaceholderError.invalidTextOperation
+            }
+        }
+        guard let minSliceCount else { return value }
+        return BNFTextOperation.slicePrefix(of: value, count: minSliceCount, maxUTF16Length: maxLength)
     }
 }

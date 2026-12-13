@@ -100,6 +100,41 @@ final class BNFExpanderTests: XCTestCase {
 
     // MARK: - Output-length cap
 
+    func test_expand_readsOnlyThroughTheFirstScalarPastTheBudget() {
+        let template = NSAttributedString(string: "ab %^a^%")
+        var reads = 0
+        let replacement = AnySequence<Unicode.Scalar> {
+            var scalars = "abcde🙂fg".unicodeScalars.makeIterator()
+            return AnyIterator {
+                reads += 1
+                return scalars.next()
+            }
+        }
+
+        let result = BNFExpander.expandWithScalars(template, matching: regex, maxLength: 8) { _ in replacement }
+
+        XCTAssertEqual(result.text.string, "ab abcde")
+        XCTAssertEqual(result.truncation, .expandedLength)
+        XCTAssertEqual(reads, 6)
+    }
+
+    func test_expandPlainString_readsOnlyThroughTheFirstScalarPastTheBudget() {
+        var reads = 0
+        let replacement = AnySequence<Unicode.Scalar> {
+            var scalars = "abcde🙂fg".unicodeScalars.makeIterator()
+            return AnyIterator {
+                reads += 1
+                return scalars.next()
+            }
+        }
+
+        let result = BNFExpander.expandWithScalars("ab %^a^%", matching: regex, maxLength: 8) { _ in replacement }
+
+        XCTAssertEqual(result.text, "ab abcde")
+        XCTAssertEqual(result.truncation, .expandedLength)
+        XCTAssertEqual(reads, 6)
+    }
+
     func test_expand_pastLengthCap_truncatesToTheCap() {
         let result = expand("ab %^a^%", maxLength: 10, ["a": String(repeating: "x", count: 50)])
 
@@ -402,6 +437,17 @@ final class BNFExpanderTests: XCTestCase {
         XCTAssertNil(result.text.attribute(.kern, at: 0, effectiveRange: nil))
         XCTAssertNil(result.text.attribute(.kern, at: 5, effectiveRange: nil))
         XCTAssertNil(result.truncation)
+    }
+
+    func test_expandAttributed_truncatedReplacementKeepsTheTokensAttributes() {
+        let text = NSMutableAttributedString(string: "x ")
+        text.append(NSAttributedString(string: "%^a^%", attributes: [.kern: 2]))
+
+        let result = BNFExpander.expand(text, matching: regex, maxLength: 7) { _ in "ABCDEFG" }
+
+        XCTAssertEqual(result.text.string, "x ABCDE")
+        XCTAssertEqual(result.text.attribute(.kern, at: 2, effectiveRange: nil) as? Int, 2)
+        XCTAssertEqual(result.truncation, .expandedLength)
     }
 
     // MARK: - Diagnostics

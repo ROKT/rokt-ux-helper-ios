@@ -38,6 +38,7 @@ struct CatalogMapper<Extractor: DataExtracting>: SyntaxMapping where Extractor.M
     private func resolveDataExpansion(_ fullText: String, context: CatalogItem, maxLength: Int) -> BNFExpander.Result {
         do {
             guard let regex = BNFExpander.standardRegex else { return BNFExpander.Result(text: fullText, truncation: nil) }
+            let maxExpandedLength = BNFExpander.effectiveMaxLength(for: fullText.utf16.count, maxLength: maxLength)
             return try BNFExpander.expand(
                 fullText, matching: regex, maxLength: maxLength, replaceAfterUnresolvedOverlap: true
             ) { token in
@@ -48,7 +49,8 @@ struct CatalogMapper<Extractor: DataExtracting>: SyntaxMapping where Extractor.M
                     String.self,
                     propertyChain: token.chain,
                     responseKey: nil,
-                    from: context
+                    from: context,
+                    maxExpandedLength: maxExpandedLength
                 )
                 guard case .value(let value) = resolved else { return nil }
                 return value

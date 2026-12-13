@@ -9,6 +9,26 @@ protocol DataExtracting {
         responseKey: String?,
         from data: MappingSource?
     ) throws -> DataBinding<T>
+
+    func extractDataRepresentedBy<T>(
+        _ type: T.Type,
+        propertyChain: String,
+        responseKey: String?,
+        from data: MappingSource?,
+        maxExpandedLength: Int
+    ) throws -> DataBinding<T>
+}
+
+extension DataExtracting {
+    func extractDataRepresentedBy<T>(
+        _ type: T.Type,
+        propertyChain: String,
+        responseKey: String?,
+        from data: MappingSource?,
+        maxExpandedLength: Int
+    ) throws -> DataBinding<T> {
+        try extractDataRepresentedBy(type, propertyChain: propertyChain, responseKey: responseKey, from: data)
+    }
 }
 
 enum DataBinding<T>: Hashable where T: Hashable {

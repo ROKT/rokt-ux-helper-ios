@@ -188,6 +188,8 @@ enum SelectDecodeLimits {
         else { return maxExpandedLayoutNodeCount }
         return min(limit, maxExpandedLayoutNodeCount)
     }
+    /// UTF-8 bytes in a placeholder string value decoded from creative, catalog item, or transaction data.
+    static let maxPlaceholderValueLength = 65_536
 
     /// Tests can lower the limit to exercise the same decoder with small catalogs.
     static func dropdownOptionWorkLimit(from decoder: Decoder) -> Int {
@@ -284,6 +286,7 @@ enum SelectDecodeLimits {
         case layoutSchemaBytes(limit: Int)
         case imageKey
         case imageKeyLookupWork(limit: Int)
+        case placeholderValue
 
         var description: String {
             switch self {
@@ -307,8 +310,37 @@ enum SelectDecodeLimits {
                 return "an image key (node or creative image map) over \(SelectDecodeLimits.maxImageKeyLength) bytes"
             case .imageKeyLookupWork(let limit):
                 return "data image key lookups over \(limit) in a placement"
+            case .placeholderValue:
+                return "a placeholder value over \(SelectDecodeLimits.maxPlaceholderValueLength) bytes"
             }
         }
+    }
+
+    static func validatePlaceholderValue(_ value: String?) throws -> String? {
+        if let value, value.utf8.count > maxPlaceholderValueLength {
+            throw Exceeded.placeholderValue
+        }
+        return value
+    }
+
+    static func validatePlaceholderValues(_ values: [String: String]?) throws -> [String: String]? {
+        if let values {
+            for (key, value) in values where
+                key.utf8.count > maxPlaceholderValueLength || value.utf8.count > maxPlaceholderValueLength {
+                throw Exceeded.placeholderValue
+            }
+        }
+        return values
+    }
+}
+
+extension KeyedDecodingContainer {
+    func decodeBoundedPlaceholderIfPresent(forKey key: Key) throws -> String? {
+        try SelectDecodeLimits.validatePlaceholderValue(try decodeIfPresent(String.self, forKey: key))
+    }
+
+    func decodeBoundedPlaceholderDictionaryIfPresent(forKey key: Key) throws -> [String: String]? {
+        try SelectDecodeLimits.validatePlaceholderValues(try decodeIfPresent([String: String].self, forKey: key))
     }
 }
 
@@ -522,6 +554,18 @@ struct SelectCreative: Decodable {
         case links
         case icons
     }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        referralCreativeId = try container.decodeBoundedPlaceholderIfPresent(forKey: .referralCreativeId)
+        instanceGuid = try container.decodeBoundedPlaceholderIfPresent(forKey: .instanceGuid)
+        token = try container.decodeBoundedPlaceholderIfPresent(forKey: .token)
+        responseOptionsMap = try container.decodeIfPresent([String: SelectResponseOption].self, forKey: .responseOptionsMap)
+        copy = try container.decodeBoundedPlaceholderDictionaryIfPresent(forKey: .copy)
+        images = try container.decodeIfPresent([String: SelectImage].self, forKey: .images)
+        links = try container.decodeIfPresent([String: SelectLink].self, forKey: .links)
+        icons = try container.decodeIfPresent([String: SelectIcon].self, forKey: .icons)
+    }
 }
 
 struct SelectResponseOption: Decodable, Equatable {
@@ -557,19 +601,19 @@ struct SelectResponseOption: Decodable, Equatable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        id = try container.decodeIfPresent(String.self, forKey: .id)
-        action = try container.decodeIfPresent(String.self, forKey: .action)
-        instanceGuid = try container.decodeIfPresent(String.self, forKey: .instanceGuid)
-        token = try container.decodeIfPresent(String.self, forKey: .token)
-        signalType = try container.decodeIfPresent(String.self, forKey: .signalType)
-        shortLabel = try container.decodeIfPresent(String.self, forKey: .shortLabel)
-        longLabel = try container.decodeIfPresent(String.self, forKey: .longLabel)
-        shortSuccessLabel = try container.decodeIfPresent(String.self, forKey: .shortSuccessLabel)
+        id = try container.decodeBoundedPlaceholderIfPresent(forKey: .id)
+        action = try container.decodeBoundedPlaceholderIfPresent(forKey: .action)
+        instanceGuid = try container.decodeBoundedPlaceholderIfPresent(forKey: .instanceGuid)
+        token = try container.decodeBoundedPlaceholderIfPresent(forKey: .token)
+        signalType = try container.decodeBoundedPlaceholderIfPresent(forKey: .signalType)
+        shortLabel = try container.decodeBoundedPlaceholderIfPresent(forKey: .shortLabel)
+        longLabel = try container.decodeBoundedPlaceholderIfPresent(forKey: .longLabel)
+        shortSuccessLabel = try container.decodeBoundedPlaceholderIfPresent(forKey: .shortSuccessLabel)
         // Defaults `is_positive` to false when absent.
         isPositive = try container.decodeIfPresent(Bool.self, forKey: .isPositive) ?? false
-        url = try container.decodeIfPresent(String.self, forKey: .url)
+        url = try container.decodeBoundedPlaceholderIfPresent(forKey: .url)
         ignoreBranch = try container.decodeIfPresent(Bool.self, forKey: .ignoreBranch)
-        urlBehavior = try container.decodeIfPresent(String.self, forKey: .urlBehavior)
+        urlBehavior = try container.decodeBoundedPlaceholderIfPresent(forKey: .urlBehavior)
     }
 }
 
@@ -578,15 +622,46 @@ struct SelectImage: Decodable, Equatable {
     let dark: String?
     let alt: String?
     let title: String?
+
+    enum CodingKeys: String, CodingKey {
+        case light, dark, alt, title
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        light = try container.decodeIfPresent(String.self, forKey: .light)
+        dark = try container.decodeIfPresent(String.self, forKey: .dark)
+        alt = try container.decodeBoundedPlaceholderIfPresent(forKey: .alt)
+        title = try container.decodeBoundedPlaceholderIfPresent(forKey: .title)
+    }
 }
 
 struct SelectLink: Decodable {
     let url: String?
     let title: String?
+
+    enum CodingKeys: String, CodingKey {
+        case url, title
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        url = try container.decodeBoundedPlaceholderIfPresent(forKey: .url)
+        title = try container.decodeBoundedPlaceholderIfPresent(forKey: .title)
+    }
 }
 
 struct SelectIcon: Decodable {
     let name: String?
+
+    enum CodingKeys: String, CodingKey {
+        case name
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decodeBoundedPlaceholderIfPresent(forKey: .name)
+    }
 }
 
 /// A group of catalog items with selectable attributes (e.g. size / colour).
@@ -718,6 +793,18 @@ struct SelectTransactionData: Decodable {
         case confirmationRef = "confirmation_ref"
         case metadata
     }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        shippingAddress = try container.decodeIfPresent(SelectAddress.self, forKey: .shippingAddress)
+        billingAddress = try container.decodeIfPresent(SelectAddress.self, forKey: .billingAddress)
+        paymentType = try container.decodeBoundedPlaceholderIfPresent(forKey: .paymentType)
+        supportedPaymentMethods = try container.decodeIfPresent([SelectPaymentMethod].self, forKey: .supportedPaymentMethods)
+        isPartnerManagedPurchase = try container.decodeIfPresent(Bool.self, forKey: .isPartnerManagedPurchase)
+        partnerPaymentReference = try container.decodeBoundedPlaceholderIfPresent(forKey: .partnerPaymentReference)
+        confirmationRef = try container.decodeBoundedPlaceholderIfPresent(forKey: .confirmationRef)
+        metadata = try container.decodeBoundedPlaceholderDictionaryIfPresent(forKey: .metadata)
+    }
 }
 
 struct SelectAddress: Decodable {
@@ -742,10 +829,32 @@ struct SelectAddress: Decodable {
         case countryCode = "country_code"
         case zip
     }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        name = try container.decodeBoundedPlaceholderIfPresent(forKey: .name)
+        address1 = try container.decodeBoundedPlaceholderIfPresent(forKey: .address1)
+        address2 = try container.decodeBoundedPlaceholderIfPresent(forKey: .address2)
+        city = try container.decodeBoundedPlaceholderIfPresent(forKey: .city)
+        state = try container.decodeBoundedPlaceholderIfPresent(forKey: .state)
+        stateCode = try container.decodeBoundedPlaceholderIfPresent(forKey: .stateCode)
+        country = try container.decodeBoundedPlaceholderIfPresent(forKey: .country)
+        countryCode = try container.decodeBoundedPlaceholderIfPresent(forKey: .countryCode)
+        zip = try container.decodeBoundedPlaceholderIfPresent(forKey: .zip)
+    }
 }
 
 struct SelectPaymentMethod: Decodable {
     let type: String?
+
+    enum CodingKeys: String, CodingKey {
+        case type
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        type = try container.decodeBoundedPlaceholderIfPresent(forKey: .type)
+    }
 }
 
 /// Token lookup for a trackable entity, echoed back on events. Exposed so the

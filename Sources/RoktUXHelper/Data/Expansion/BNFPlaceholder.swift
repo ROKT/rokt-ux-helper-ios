@@ -14,6 +14,17 @@ struct BNFPlaceholder: Equatable {
 
     let parseableChains: [BNFKeyAndNamespace]
     let defaultValue: String?
+    let exceededAlternativeLimit: Bool
+
+    init(
+        parseableChains: [BNFKeyAndNamespace],
+        defaultValue: String?,
+        exceededAlternativeLimit: Bool = false
+    ) {
+        self.parseableChains = parseableChains
+        self.defaultValue = defaultValue
+        self.exceededAlternativeLimit = exceededAlternativeLimit
+    }
 
     var hasTextOperations: Bool { parseableChains.contains { !$0.textOperations.isEmpty } }
 }
@@ -21,6 +32,7 @@ struct BNFPlaceholder: Equatable {
 enum BNFPlaceholderError: Error {
     case mandatoryKeyEmpty
     case invalidTextOperation
+    case alternativeLimitExceeded
 }
 
 struct BNFKeyAndNamespace: Equatable {

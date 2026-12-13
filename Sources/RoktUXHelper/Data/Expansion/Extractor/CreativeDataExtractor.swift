@@ -25,7 +25,26 @@ class CreativeDataExtractor<Validator: DataValidating>: DataExtracting where Val
         responseKey: String?,
         from data: OfferModel?
     ) throws -> DataBinding<U> {
+        try extractDataRepresentedBy(
+            type,
+            propertyChain: propertyChain,
+            responseKey: responseKey,
+            from: data,
+            maxExpandedLength: BNFExpansionLimits.maxExpandedLength
+        )
+    }
+
+    func extractDataRepresentedBy<U>(
+        _ type: U.Type,
+        propertyChain: String,
+        responseKey: String?,
+        from data: OfferModel?,
+        maxExpandedLength: Int
+    ) throws -> DataBinding<U> {
         let placeholder = parser.parse(propertyChain: propertyChain)
+        guard !placeholder.exceededAlternativeLimit else {
+            throw BNFPlaceholderError.alternativeLimitExceeded
+        }
         guard dataValidator.isValid(data: propertyChain) else {
             if placeholder.hasTextOperations {
                 throw BNFPlaceholderError.invalidTextOperation
@@ -35,7 +54,12 @@ class CreativeDataExtractor<Validator: DataValidating>: DataExtracting where Val
 
         // Creative values are strings; operation-bearing chains remain restricted to text consumers.
         guard !placeholder.hasTextOperations || type == String.self else { throw BNFPlaceholderError.invalidTextOperation }
-        let processedData = try processChains(placeholder, responseKey: responseKey, data: data)
+        let processedData = try processChains(
+            placeholder,
+            responseKey: responseKey,
+            data: data,
+            maxExpandedLength: maxExpandedLength
+        )
 
         // Use default value if no mapping was found
         let finalData = processedData.mappedValue ?? placeholder.defaultValue
@@ -47,17 +71,27 @@ class CreativeDataExtractor<Validator: DataValidating>: DataExtracting where Val
         return processedData.isStateType ? .state(finalData as! U) : .value(finalData as! U)
     }
 
-    private func processChains(_ placeholder: BNFPlaceholder, responseKey: String?, data: OfferModel?) throws -> ProcessedData {
+    private func processChains(
+        _ placeholder: BNFPlaceholder,
+        responseKey: String?,
+        data: OfferModel?,
+        maxExpandedLength: Int
+    ) throws -> ProcessedData {
         var invalidOperation = false
         for chain in placeholder.parseableChains {
             if chain.textOperations.contains(.invalid) {
                 invalidOperation = true
                 continue
             }
-            let result = try processChain(chain, responseKey: responseKey, data: data)
+            let result = try processChain(
+                chain,
+                responseKey: responseKey,
+                data: data,
+                maxExpandedLength: maxExpandedLength
+            )
             guard result != .empty else { continue }
             if let value = result.mappedValue, !result.isStateType, chain.namespace != .dataCreativeLink {
-                return ProcessedData(mappedValue: try chain.applyingTextOperations(to: value))
+                return ProcessedData(mappedValue: try chain.applyingTextOperations(to: value, maxLength: maxExpandedLength))
             }
             return result
         }
@@ -67,7 +101,12 @@ class CreativeDataExtractor<Validator: DataValidating>: DataExtracting where Val
         return .empty
     }
 
-    private func processChain(_ chain: BNFKeyAndNamespace, responseKey: String?, data: OfferModel?) throws -> ProcessedData {
+    private func processChain(
+        _ chain: BNFKeyAndNamespace,
+        responseKey: String?,
+        data: OfferModel?,
+        maxExpandedLength: Int
+    ) throws -> ProcessedData {
         switch chain.namespace {
         case .dataImageCarousel:
             return try processImageCarousel(chain: chain, data: data)
@@ -76,7 +115,7 @@ class CreativeDataExtractor<Validator: DataValidating>: DataExtracting where Val
         case .dataCreativeResponse:
             return try processCreativeResponse(chain: chain, responseKey: responseKey, data: data)
         case .dataCreativeLink:
-            return try processCreativeLink(chain: chain, data: data)
+            return try processCreativeLink(chain: chain, data: data, maxExpandedLength: maxExpandedLength)
         case .state:
             guard DataBindingStateKeys.isValidKey(chain.key) else { return .empty }
             return .init(mappedValue: chain.key, isStateType: true)
@@ -151,7 +190,11 @@ class CreativeDataExtractor<Validator: DataValidating>: DataExtracting where Val
         return .empty
     }
 
-    private func processCreativeLink(chain: BNFKeyAndNamespace, data: OfferModel?) throws -> ProcessedData {
+    private func processCreativeLink(
+        chain: BNFKeyAndNamespace,
+        data: OfferModel?,
+        maxExpandedLength: Int
+    ) throws -> ProcessedData {
         guard let data else { return .empty }
 
         let linkObject = data.creative.links?[chain.key]
@@ -160,7 +203,7 @@ class CreativeDataExtractor<Validator: DataValidating>: DataExtracting where Val
         let linkURL = linkObject?.url ?? ""
 
         if !linkTitle.isEmpty && !linkURL.isEmpty {
-            let title = try chain.applyingTextOperations(to: linkTitle)
+            let title = try chain.applyingTextOperations(to: linkTitle, maxLength: maxExpandedLength)
             return .init(mappedValue: "<a href=\"\(linkURL)\" target=\"_blank\">\(title)</a>")
         } else if chain.isMandatory {
             throw BNFPlaceholderError.mandatoryKeyEmpty

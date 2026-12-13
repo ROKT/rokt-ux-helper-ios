@@ -22,7 +22,26 @@ struct CatalogDataExtractor<Validator: DataValidating>: DataExtracting where Val
         responseKey: String?,
         from data: CatalogItem?
     ) throws -> DataBinding<U> {
+        try extractDataRepresentedBy(
+            type,
+            propertyChain: propertyChain,
+            responseKey: responseKey,
+            from: data,
+            maxExpandedLength: BNFExpansionLimits.maxExpandedLength
+        )
+    }
+
+    func extractDataRepresentedBy<U>(
+        _ type: U.Type,
+        propertyChain: String,
+        responseKey: String?,
+        from data: CatalogItem?,
+        maxExpandedLength: Int
+    ) throws -> DataBinding<U> {
         let placeholder = parser.parse(propertyChain: propertyChain)
+        guard !placeholder.exceededAlternativeLimit else {
+            throw BNFPlaceholderError.alternativeLimitExceeded
+        }
         guard dataValidator.isValid(data: propertyChain) else {
             if placeholder.hasTextOperations {
                 throw BNFPlaceholderError.invalidTextOperation
@@ -30,7 +49,12 @@ struct CatalogDataExtractor<Validator: DataValidating>: DataExtracting where Val
             return .value(propertyChain as! U)
         }
 
-        let resolution = try resolveValue(from: placeholder, data: data, allowsTextOperations: type == String.self)
+        let resolution = try resolveValue(
+            from: placeholder,
+            data: data,
+            allowsTextOperations: type == String.self,
+            maxExpandedLength: maxExpandedLength
+        )
         let mappedData: Any? = resolution.value ?? placeholder.defaultValue
 
         guard let mappedData,
@@ -46,7 +70,8 @@ struct CatalogDataExtractor<Validator: DataValidating>: DataExtracting where Val
     private func resolveValue(
         from placeholder: BNFPlaceholder,
         data: CatalogItem?,
-        allowsTextOperations: Bool
+        allowsTextOperations: Bool,
+        maxExpandedLength: Int
     ) throws -> (value: Any?, isStateType: Bool) {
         var invalidOperation = false
         for keyAndNamespace in placeholder.parseableChains {
@@ -68,7 +93,7 @@ struct CatalogDataExtractor<Validator: DataValidating>: DataExtracting where Val
                             invalidOperation = true
                             continue
                         }
-                        return (try keyAndNamespace.applyingTextOperations(to: text), false)
+                        return (try keyAndNamespace.applyingTextOperations(to: text, maxLength: maxExpandedLength), false)
                     }
                     return (resolvedValue, false)
                 }

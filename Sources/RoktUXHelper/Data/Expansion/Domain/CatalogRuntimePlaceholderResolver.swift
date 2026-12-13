@@ -27,11 +27,17 @@ enum CatalogRuntimePlaceholderResolver {
     ) -> BNFExpander.Result {
         guard let regex = BNFExpander.deferredRegex else { return BNFExpander.Result(text: text, truncation: nil) }
         let prefix = BNFNamespace.dataCatalogRuntime.withNamespaceSeparator
+        let effectiveMaxLength = BNFExpander.effectiveMaxLength(for: text.utf16.count, maxLength: maxLength)
         do {
             return try BNFExpander.expand(text, matching: regex, maxLength: maxLength) { token in
                 // Skip placeholders that don't reference DATA.catalogRuntime.* in any alternative.
                 guard token.chain.contains(prefix) else { return nil }
-                guard let resolved = resolveChain(token.chain, prefix: prefix, runtimeData: catalogRuntimeData) else {
+                guard let resolved = resolveChain(
+                    token.chain,
+                    prefix: prefix,
+                    runtimeData: catalogRuntimeData,
+                    maxLength: effectiveMaxLength
+                ) else {
                     throw InvalidRuntimePlaceholder()
                 }
                 return resolved
@@ -49,11 +55,21 @@ enum CatalogRuntimePlaceholderResolver {
     private static func resolveChain(
         _ chain: String,
         prefix: String,
-        runtimeData: [String: String]?
+        runtimeData: [String: String]?,
+        maxLength: Int
     ) -> String? {
-        let parts = chain.split(separator: BNFSeparator.alternative.rawValue.first!,
-                                omittingEmptySubsequences: false)
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        let normalizedChain = chain.last == BNFSeparator.alternative.rawValue.first
+            ? String(chain.dropLast())
+            : chain
+        let trailingEmptyDefault = normalizedChain.count != chain.count
+        let splitParts = normalizedChain.split(
+            separator: BNFSeparator.alternative.rawValue.first!,
+            maxSplits: BNFExpansionLimits.maxAlternativesPerToken,
+            omittingEmptySubsequences: false
+        )
+        guard splitParts.count <= BNFExpansionLimits.maxAlternativesPerToken else { return nil }
+        var parts = splitParts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        if trailingEmptyDefault { parts.append("") }
 
         var fallback: String?
         var invalidOperation = false
@@ -66,7 +82,7 @@ enum CatalogRuntimePlaceholderResolver {
                 do {
                     // Validate even before the runtime value arrives; malformed syntax cannot become valid later.
                     let value = runtimeData?[binding.key] ?? ""
-                    let transformed = try binding.applyingTextOperations(to: value)
+                    let transformed = try binding.applyingTextOperations(to: value, maxLength: maxLength)
                     if !value.isEmpty { return transformed }
                 } catch {
                     invalidOperation = true

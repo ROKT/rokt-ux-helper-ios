@@ -22,7 +22,26 @@ struct TransactionDataExtractor<Validator: DataValidating>: DataExtracting where
         responseKey: String?,
         from data: TransactionData?
     ) throws -> DataBinding<U> {
+        try extractDataRepresentedBy(
+            type,
+            propertyChain: propertyChain,
+            responseKey: responseKey,
+            from: data,
+            maxExpandedLength: BNFExpansionLimits.maxExpandedLength
+        )
+    }
+
+    func extractDataRepresentedBy<U>(
+        _ type: U.Type,
+        propertyChain: String,
+        responseKey: String?,
+        from data: TransactionData?,
+        maxExpandedLength: Int
+    ) throws -> DataBinding<U> {
         let placeholder = parser.parse(propertyChain: propertyChain)
+        guard !placeholder.exceededAlternativeLimit else {
+            throw BNFPlaceholderError.alternativeLimitExceeded
+        }
         guard dataValidator.isValid(data: propertyChain) else {
             if placeholder.hasTextOperations {
                 throw BNFPlaceholderError.invalidTextOperation
@@ -30,7 +49,12 @@ struct TransactionDataExtractor<Validator: DataValidating>: DataExtracting where
             return .value(propertyChain as! U)
         }
 
-        let resolved = try resolveValue(from: placeholder, data: data, allowsTextOperations: type == String.self)
+        let resolved = try resolveValue(
+            from: placeholder,
+            data: data,
+            allowsTextOperations: type == String.self,
+            maxExpandedLength: maxExpandedLength
+        )
         // A struct-shaped resolution (e.g. a path stopping at `shippingAddress` itself) can't
         // satisfy a String request; treat that as unresolved so the placeholder's own
         // alternatives/default still get a turn instead of being pre-empted by a value that
@@ -49,7 +73,8 @@ struct TransactionDataExtractor<Validator: DataValidating>: DataExtracting where
     private func resolveValue(
         from placeholder: BNFPlaceholder,
         data: TransactionData?,
-        allowsTextOperations: Bool
+        allowsTextOperations: Bool,
+        maxExpandedLength: Int
     ) throws -> Any? {
         var invalidOperation = false
         for keyAndNamespace in placeholder.parseableChains {
@@ -71,7 +96,7 @@ struct TransactionDataExtractor<Validator: DataValidating>: DataExtracting where
                             invalidOperation = true
                             continue
                         }
-                        return try keyAndNamespace.applyingTextOperations(to: text)
+                        return try keyAndNamespace.applyingTextOperations(to: text, maxLength: maxExpandedLength)
                     }
                     return resolved
                 }
