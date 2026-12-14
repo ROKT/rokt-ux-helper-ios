@@ -8,6 +8,8 @@ private let kPreviousButtonAnnouncement = "Previous"
 struct ProgressControlComponent: View {
     @SwiftUI.Environment(\.colorScheme) var colorScheme
     @SwiftUI.Environment(\.useContentHeightForPercentages) private var useContentHeightForPercentages
+    @SwiftUI.Environment(\.containerHeightFollowsContent) private var containerHeightFollowsContent
+    @SwiftUI.Environment(\.scrollContentPinsToViewport) private var scrollContentPinsToViewport
     @SwiftUI.Environment(\.useContentWidthForPercentages) private var useContentWidthForPercentages
     @SwiftUI.Environment(\.widthOfferFollowsContent) private var widthOfferFollowsContent
 
@@ -92,6 +94,19 @@ struct ProgressControlComponent: View {
             parent: config.parent,
             parentOverride: parentOverride,
             offerFollowsContent: widthOfferFollowsContent
+        )
+    }
+
+    private var childrenContainerHeightFollowsContent: Bool {
+        ContentHeightPolicy.containerFollowsContent(
+            dimension: dimensionStyle,
+            flex: flexStyle,
+            parent: config.parent,
+            parentOverride: parentOverride,
+            fixesOwnHeight: containerStyle?.alignItems == .stretch,
+            scrollContentPinsToViewport: scrollContentPinsToViewport,
+            useContentHeightForPercentages: useContentHeightForPercentages,
+            containerHeightFollowsContent: containerHeightFollowsContent
         )
     }
 
@@ -203,6 +218,7 @@ struct ProgressControlComponent: View {
                                             ),
                                           expandsToContainerOnSelfAlign: shouldExpandToContainerOnSelfAlign())
                         .environment(\.useContentHeightForPercentages, useContentHeightForPercentages)
+                        .environment(\.containerHeightFollowsContent, childrenContainerHeightFollowsContent)
                         .environment(\.useContentWidthForPercentages, childrenUseContentWidthForPercentages)
                 }
             }

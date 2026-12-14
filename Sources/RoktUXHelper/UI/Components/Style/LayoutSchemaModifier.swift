@@ -5,10 +5,34 @@ private struct ContentHeightForPercentagesKey: EnvironmentKey {
     static let defaultValue = false
 }
 
+/// Whether the enclosing container's height follows its content. Rows and overlapping stacks reset
+/// `useContentHeightForPercentages` for their direct children, so children that stretch, fill or cap
+/// themselves inside them read the container's own policy from here.
+private struct ContainerHeightFollowsContentKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+/// Whether the immediate parent is a vertical scroll view whose content stack is pinned to its
+/// viewport (`scrollContentMinHeight != nil`), so direct column-weight children still fill the
+/// viewport height while unpinned containers inside the scroll view follow content.
+private struct ScrollContentPinsToViewportKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
     var useContentHeightForPercentages: Bool {
         get { self[ContentHeightForPercentagesKey.self] }
         set { self[ContentHeightForPercentagesKey.self] = newValue }
+    }
+
+    var containerHeightFollowsContent: Bool {
+        get { self[ContainerHeightFollowsContentKey.self] }
+        set { self[ContainerHeightFollowsContentKey.self] = newValue }
+    }
+
+    var scrollContentPinsToViewport: Bool {
+        get { self[ScrollContentPinsToViewportKey.self] }
+        set { self[ScrollContentPinsToViewportKey.self] = newValue }
     }
 }
 
@@ -71,9 +95,91 @@ enum ContentWidthPolicy {
     }
 }
 
+/// Whether a component's own height is pinned or follows its content, so percentage-height
+/// descendants know whether resolving against a measured height can feed back into it.
+enum ContentHeightPolicy {
+    static func fillsHeight(flex: FlexChildStylingProperties?,
+                            parent: ComponentParentType,
+                            parentOverride: ComponentParentOverride?) -> Bool {
+        (parent == .column && (flex?.weight ?? 0) != 0)
+            || (parent == .row && (flex?.alignSelf == .stretch || parentOverride?.stretchChildren == true))
+    }
+
+    static func fillsScrollViewportHeight(flex: FlexChildStylingProperties?,
+                                          parent: ComponentParentType,
+                                          scrollContentPinsToViewport: Bool) -> Bool {
+        scrollContentPinsToViewport && parent == .column && (flex?.weight ?? 0) != 0
+    }
+
+    /// Whether the component's own frame height is pinned to a single length by a fixed height or
+    /// equal `minHeight` and `maxHeight` bounds, taking fill modifiers into account.
+    static func hasPinnedHeight(dimension: DimensionStylingProperties?,
+                                flex: FlexChildStylingProperties?,
+                                parent: ComponentParentType,
+                                parentOverride: ComponentParentOverride?,
+                                defaultHeight: HeightFitProperty) -> Bool {
+        let fills = fillsHeight(flex: flex, parent: parent, parentOverride: parentOverride)
+        if case .fixed(let value) = dimension?.height {
+            if !fills {
+                return true
+            }
+            if let maxHeight = dimension?.maxHeight, maxHeight <= value {
+                return true
+            }
+            return false
+        }
+        guard let minHeight = dimension?.minHeight,
+              let maxHeight = dimension?.maxHeight,
+              minHeight == maxHeight else {
+            return false
+        }
+        switch dimension?.height {
+        case .fit(.fitHeight):
+            return false
+        case nil:
+            return defaultHeight != .fitHeight
+        default:
+            // `.fit(.wrapContent)` and `.percentage` both apply `minHeight`/`maxHeight` in `HeightModifier`.
+            return true
+        }
+    }
+
+    /// Whether a container's own height follows its content (used by rows, stacks, and transparent
+    /// forwarding containers that pass `containerHeightFollowsContent` to their children).
+    static func containerFollowsContent(dimension: DimensionStylingProperties?,
+                                        flex: FlexChildStylingProperties?,
+                                        parent: ComponentParentType,
+                                        parentOverride: ComponentParentOverride?,
+                                        defaultHeight: HeightFitProperty = .wrapContent,
+                                        fixesOwnHeight: Bool = false,
+                                        scrollContentPinsToViewport: Bool = false,
+                                        useContentHeightForPercentages: Bool,
+                                        containerHeightFollowsContent: Bool) -> Bool {
+        if hasPinnedHeight(dimension: dimension,
+                           flex: flex,
+                           parent: parent,
+                           parentOverride: parentOverride,
+                           defaultHeight: defaultHeight) {
+            return false
+        }
+        if fillsHeight(flex: flex, parent: parent, parentOverride: parentOverride),
+           fillsScrollViewportHeight(flex: flex,
+                                     parent: parent,
+                                     scrollContentPinsToViewport: scrollContentPinsToViewport) {
+            return fixesOwnHeight || useContentHeightForPercentages
+        }
+        if case .percentage = dimension?.height, !useContentHeightForPercentages {
+            return false
+        }
+        return fixesOwnHeight || containerHeightFollowsContent
+    }
+}
+
 @available(iOS 15, *)
 struct LayoutSchemaModifier: ViewModifier, SpacingStyleable {
     @SwiftUI.Environment(\.useContentHeightForPercentages) private var useContentHeightForPercentages
+    @SwiftUI.Environment(\.containerHeightFollowsContent) private var containerHeightFollowsContent
+    @SwiftUI.Environment(\.scrollContentPinsToViewport) private var scrollContentPinsToViewport
     @SwiftUI.Environment(\.visibilityFrameReportDepth) private var visibilityFrameReportDepth
     @SwiftUI.Environment(\.useContentWidthForPercentages) private var useContentWidthForPercentages
     @SwiftUI.Environment(\.widthOfferFollowsContent) private var widthOfferFollowsContent
@@ -108,16 +214,45 @@ struct LayoutSchemaModifier: ViewModifier, SpacingStyleable {
     let applyMargin: Bool
     @Binding var frameChangeIndex: Int
     let clipsToBounds: Bool
+    let isScrollable: Bool
     let imageLoader: RoktUXImageLoader?
 
     private var usesContentHeightForPercentages: Bool {
-        if dimension?.maxHeight != nil {
+        if ContentHeightPolicy.hasPinnedHeight(dimension: dimension,
+                                               flex: flex,
+                                               parent: parent,
+                                               parentOverride: parentOverride,
+                                               defaultHeight: defaultHeight) {
             return false
         }
-        let fillsHeight = (parent == .column && (flex?.weight ?? 0) != 0)
-            || (parent == .row && (flex?.alignSelf == .stretch || parentOverride?.stretchChildren == true))
-        if fillsHeight {
-            return useContentHeightForPercentages
+        // A scrollable column capped by maxHeight (without fitHeight) bounds its viewport at that
+        // cap and scrolls overflow, so percentage children resolve against the viewport without looping.
+        if isScrollable, dimension?.maxHeight != nil, dimension?.height != .fit(.fitHeight) {
+            return false
+        }
+        // A view that fills or caps itself inside a container whose height follows its content
+        // also follows its content, so its percentage children must not feed its measured height.
+        if ContentHeightPolicy.fillsHeight(flex: flex, parent: parent, parentOverride: parentOverride) {
+            if ContentHeightPolicy.fillsScrollViewportHeight(flex: flex,
+                                                             parent: parent,
+                                                             scrollContentPinsToViewport: scrollContentPinsToViewport) {
+                return useContentHeightForPercentages
+            }
+            if dimension?.maxHeight != nil {
+                return containerHeightFollowsContent
+            }
+            return useContentHeightForPercentages || containerHeightFollowsContent
+        }
+        if dimension?.maxHeight != nil {
+            // An authored cap bounds a non-scrolling view only when its container's height is set from outside.
+            switch dimension?.height {
+            case .fixed:
+                return false
+            case .percentage:
+                return useContentHeightForPercentages
+            default:
+                return containerHeightFollowsContent
+            }
         }
         switch dimension?.height {
         case .fixed:
@@ -129,6 +264,34 @@ struct LayoutSchemaModifier: ViewModifier, SpacingStyleable {
         default:
             return defaultHeight != .fitHeight || useContentHeightForPercentages
         }
+    }
+
+    /// Whether this component's children receive a height proposal that follows content rather than
+    /// an outside bound. Wrapping columns do not constrain the vertical proposal they pass through,
+    /// so they forward the inherited value instead of forcing `true`.
+    private var childrenContainerHeightFollowsContent: Bool {
+        if ContentHeightPolicy.hasPinnedHeight(dimension: dimension,
+                                               flex: flex,
+                                               parent: parent,
+                                               parentOverride: parentOverride,
+                                               defaultHeight: defaultHeight) {
+            return false
+        }
+        if isScrollable, dimension?.maxHeight != nil, dimension?.height != .fit(.fitHeight) {
+            return false
+        }
+        if ContentHeightPolicy.fillsHeight(flex: flex, parent: parent, parentOverride: parentOverride) {
+            if ContentHeightPolicy.fillsScrollViewportHeight(flex: flex,
+                                                             parent: parent,
+                                                             scrollContentPinsToViewport: scrollContentPinsToViewport) {
+                return useContentHeightForPercentages
+            }
+            return containerHeightFollowsContent
+        }
+        if case .percentage = dimension?.height, !useContentHeightForPercentages {
+            return false
+        }
+        return containerHeightFollowsContent
     }
 
     private var contentWidthOfferFollowsContent: Bool {
@@ -160,6 +323,8 @@ struct LayoutSchemaModifier: ViewModifier, SpacingStyleable {
             .onPreferenceChange(ResolvedPercentageWidthKey.self) { hasPercentageWidthSubtree = $0 }
             // Wrapping columns need content-height children to avoid a sizing feedback loop.
             .environment(\.useContentHeightForPercentages, usesContentHeightForPercentages)
+            .environment(\.containerHeightFollowsContent, childrenContainerHeightFollowsContent)
+            .environment(\.scrollContentPinsToViewport, false)
             .environment(\.visibilityFrameReportDepth, max(0, visibilityFrameReportDepth - 1))
             // Ordinary layout components reset this for their content. The three transparent forwarding
             // containers pass it on instead, until a wrapper whose width is set from outside stops it.
@@ -260,6 +425,7 @@ internal extension View {
         applyMargin: Bool = true,
         frameChangeIndex: Binding<Int> = .constant(0),
         clipsToBounds: Bool = false,
+        isScrollable: Bool = false,
         imageLoader: RoktUXImageLoader?
     ) -> some View {
         modifier(LayoutSchemaModifier(
@@ -286,6 +452,7 @@ internal extension View {
             applyMargin: applyMargin,
             frameChangeIndex: frameChangeIndex,
             clipsToBounds: clipsToBounds,
+            isScrollable: isScrollable,
             imageLoader: imageLoader
         ))
     }

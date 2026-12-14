@@ -38,6 +38,7 @@ struct EmbeddedComponent: View {
                                   parentHeight: $availableHeight,
                                   styleState: .constant(.default))
                 .environment(\.useContentHeightForPercentages, true)
+                .environment(\.containerHeightFollowsContent, true)
         }
         .frame(maxWidth: .infinity)
         .readSize { size in

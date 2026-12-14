@@ -4,6 +4,9 @@ import DcuiSchema
 @available(iOS 15, *)
 struct RowComponent: View {
     @SwiftUI.Environment(\.colorScheme) var colorScheme
+    @SwiftUI.Environment(\.useContentHeightForPercentages) private var useContentHeightForPercentages
+    @SwiftUI.Environment(\.containerHeightFollowsContent) private var containerHeightFollowsContent
+    @SwiftUI.Environment(\.scrollContentPinsToViewport) private var scrollContentPinsToViewport
     @SwiftUI.Environment(\.useContentWidthForPercentages) private var useContentWidthForPercentages
     @SwiftUI.Environment(\.widthOfferFollowsContent) private var widthOfferFollowsContent
 
@@ -209,6 +212,21 @@ struct RowComponent: View {
         }
     }
 
+    /// A row's height follows its content when `alignItems: .stretch` fixes its vertical size or
+    /// when its enclosing container follows content, unless the row's own height is pinned.
+    private var heightFollowsContent: Bool {
+        ContentHeightPolicy.containerFollowsContent(
+            dimension: dimensionStyle,
+            flex: flexStyle,
+            parent: config.parent,
+            parentOverride: parentOverride,
+            fixesOwnHeight: containerStyle?.alignItems == .stretch,
+            scrollContentPinsToViewport: scrollContentPinsToViewport,
+            useContentHeightForPercentages: useContentHeightForPercentages,
+            containerHeightFollowsContent: containerHeightFollowsContent
+        )
+    }
+
     private func stack() -> some View {
         return HStack(alignment: rowPerpendicularAxisAlignment(alignItems: containerStyle?.alignItems),
                       spacing: CGFloat(containerStyle?.gap ?? 0)) {
@@ -233,6 +251,7 @@ struct RowComponent: View {
                             )
                     )
                     .environment(\.useContentHeightForPercentages, false)
+                    .environment(\.containerHeightFollowsContent, heightFollowsContent)
                     .environment(\.useContentWidthForPercentages, childrenUseContentWidthForPercentages)
                 }
             }

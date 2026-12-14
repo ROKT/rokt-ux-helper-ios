@@ -360,7 +360,388 @@ final class TestPercentageDimension: XCTestCase {
         }
     }
 
+    /// A column stretched in a wrapping row is as tall as its content, so a 100% child beside a
+    /// sibling must not grow it by the sibling's height on every layout pass.
+    func test_embedded_stretchedColumnInWrappingRow_settlesNearContentHeight() throws {
+        let column = try styledColumn(#"{"flexChild":{"alignSelf":"stretch"}}"#,
+                                      children: try percentageChildBesideSibling())
+        let transformer = LayoutTransformer(layoutPlugin: get_mock_layout_plugin())
+        let row = try transformer.getRow(nil, children: [.column(column)])
+        let parent = try styledColumn("{}", children: [.row(row)])
+        try assertEmbeddedHeightSettles(parent, in: 29...31)
+    }
+
+    /// An authored cap does not bound a column whose container wraps its content.
+    func test_embedded_cappedColumn_settlesNearContentHeight() throws {
+        let transformer = LayoutTransformer(layoutPlugin: get_mock_layout_plugin())
+        for inRow in [false, true] {
+            let column = try styledColumn(#"{"dimension":{"maxHeight":100000}}"#,
+                                          children: try percentageChildBesideSibling())
+            let wrapper: LayoutSchemaViewModel
+            if inRow {
+                wrapper = .row(try transformer.getRow(nil, children: [.column(column)]))
+            } else {
+                wrapper = .column(column)
+            }
+            let parent = try styledColumn("{}", children: [wrapper])
+            try assertEmbeddedHeightSettles(parent, in: 29...31)
+        }
+    }
+
+    /// A percentage-height column pinned by equal bounds inside a wrapping parent still has a
+    /// stable height, so its percentage children resolve against that height rather than content.
+    func test_percentageHeightColumnWithEqualBounds_inWrappingParent_preservesPercentageChildren() throws {
+        let child = try percentageHeightColumn(50, contentHeight: 10)
+        let pinned = try styledColumn(
+            #"{"dimension":{"height":{"type":"percentage","value":100},"minHeight":100,"maxHeight":100}}"#,
+            children: [.column(child)]
+        )
+        let parent = try styledColumn("{}", children: [.column(pinned)])
+        XCTAssertEqual(try renderedRedHeight(.column(parent)), 50, accuracy: 1)
+    }
+
+    /// A stretched column with a fixed height and matching cap stays pinned at that height inside
+    /// a wrapping row, so its percentage children resolve against the fixed height.
+    func test_stretchedFixedHeightColumnWithCap_inWrappingRow_preservesPercentageChildren() throws {
+        let child = try percentageHeightColumn(50, contentHeight: 10)
+        let stretchedFixed = try styledColumn(
+            #"{"dimension":{"height":{"type":"fixed","value":100},"maxHeight":100},"flexChild":{"alignSelf":"stretch"}}"#,
+            children: [.column(child)]
+        )
+        let row = try styledRow("{}", children: [.column(stretchedFixed)])
+        let parent = try styledColumn("{}", children: [.row(row)])
+        XCTAssertEqual(try renderedRedHeight(.column(parent)), 50, accuracy: 1)
+    }
+
+    /// A percentage-height row or stack pinned by equal bounds under a wrapping column bounds its
+    /// own height, so a capped child column keeps sizing percentage descendants against its height.
+    func test_percentageHeightContainerWithEqualBounds_inWrappingColumn_preservesCappedChildPercentages() throws {
+        let pinnedStyle = #"{"dimension":{"height":{"type":"percentage","value":100},"minHeight":100,"maxHeight":100}}"#
+        let containers: [(String, LayoutSchemaViewModel)] = [
+            ("row", .row(try styledRow(pinnedStyle, children: [.column(try cappedColumnWithPercentageChild())]))),
+            ("zStack", .zStack(try styledZStack(pinnedStyle, children: [.column(try cappedColumnWithPercentageChild())])))
+        ]
+        for (name, container) in containers {
+            let parent = try styledColumn("{}", children: [container])
+            XCTAssertEqual(try renderedRedHeight(.column(parent)), 40, accuracy: 1, name)
+        }
+    }
+
+    /// A fixed-height forwarding container inside a wrapping row bounds its own height, so a capped
+    /// child column inside it keeps sizing percentage descendants against its height.
+    func test_fixedHeightForwardingContainers_inWrappingRow_preserveCappedChildPercentages() throws {
+        let fixed = #"{"dimension":{"height":{"type":"fixed","value":100}}}"#
+        for (name, wrapper) in try forwardingLayouts(.column(try cappedColumnWithPercentageChild()),
+                                                     state: LayoutState(),
+                                                     style: fixed) {
+            let row = try styledRow("{}", children: [wrapper])
+            let parent = try styledColumn("{}", children: [.row(row)])
+            XCTAssertEqual(try renderedRedHeight(.column(parent)), 40, accuracy: 1, name)
+        }
+    }
+
+    /// A fixed-height forwarding container directly inside a wrapping column bounds its own height,
+    /// so a capped child column inside it (with or without stretch/weight) keeps sizing percentage
+    /// descendants against its height.
+    func test_fixedHeightForwardingContainers_inWrappingColumn_preserveCappedChildPercentages() throws {
+        let fixed = #"{"dimension":{"height":{"type":"fixed","value":100}}}"#
+        let cases: [(String, String?)] = [
+            ("capped", nil),
+            ("capped+fill", #"{"alignSelf":"stretch","weight":1}"#)
+        ]
+        for (caseName, flexStyle) in cases {
+            let child = try cappedColumnWithPercentageChild(flexStyle: flexStyle)
+            for (name, wrapper) in try forwardingLayouts(.column(child), state: LayoutState(), style: fixed) {
+                let parent = try styledColumn("{}", children: [wrapper])
+                XCTAssertEqual(try renderedRedHeight(.column(parent)), 40, accuracy: 1, "\(name) \(caseName)")
+            }
+        }
+    }
+
+    /// A fixed-height forwarding container under a wrapping column still forwards the outer
+    /// column's measured height, so a direct percentage-height child keeps content height instead
+    /// of resolving against the outer column's height and overflowing into a sibling.
+    func test_fixedHeightForwardingContainers_inWrappingColumn_keepDirectPercentageChildAtContentHeight() throws {
+        let fixed = #"{"dimension":{"height":{"type":"fixed","value":100}}}"#
+        for (name, wrapper) in try forwardingLayouts(.column(try percentageHeightColumn(100, contentHeight: 20)),
+                                                     state: LayoutState(),
+                                                     style: fixed) {
+            let sibling = try styledColumn(#"{"dimension":{"height":{"type":"fixed","value":200}}}"#)
+            let parent = try styledColumn("{}", children: [wrapper, .column(sibling)])
+            XCTAssertEqual(try renderedRedHeight(.column(parent)), 20, accuracy: 1, name)
+        }
+    }
+
+    /// A filling column inside a fixed-height forwarding container under a wrapping column keeps
+    /// percentage children at content height so its fill frame cannot overflow and feed back into
+    /// its own measured height.
+    func test_fixedHeightForwardingContainers_inWrappingColumn_keepFillingColumnAtContentHeight() throws {
+        let fixed = #"{"dimension":{"height":{"type":"fixed","value":100}}}"#
+        let filling = try styledColumn(#"{"flexChild":{"alignSelf":"stretch","weight":1}}"#,
+                                       children: try percentageChildBesideSibling())
+        for (name, wrapper) in try forwardingLayouts(.column(filling), state: LayoutState(), style: fixed) {
+            let parent = try styledColumn("{}", children: [wrapper])
+            XCTAssertEqual(try renderedRedHeight(.column(parent)), 10, accuracy: 1, name)
+        }
+    }
+
+    /// A plain row or stack inside a fixed-height forwarding container under a wrapping column
+    /// receives the wrapper's bounded height proposal, so an uncapped filling child resolves
+    /// percentage descendants against that height (matching base and fixed-height columns), while
+    /// a stretching row still keeps percentage descendants at content height.
+    func test_fixedHeightForwardingContainers_inWrappingColumn_preservePlainContainerPercentages() throws {
+        let fixed = #"{"dimension":{"height":{"type":"fixed","value":100}}}"#
+        let halves: [LayoutSchemaViewModel] = [
+            .column(try percentageHeightColumn(50, contentHeight: 10)),
+            .column(try styledColumn(#"{"dimension":{"height":{"type":"percentage","value":50}}}"#))
+        ]
+        let stretched = try styledColumn(#"{"flexChild":{"alignSelf":"stretch"}}"#, children: halves)
+        let weighted = try styledColumn(#"{"flexChild":{"weight":1}}"#, children: halves)
+        let transformer = LayoutTransformer(layoutPlugin: get_mock_layout_plugin())
+        let containers: [(String, LayoutSchemaViewModel)] = [
+            ("row", .row(try transformer.getRow(nil, children: [.column(stretched)]))),
+            ("zStack", .zStack(try transformer.getZStack(nil, children: [.column(weighted)])))
+        ]
+        for (containerName, container) in containers {
+            for (wrapperName, wrapper) in try forwardingLayouts(container, state: LayoutState(), style: fixed) {
+                let parent = try styledColumn("{}", children: [wrapper])
+                XCTAssertEqual(try renderedRedHeight(.column(parent)), 50, accuracy: 1, "\(wrapperName) > \(containerName)")
+            }
+        }
+        let stretchingRowChild = try styledColumn("{}", children: try percentageChildBesideSibling())
+        let stretchingRow = try styledRow(#"{"container":{"alignItems":"stretch"}}"#, children: [.column(stretchingRowChild)])
+        for (wrapperName, wrapper) in try forwardingLayouts(.row(stretchingRow), state: LayoutState(), style: fixed) {
+            let parent = try styledColumn("{}", children: [wrapper])
+            XCTAssertEqual(try renderedRedHeight(.column(parent)), 10, accuracy: 1, "\(wrapperName) > stretching row")
+        }
+    }
+
+    /// A plain or maxHeight-capped row or stack inside a fixed-height column has no vertical
+    /// fixedSize, so a filling child column inside it takes the offered or capped height and its
+    /// percentage children resolve against that height rather than collapsing to content.
+    func test_plainAndCappedRowAndStack_inFixedColumn_preserveFillingChildPercentages() throws {
+        let fixed = #"{"dimension":{"height":{"type":"fixed","value":200}}}"#
+        func assertHeight(styleName: String, containerStyle: String, expectedHeight: CGFloat) throws {
+            let halves: [LayoutSchemaViewModel] = [
+                .column(try percentageHeightColumn(50, contentHeight: 10)),
+                .column(try styledColumn(#"{"dimension":{"height":{"type":"percentage","value":50}}}"#))
+            ]
+            let stretched = try styledColumn(#"{"flexChild":{"alignSelf":"stretch"}}"#, children: halves)
+            let weighted = try styledColumn(#"{"flexChild":{"weight":1}}"#, children: halves)
+            let containers: [(String, LayoutSchemaViewModel)] = [
+                ("row", .row(try styledRow(containerStyle, children: [.column(stretched)]))),
+                ("zStack", .zStack(try styledZStack(containerStyle, children: [.column(weighted)])))
+            ]
+            for (containerName, container) in containers {
+                let parent = try styledColumn(fixed, children: [container])
+                XCTAssertEqual(try renderedRedHeight(.column(parent)), expectedHeight, accuracy: 1,
+                               "\(styleName) \(containerName)")
+            }
+        }
+        try assertHeight(styleName: "plain", containerStyle: "{}", expectedHeight: 100)
+        try assertHeight(styleName: "capped", containerStyle: #"{"dimension":{"maxHeight":120}}"#, expectedHeight: 60)
+    }
+
+    /// A row with `alignItems: stretch` applies vertical fixedSize even inside a fixed-height
+    /// column, so its stretched child keeps percentage children at content height instead of looping.
+    func test_stretchingRow_inFixedColumn_keepsStretchedColumnAtContentHeight() throws {
+        let fixed = #"{"dimension":{"height":{"type":"fixed","value":200}}}"#
+        let child = try styledColumn("{}", children: try percentageChildBesideSibling())
+        let row = try styledRow(#"{"container":{"alignItems":"stretch"}}"#, children: [.column(child)])
+        let parent = try styledColumn(fixed, children: [.row(row)])
+        XCTAssertEqual(try renderedRedHeight(.column(parent)), 10, accuracy: 1)
+    }
+
+    /// A vertical scroll view offers its content no height bound even when its viewport has a
+    /// fixed height, so a stretched column inside a plain row in it keeps percentage children at
+    /// content height instead of growing on every pass.
+    func test_plainRow_inFixedScrollableColumn_keepsStretchedColumnAtContentHeight() throws {
+        let fixed = #"{"dimension":{"height":{"type":"fixed","value":200}}}"#
+        let stretched = try styledColumn(#"{"flexChild":{"alignSelf":"stretch"}}"#,
+                                         children: try percentageChildBesideSibling())
+        let row = try styledRow("{}", children: [.column(stretched)])
+        let scrollable = try styledColumn(fixed, children: [.row(row)])
+        XCTAssertEqual(try renderedRedHeight(.scrollableColumn(scrollable)), 10, accuracy: 1)
+    }
+
+    /// A weighted child directly inside a fixed- or percentage-height scrollable column fills the
+    /// remaining viewport pinned by `scrollContentMinHeight`, so its percentage children resolve
+    /// against that share rather than collapsing to content height; a wrapping scrollable column
+    /// still keeps a weighted child's percentage children at content height.
+    func test_weightedChildren_inScrollableColumn_followViewportPinning() throws {
+        let header = try styledColumn(#"{"dimension":{"height":{"type":"fixed","value":60}}}"#)
+        let halves: [LayoutSchemaViewModel] = [
+            .column(try percentageHeightColumn(50, contentHeight: 10)),
+            .column(try styledColumn(#"{"dimension":{"height":{"type":"percentage","value":50}}}"#))
+        ]
+        let weightedColumn = try styledColumn(#"{"flexChild":{"weight":1}}"#, children: halves)
+        let stretchedInRow = try styledColumn(#"{"flexChild":{"alignSelf":"stretch"}}"#, children: halves)
+        let weightedRow = try styledRow(#"{"flexChild":{"weight":1}}"#, children: [.column(stretchedInRow)])
+
+        let fixedScrollable = try styledColumn(#"{"dimension":{"height":{"type":"fixed","value":300}}}"#,
+                                               children: [.column(header), .column(weightedColumn)])
+        XCTAssertEqual(try renderedRedHeight(.scrollableColumn(fixedScrollable)), 120, accuracy: 1, "fixed weighted column")
+
+        let percentageScrollable = try styledColumn(#"{"dimension":{"height":{"type":"percentage","value":100}}}"#,
+                                                    children: [.column(header), .column(weightedColumn)])
+        let fixedParent = try styledColumn(#"{"dimension":{"height":{"type":"fixed","value":300}}}"#,
+                                           children: [.scrollableColumn(percentageScrollable)])
+        XCTAssertEqual(try renderedRedHeight(.column(fixedParent)), 120, accuracy: 1, "percentage weighted column")
+
+        let fixedScrollableRow = try styledColumn(#"{"dimension":{"height":{"type":"fixed","value":300}}}"#,
+                                                  children: [.column(header), .row(weightedRow)])
+        XCTAssertEqual(try renderedRedHeight(.scrollableColumn(fixedScrollableRow)), 120, accuracy: 1, "fixed weighted row")
+
+        let wrappingWeighted = try styledColumn(#"{"flexChild":{"weight":1}}"#,
+                                                children: try percentageChildBesideSibling())
+        let wrappingScrollable = try styledColumn("{}", children: [.column(wrappingWeighted)])
+        XCTAssertEqual(try renderedRedHeight(.scrollableColumn(wrappingScrollable)), 10, accuracy: 1, "wrapping weighted column")
+    }
+
+    /// Overlay and bottom-sheet roots propose a fixed screen or detent height rather than content
+    /// height, so a wrapping column (with or without a plain row or stack inside it) forwards that
+    /// bounded proposal and a capped child column keeps sizing percentage descendants against its
+    /// capped height.
+    func test_cappedColumn_inWrappingColumn_underOverlayAndBottomSheet_preservesPercentageChildren() throws {
+        let state = LayoutState()
+        let cases: [(String, () throws -> LayoutSchemaViewModel)] = [
+            ("direct", { .column(try self.cappedColumnWithPercentageChild()) }),
+            ("plain row", {
+                let cappedStretched = try self.cappedColumnWithPercentageChild(flexStyle: #"{"alignSelf":"stretch"}"#)
+                return .row(try self.styledRow("{}", children: [.column(cappedStretched)]))
+            }),
+            ("plain zStack", {
+                let cappedWeighted = try self.cappedColumnWithPercentageChild(flexStyle: #"{"weight":1}"#)
+                return .zStack(try self.styledZStack("{}", children: [.column(cappedWeighted)]))
+            })
+        ]
+        for (name, makeChild) in cases {
+            let overlayParent = try styledColumn("{}", children: [try makeChild()])
+            let overlay = OverlayComponent(model: OverlayViewModel(
+                children: [.column(overlayParent)],
+                allowBackdropToClose: false,
+                defaultStyle: nil,
+                wrapperStyle: nil,
+                eventService: nil,
+                layoutState: state
+            ))
+            XCTAssertEqual(try renderedRedSize(of: overlay.frame(width: 350, height: 350)).height, 40,
+                           accuracy: 1, "overlay \(name)")
+
+            let sheetParent = try styledColumn("{}", children: [try makeChild()])
+            let sheet = BottomSheetComponent(model: BottomSheetViewModel(
+                children: [.column(sheetParent)],
+                allowBackdropToClose: false,
+                defaultStyle: nil,
+                eventService: nil,
+                layoutState: state
+            ))
+            XCTAssertEqual(try renderedRedSize(of: sheet.frame(width: 350, height: 350)).height, 40,
+                           accuracy: 1, "bottom sheet \(name)")
+        }
+    }
+
+    /// Unstyled transparent forwarding containers inside a fixed-height column forward the bounded
+    /// fill policy, so an uncapped filling child inside them resolves percentage descendants against
+    /// the offered height rather than shrinking to intrinsic content height.
+    func test_unstyledForwardingContainers_inFixedColumn_preserveFillingChildPercentages() throws {
+        let fixed = #"{"dimension":{"height":{"type":"fixed","value":200}}}"#
+        let halves: [LayoutSchemaViewModel] = [
+            .column(try percentageHeightColumn(50, contentHeight: 10)),
+            .column(try styledColumn(#"{"dimension":{"height":{"type":"percentage","value":50}}}"#))
+        ]
+        let filling = try styledColumn(#"{"flexChild":{"alignSelf":"stretch","weight":1}}"#, children: halves)
+        for (name, wrapper) in try forwardingLayouts(.column(filling), state: LayoutState(), style: nil) {
+            let parent = try styledColumn(fixed, children: [wrapper])
+            XCTAssertEqual(try renderedRedHeight(.column(parent)), 100, accuracy: 1, name)
+        }
+        let capped = #"{"dimension":{"maxHeight":120}}"#
+        for (name, wrapper) in try forwardingLayouts(.column(filling), state: LayoutState(), style: capped) {
+            let stack = try styledZStack("{}", children: [wrapper])
+            let wrapping = try styledColumn("{}", children: [.zStack(stack)])
+            let parent = try styledColumn(fixed, children: [.column(wrapping)])
+            XCTAssertEqual(try renderedRedHeight(.column(parent)), 60, accuracy: 1, "capped \(name)")
+        }
+    }
+
+    /// Overlay, bottom-sheet and fixed-height layouts whose wrapping column holds a plain row or
+    /// stack with an uncapped filling child preserve the inherited bounded height proposal, so
+    /// percentage children resolve against the filling column rather than content height.
+    func test_uncappedFillingColumn_inWrappingColumn_underBoundedParents_preservesPercentageChildren() throws {
+        let state = LayoutState()
+        let fixed = #"{"dimension":{"height":{"type":"fixed","value":200}}}"#
+        let cases: [(String, () throws -> LayoutSchemaViewModel)] = [
+            ("plain row", {
+                let halves: [LayoutSchemaViewModel] = [
+                    .column(try self.percentageHeightColumn(50, contentHeight: 10)),
+                    .column(try self.styledColumn(#"{"dimension":{"height":{"type":"percentage","value":50}}}"#))
+                ]
+                let stretched = try self.styledColumn(#"{"flexChild":{"alignSelf":"stretch"}}"#, children: halves)
+                return .row(try self.styledRow("{}", children: [.column(stretched)]))
+            }),
+            ("plain zStack", {
+                let halves: [LayoutSchemaViewModel] = [
+                    .column(try self.percentageHeightColumn(50, contentHeight: 10)),
+                    .column(try self.styledColumn(#"{"dimension":{"height":{"type":"percentage","value":50}}}"#))
+                ]
+                let weighted = try self.styledColumn(#"{"flexChild":{"weight":1}}"#, children: halves)
+                return .zStack(try self.styledZStack("{}", children: [.column(weighted)]))
+            })
+        ]
+        for (name, makeChild) in cases {
+            let fixedWrapping = try styledColumn("{}", children: [try makeChild()])
+            let fixedParent = try styledColumn(fixed, children: [.column(fixedWrapping)])
+            XCTAssertEqual(try renderedRedHeight(.column(fixedParent)), 100, accuracy: 1, "fixed \(name)")
+
+            let overlayWrapping = try styledColumn("{}", children: [try makeChild()])
+            let overlay = OverlayComponent(model: OverlayViewModel(
+                children: [.column(overlayWrapping)],
+                allowBackdropToClose: false,
+                defaultStyle: nil,
+                wrapperStyle: nil,
+                eventService: nil,
+                layoutState: state
+            ))
+            XCTAssertEqual(try renderedRedSize(of: overlay.frame(width: 350, height: 350)).height, 175,
+                           accuracy: 1, "overlay \(name)")
+
+            let sheetWrapping = try styledColumn("{}", children: [try makeChild()])
+            let sheet = BottomSheetComponent(model: BottomSheetViewModel(
+                children: [.column(sheetWrapping)],
+                allowBackdropToClose: false,
+                defaultStyle: nil,
+                eventService: nil,
+                layoutState: state
+            ))
+            XCTAssertEqual(try renderedRedSize(of: sheet.frame(width: 350, height: 350)).height, 175,
+                           accuracy: 1, "bottom sheet \(name)")
+        }
+    }
+
     // MARK: - Helpers
+
+    private func percentageHeightColumn(_ percentage: Int, contentHeight: Int) throws -> ColumnViewModel {
+        let content = try styledColumn(#"{"dimension":{"height":{"type":"fixed","value":\#(contentHeight)}}}"#)
+        let child = try percentageColumn(percentage)
+        child.children = [.column(content)]
+        return child
+    }
+
+    private func cappedColumnWithPercentageChild(flexStyle: String? = nil) throws -> ColumnViewModel {
+        let sibling = try styledColumn(#"{"dimension":{"height":{"type":"fixed","value":80}}}"#)
+        let style = flexStyle.map { #"{"dimension":{"maxHeight":80},"flexChild":\#($0)}"# } ?? #"{"dimension":{"maxHeight":80}}"#
+        return try styledColumn(style,
+                                children: [.column(try percentageHeightColumn(50, contentHeight: 10)),
+                                           .column(sibling)])
+    }
+
+    private func percentageChildBesideSibling() throws -> [LayoutSchemaViewModel] {
+        let content = try styledColumn(#"{"dimension":{"height":{"type":"fixed","value":10}}}"#)
+        let child = try percentageColumn(100)
+        child.children = [.column(content)]
+        let sibling = try styledColumn(#"{"dimension":{"height":{"type":"fixed","value":20}}}"#)
+        return [.column(child), .column(sibling)]
+    }
 
     private func percentageColumn(_ percentage: Int) throws -> ColumnViewModel {
         try styledColumn("""
@@ -403,6 +784,13 @@ final class TestPercentageDimension: XCTestCase {
         return try transformer.getRow(styles, children: children)
     }
 
+    private func styledZStack(_ json: String, children: [LayoutSchemaViewModel]) throws -> ZStackViewModel {
+        let style = try JSONDecoder().decode(ZStackStyle.self, from: Data(json.utf8))
+        return ZStackViewModel(children: children, defaultStyle: [style], pressedStyle: nil,
+                               hoveredStyle: nil, disabledStyle: nil, accessibilityGrouped: false,
+                               layoutState: LayoutState())
+    }
+
     private func forwardingLayouts(_ child: LayoutSchemaViewModel, state: LayoutState,
                                    style: String? = nil) throws -> [(String, LayoutSchemaViewModel)] {
         [
@@ -427,7 +815,11 @@ final class TestPercentageDimension: XCTestCase {
     }
 
     private func renderedRedSize(_ layout: LayoutSchemaViewModel) throws -> CGSize {
-        let host = UIHostingController(rootView: TestPlaceHolder(layout: layout).frame(width: 350, height: 350))
+        try renderedRedSize(of: TestPlaceHolder(layout: layout).frame(width: 350, height: 350))
+    }
+
+    private func renderedRedSize<Content: View>(of rootView: Content) throws -> CGSize {
+        let host = UIHostingController(rootView: rootView)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         window.rootViewController = host
         window.makeKeyAndVisible()
@@ -505,13 +897,15 @@ final class TestPercentageDimension: XCTestCase {
     ) throws {
         var heights: [CGFloat] = []
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
+        // Propose content height vertically so greedy maxHeight/stretch frames measure
+        // their content rather than expanding to the full window safe-area height.
         window.rootViewController = UIHostingController(rootView: EmbeddedComponent(
             layout: .column(column),
             layoutState: LayoutState(),
             eventService: nil,
             onLoad: nil,
             onSizeChange: { heights.append($0) }
-        ))
+        ).fixedSize(horizontal: false, vertical: true))
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
 

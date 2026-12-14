@@ -5,6 +5,8 @@ import DcuiSchema
 struct GroupedDistributionComponent: View {
     @SwiftUI.Environment(\.colorScheme) var colorScheme
     @SwiftUI.Environment(\.useContentHeightForPercentages) private var useContentHeightForPercentages
+    @SwiftUI.Environment(\.containerHeightFollowsContent) private var containerHeightFollowsContent
+    @SwiftUI.Environment(\.scrollContentPinsToViewport) private var scrollContentPinsToViewport
     @SwiftUI.Environment(\.useContentWidthForPercentages) private var useContentWidthForPercentages
     @SwiftUI.Environment(\.widthOfferFollowsContent) private var widthOfferFollowsContent
 
@@ -155,6 +157,18 @@ struct GroupedDistributionComponent: View {
         )
     }
 
+    private var childrenContainerHeightFollowsContent: Bool {
+        ContentHeightPolicy.containerFollowsContent(
+            dimension: dimensionStyle,
+            flex: flexStyle,
+            parent: config.parent,
+            parentOverride: parentOverride,
+            scrollContentPinsToViewport: scrollContentPinsToViewport,
+            useContentHeightForPercentages: useContentHeightForPercentages,
+            containerHeightFollowsContent: containerHeightFollowsContent
+        )
+    }
+
     var body: some View {
         if !children.isEmpty {
             build(page: getViewableChildren())
@@ -220,6 +234,7 @@ struct GroupedDistributionComponent: View {
                                           styleState: $styleState,
                                           parentOverride: parentOverride?.updateBackground(passableBackgroundStyle))
                     .environment(\.useContentHeightForPercentages, useContentHeightForPercentages)
+                    .environment(\.containerHeightFollowsContent, childrenContainerHeightFollowsContent)
                     .environment(\.useContentWidthForPercentages, childrenUseContentWidthForPercentages)
                     .opacity(getOpacity())
                     .onLoad {

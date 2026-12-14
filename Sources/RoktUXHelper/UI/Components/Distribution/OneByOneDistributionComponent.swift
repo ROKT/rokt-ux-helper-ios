@@ -5,6 +5,8 @@ import DcuiSchema
 struct OneByOneDistributionComponent: View {
     @SwiftUI.Environment(\.colorScheme) var colorScheme
     @SwiftUI.Environment(\.useContentHeightForPercentages) private var useContentHeightForPercentages
+    @SwiftUI.Environment(\.containerHeightFollowsContent) private var containerHeightFollowsContent
+    @SwiftUI.Environment(\.scrollContentPinsToViewport) private var scrollContentPinsToViewport
     @SwiftUI.Environment(\.useContentWidthForPercentages) private var useContentWidthForPercentages
     @SwiftUI.Environment(\.widthOfferFollowsContent) private var widthOfferFollowsContent
 
@@ -109,6 +111,18 @@ struct OneByOneDistributionComponent: View {
         )
     }
 
+    private var childrenContainerHeightFollowsContent: Bool {
+        ContentHeightPolicy.containerFollowsContent(
+            dimension: dimensionStyle,
+            flex: flexStyle,
+            parent: config.parent,
+            parentOverride: parentOverride,
+            scrollContentPinsToViewport: scrollContentPinsToViewport,
+            useContentHeightForPercentages: useContentHeightForPercentages,
+            containerHeightFollowsContent: containerHeightFollowsContent
+        )
+    }
+
     var body: some View {
         if let children = model.children, !children.isEmpty {
             let safeCurrentOffer = currentOffer
@@ -122,6 +136,7 @@ struct OneByOneDistributionComponent: View {
                 // Give each offer its own view state, so nothing carries over from the previous offer.
                 .id(safeCurrentOffer)
                 .environment(\.useContentHeightForPercentages, useContentHeightForPercentages)
+                .environment(\.containerHeightFollowsContent, childrenContainerHeightFollowsContent)
                 .environment(\.useContentWidthForPercentages, childrenUseContentWidthForPercentages)
                 .applyLayoutModifier(verticalAlignmentProperty: verticalAlignment,
                                      horizontalAlignmentProperty: horizontalAlignment,

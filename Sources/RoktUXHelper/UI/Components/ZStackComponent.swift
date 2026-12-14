@@ -4,6 +4,9 @@ import DcuiSchema
 @available(iOS 15, *)
 struct ZStackComponent: View {
     @SwiftUI.Environment(\.colorScheme) var colorScheme
+    @SwiftUI.Environment(\.useContentHeightForPercentages) private var useContentHeightForPercentages
+    @SwiftUI.Environment(\.containerHeightFollowsContent) private var containerHeightFollowsContent
+    @SwiftUI.Environment(\.scrollContentPinsToViewport) private var scrollContentPinsToViewport
 
     var style: ZStackStyle? {
         switch styleState {
@@ -102,6 +105,20 @@ struct ZStackComponent: View {
             .accessibilityElement(children: accessibilityBehavior)
     }
 
+    /// An overlapping stack's height follows its content when its enclosing container follows
+    /// content, unless the stack's own height is pinned.
+    private var heightFollowsContent: Bool {
+        ContentHeightPolicy.containerFollowsContent(
+            dimension: dimensionStyle,
+            flex: flexStyle,
+            parent: config.parent,
+            parentOverride: parentOverride,
+            scrollContentPinsToViewport: scrollContentPinsToViewport,
+            useContentHeightForPercentages: useContentHeightForPercentages,
+            containerHeightFollowsContent: containerHeightFollowsContent
+        )
+    }
+
     private func build() -> some View {
         return ZStack {
             if let children = model.children {
@@ -125,6 +142,7 @@ struct ZStackComponent: View {
                             )
                     )
                     .environment(\.useContentHeightForPercentages, false)
+                    .environment(\.containerHeightFollowsContent, heightFollowsContent)
                 }
             }
         }

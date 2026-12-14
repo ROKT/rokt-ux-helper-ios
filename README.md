@@ -145,7 +145,7 @@ For a detailed guide on adding new snapshots, see [TESTING.md](./TESTING.md).
 2. **Error Handling**:
    - Schema parsing errors are handled gracefully but may result in empty views
 
-3. **Percentage Heights**: Give a column a fixed or bounded height to size its children by percentage. Wrapping columns use their children's content heights to avoid a sizing feedback loop. Rows and overlapping stacks continue to resolve percentage heights against their measured height.
+3. **Percentage Heights**: Give a column a fixed height, or a bounded height inside a parent whose height is set, to size its children by percentage. Wrapping columns use their children's content heights to avoid a sizing feedback loop. So do non-scrolling columns that stretch, fill, or carry only a `maxHeight` inside a container whose height follows its content (scrollable columns capped by `maxHeight` keep sizing percentage children against their viewport). Rows and overlapping stacks continue to resolve their direct children's percentage heights against their measured height.
 
 ### How to Update the Layouts Schema File
 

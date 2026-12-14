@@ -125,6 +125,7 @@ struct ColumnComponent: View {
                 isContainer: true,
                 containerType: .column,
                 frameChangeIndex: $frameChangeIndex,
+                isScrollable: isScrollable,
                 imageLoader: model.imageLoader
             )
             .readSize(spacing: spacingStyle) { size in
@@ -148,6 +149,11 @@ struct ColumnComponent: View {
         if isScrollable {
             ScrollView(.vertical) {
                 stack().frame(minHeight: scrollContentMinHeight, alignment: mainAxisAlignment)
+                    // A scroll view offers its content no upper height bound, so unpinned containers
+                    // follow content; when the stack is pinned to the viewport, direct column-weight
+                    // children still fill the offered viewport height.
+                    .environment(\.containerHeightFollowsContent, true)
+                    .environment(\.scrollContentPinsToViewport, !scrollViewWrapsContent)
             }
             .fixedSize(horizontal: false, vertical: scrollViewWrapsContent)
             .readFrameSize { scrollViewportHeight = $0.height }
