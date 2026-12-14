@@ -147,6 +147,8 @@ For a detailed guide on adding new snapshots, see [TESTING.md](./TESTING.md).
 
 3. **Percentage Heights**: Give a column a fixed height, or a bounded height inside a parent whose height is set, to size its children by percentage. Wrapping columns use their children's content heights to avoid a sizing feedback loop. So do non-scrolling columns that stretch, fill, or carry only a `maxHeight` inside a container whose height follows its content (scrollable columns capped by `maxHeight` keep sizing percentage children against their viewport). Rows and overlapping stacks continue to resolve their direct children's percentage heights against their measured height.
 
+4. **Percentage Widths**: In rows that wrap to their content, percentage-width children use their content widths. To keep percentage sizing, give the parent a width that doesn’t depend on its children.
+
 ### How to Update the Layouts Schema File
 
 1. Confirm the intended version is tagged in the [Swift schema package](https://github.com/ROKT/dcui-swift-schema).
