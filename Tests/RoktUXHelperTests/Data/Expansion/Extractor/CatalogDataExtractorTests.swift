@@ -229,11 +229,94 @@ final class CatalogDataExtractorTests: XCTestCase {
         )
     }
 
+    func test_extractDataRepresentedBy_usingCollectionFields_doesNotStringifyCollections() throws {
+        let catalogItem = makeCatalogItem(
+            copy: ["headline": "Offer headline", "subhead": "Offer details"],
+            images: ["hero": CreativeImage(light: "https://example.com/light.png", dark: nil, alt: nil, title: nil)],
+            addOns: ["gift-wrap", "express"]
+        )
+
+        XCTAssertEqual(
+            try sut?.extractDataRepresentedBy(
+                String.self,
+                propertyChain: "DATA.catalogItem.copy",
+                responseKey: nil,
+                from: catalogItem
+            ),
+            .value("")
+        )
+        XCTAssertEqual(
+            try sut?.extractDataRepresentedBy(
+                String.self,
+                propertyChain: "DATA.catalogItem.copy|fallback",
+                responseKey: nil,
+                from: catalogItem
+            ),
+            .value("")
+        )
+        XCTAssertEqual(
+            try sut?.extractDataRepresentedBy(
+                String.self,
+                propertyChain: "DATA.catalogItem.images",
+                responseKey: nil,
+                from: catalogItem
+            ),
+            .value("")
+        )
+        XCTAssertEqual(
+            try sut?.extractDataRepresentedBy(
+                String.self,
+                propertyChain: "DATA.catalogItem.addOns",
+                responseKey: nil,
+                from: catalogItem
+            ),
+            .value("")
+        )
+        XCTAssertEqual(
+            try sut?.extractDataRepresentedBy(
+                String.self,
+                propertyChain: "DATA.catalogItem.copy|DATA.catalogItem.minItemCount",
+                responseKey: nil,
+                from: catalogItem
+            ),
+            .value("")
+        )
+        XCTAssertThrowsError(
+            try sut?.extractDataRepresentedBy(
+                String.self,
+                propertyChain: "DATA.catalogItem.images.hero:sliceText[Chars,4]",
+                responseKey: nil,
+                from: catalogItem
+            )
+        ) { error in
+            XCTAssertEqual(error as? BNFPlaceholderError, .invalidTextOperation)
+        }
+        XCTAssertEqual(
+            try sut?.extractDataRepresentedBy(
+                String.self,
+                propertyChain: "DATA.catalogItem.copy:sliceText[Chars,4]",
+                responseKey: nil,
+                from: catalogItem
+            ),
+            .value("")
+        )
+        XCTAssertEqual(
+            try sut?.extractDataRepresentedBy(
+                String.self,
+                propertyChain: "DATA.catalogItem.copy:sliceText[Chars,4]|fallback",
+                responseKey: nil,
+                from: catalogItem
+            ),
+            .value("")
+        )
+    }
+
     private func makeCatalogItem(
         copy: [String: String]? = nil,
         price: Decimal? = 14.99,
         minItemCount: Int? = nil,
-        images: [String: CreativeImage] = [:]
+        images: [String: CreativeImage] = [:],
+        addOns: [String]? = nil
     ) -> CatalogItem {
         .init(
             images: images,
@@ -256,7 +339,7 @@ final class CatalogDataExtractorTests: XCTestCase {
             urlBehavior: nil,
             positiveResponseText: "Add to cart",
             negativeResponseText: "No thanks",
-            addOns: nil,
+            addOns: addOns,
             copy: copy,
             inventoryStatus: nil,
             linkedProductId: nil,

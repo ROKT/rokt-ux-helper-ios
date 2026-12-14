@@ -41,19 +41,63 @@ final class PlaceholderPredicateResolver {
                        context: PlaceholderResolutionContext) -> String? {
         do {
             guard let extracted = try extract(placeholder: placeholder, context: context) else { return nil }
-            if let stringValue = extracted as? String {
-                return stringValue
-            }
-            if let decimalValue = extracted as? Decimal {
-                return NSDecimalNumber(decimal: decimalValue).stringValue
-            }
-            if let convertible = extracted as? CustomStringConvertible {
-                return convertible.description
-            }
-            return nil
+            return PlaceholderScalarCoercion.stringValue(from: extracted)
         } catch {
             return nil
         }
+    }
+
+    func resolveExists(placeholder: String,
+                       context: PlaceholderResolutionContext) -> Bool {
+        let parsedPlaceholder = parser.parse(propertyChain: placeholder)
+        guard !parsedPlaceholder.exceededAlternativeLimit else {
+            return false
+        }
+
+        for keyAndNamespace in parsedPlaceholder.parseableChains {
+            do {
+                switch keyAndNamespace.namespace {
+                case .dataCreativeCopy, .dataCreativeLink, .dataImageCarousel:
+                    guard let offer = context.currentOffer else { continue }
+                    let result = try creativeExtractor.extractDataRepresentedBy(String.self,
+                                                                                propertyChain: keyAndNamespace
+                                                                                .withNamespaceAndOperations,
+                                                                                responseKey: nil,
+                                                                                from: offer)
+                    return !unwrapBinding(result).isEmpty
+                case .dataCatalogItem:
+                    if let catalogItem = context.activeCatalogItem {
+                        return try catalogExtractor.hasPresentValue(
+                            propertyChain: keyAndNamespace.withNamespaceAndOperations,
+                            from: catalogItem
+                        )
+                    }
+                case .state:
+                    if keyAndNamespace.key == DataBindingStateKeys.indicatorPosition {
+                        let value = try keyAndNamespace.applyingTextOperations(to: String(context.currentOfferIndex))
+                        return !value.isEmpty
+                    }
+                    if keyAndNamespace.key == DataBindingStateKeys.totalOffers {
+                        let value = try keyAndNamespace.applyingTextOperations(to: String(context.totalOffers))
+                        return !value.isEmpty
+                    }
+                case .dataCreativeResponse:
+                    continue
+                case .dataTransactionData, .dataCatalogRuntime:
+                    continue
+                }
+            } catch is BNFPlaceholderError {
+                continue
+            } catch {
+                return false
+            }
+        }
+
+        if let defaultValue = parsedPlaceholder.defaultValue {
+            return !defaultValue.isEmpty
+        }
+
+        return false
     }
 
     func resolveDecimal(placeholder: String,

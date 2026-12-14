@@ -55,19 +55,18 @@ struct TransactionDataExtractor<Validator: DataValidating>: DataExtracting where
             allowsTextOperations: type == String.self,
             maxExpandedLength: maxExpandedLength
         )
-        // A struct-shaped resolution (e.g. a path stopping at `shippingAddress` itself) can't
-        // satisfy a String request; treat that as unresolved so the placeholder's own
-        // alternatives/default still get a turn instead of being pre-empted by a value that
-        // can only ever coerce to "".
-        let usableResolved = resolved.flatMap { canCoerce($0, to: type) ? $0 : nil }
-        let mappedData: Any? = usableResolved ?? placeholder.defaultValue
+        if let resolved,
+           let normalized = unwrapOptional(resolved),
+           let coerced = coerceIfPossible(normalized, to: type) {
+            return .value(coerced)
+        }
 
-        guard let mappedData,
-              let normalizedData = unwrapOptional(mappedData) else {
+        guard let defaultValue = placeholder.defaultValue,
+              let normalizedDefault = unwrapOptional(defaultValue) else {
             return .value("" as! U)
         }
 
-        return .value(coerce(normalizedData, to: type))
+        return .value(coerce(normalizedDefault, to: type))
     }
 
     private func resolveValue(
@@ -92,11 +91,14 @@ struct TransactionDataExtractor<Validator: DataValidating>: DataExtracting where
                 }
                 if let resolved {
                     if !keyAndNamespace.textOperations.isEmpty {
-                        guard let text = stringValue(from: resolved) else {
-                            invalidOperation = true
-                            continue
+                        if let text = PlaceholderScalarCoercion.stringValue(from: resolved) {
+                            return try keyAndNamespace.applyingTextOperations(to: text, maxLength: maxExpandedLength)
                         }
-                        return try keyAndNamespace.applyingTextOperations(to: text, maxLength: maxExpandedLength)
+                        if PlaceholderScalarCoercion.isCollection(resolved) {
+                            return nil
+                        }
+                        invalidOperation = true
+                        continue
                     }
                     return resolved
                 }
@@ -151,41 +153,24 @@ struct TransactionDataExtractor<Validator: DataValidating>: DataExtracting where
         return nil
     }
 
-    private func canCoerce<U>(_ value: Any, to type: U.Type) -> Bool {
-        if value is U { return true }
-        if type == String.self { return stringValue(from: value) != nil }
-        return true
+    private func coerceIfPossible<U>(_ value: Any, to type: U.Type) -> U? {
+        if let typed = value as? U { return typed }
+        if type == String.self, let stringValue = PlaceholderScalarCoercion.stringValue(from: value) {
+            return stringValue as? U
+        }
+        return nil
     }
 
     private func coerce<U>(_ value: Any, to type: U.Type) -> U {
-        if let typed = value as? U { return typed }
-        if type == String.self, let stringValue = stringValue(from: value) {
-            return stringValue as! U
+        if let coerced = coerceIfPossible(value, to: type) {
+            return coerced
         }
 
-        // Last resort: if the caller wants a String but the value is something
-        // we can't stringify (e.g. a Codable-only struct like Address reached when
-        // a placeholder path stops short of a leaf field), surface as empty so
-        // downstream placeholder logic treats it as "not present" rather than
-        // crashing on the trailing as! cast.
         if type == String.self {
             return "" as! U
         }
 
         return value as! U
-    }
-
-    private func stringValue(from value: Any) -> String? {
-        switch value {
-        case let stringValue as String:
-            stringValue
-        case let boolValue as Bool:
-            String(boolValue)
-        case let convertible as CustomStringConvertible:
-            convertible.description
-        default:
-            nil
-        }
     }
 
     private func unwrapOptional(_ value: Any) -> Any? {

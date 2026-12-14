@@ -1,4 +1,5 @@
 import XCTest
+import DcuiSchema
 @testable import RoktUXHelper
 
 @available(iOS 13, *)
@@ -98,6 +99,119 @@ final class PlaceholderPredicateResolverTests: XCTestCase {
         )
 
         XCTAssertEqual(resolved, "")
+    }
+
+    func test_resolveString_catalogItemCollectionField_returnsEmptyString() {
+        let images: [String: CreativeImage] = [
+            "catalogItemImage2": CreativeImage(light: "url2", dark: nil, alt: nil, title: nil)
+        ]
+        let catalogItem = CatalogItem.mock(catalogItemId: "item1", images: images)
+        let context = PlaceholderResolutionContext(offers: [],
+                                                   currentOfferIndex: 0,
+                                                   activeCatalogItem: catalogItem)
+
+        let resolved = sut.resolveString(
+            placeholder: "%^DATA.catalogItem.images^%",
+            context: context
+        )
+
+        XCTAssertEqual(resolved, "")
+    }
+
+    func test_resolveExists_catalogItemCollectionField_nonEmptyAndEmpty() {
+        let nonEmptyImages: [String: CreativeImage] = [
+            "catalogItemImage0": CreativeImage(light: "url0", dark: nil, alt: nil, title: nil)
+        ]
+        let nonEmptyItem = CatalogItem.mock(
+            catalogItemId: "item1",
+            images: nonEmptyImages,
+            copy: ["headline": "Featured"]
+        )
+        let nonEmptyContext = PlaceholderResolutionContext(
+            offers: [],
+            currentOfferIndex: 0,
+            activeCatalogItem: nonEmptyItem
+        )
+
+        XCTAssertTrue(sut.resolveExists(placeholder: "%^DATA.catalogItem.images^%", context: nonEmptyContext))
+        XCTAssertTrue(sut.resolveExists(placeholder: "%^DATA.catalogItem.copy^%", context: nonEmptyContext))
+        XCTAssertFalse(
+            sut.resolveExists(placeholder: "%^DATA.catalogItem.images.catalogItemImage0^%", context: nonEmptyContext)
+        )
+
+        let emptyItem = CatalogItem.mock(
+            catalogItemId: "item2",
+            images: [:],
+            copy: [:]
+        )
+        let emptyContext = PlaceholderResolutionContext(
+            offers: [],
+            currentOfferIndex: 0,
+            activeCatalogItem: emptyItem
+        )
+
+        XCTAssertFalse(sut.resolveExists(placeholder: "%^DATA.catalogItem.images^%", context: emptyContext))
+        XCTAssertFalse(sut.resolveExists(placeholder: "%^DATA.catalogItem.copy^%", context: emptyContext))
+    }
+
+    @available(iOS 15, *)
+    func test_whenPredicate_existsAndNotExists_onCollectionField() {
+        let nonEmptyImages: [String: CreativeImage] = [
+            "catalogItemImage0": CreativeImage(light: "url0", dark: nil, alt: nil, title: nil)
+        ]
+        let nonEmptyItem = CatalogItem.mock(
+            catalogItemId: "item1",
+            images: nonEmptyImages,
+            copy: ["headline": "Featured"]
+        )
+        let emptyItem = CatalogItem.mock(
+            catalogItemId: "item2",
+            images: [:],
+            copy: [:]
+        )
+        let uiState = get_mock_uistate(currentProgress: 0)
+
+        let nonEmptyState = LayoutState()
+        nonEmptyState.items[LayoutState.activeCatalogItemKey] = nonEmptyItem
+        for placeholder in ["%^DATA.catalogItem.copy^%", "%^DATA.catalogItem.images^%"] {
+            let existsModel = WhenViewModel(
+                predicates: [.placeholder(.textValue(.init(condition: .exists, input: placeholder, value: "")))],
+                transition: nil,
+                offers: [],
+                globalBreakPoints: nil,
+                layoutState: nonEmptyState
+            )
+            let notExistsModel = WhenViewModel(
+                predicates: [.placeholder(.textValue(.init(condition: .notExists, input: placeholder, value: "")))],
+                transition: nil,
+                offers: [],
+                globalBreakPoints: nil,
+                layoutState: nonEmptyState
+            )
+            XCTAssertTrue(existsModel.shouldApply(uiState), "Expected exists to match for non-empty \(placeholder)")
+            XCTAssertFalse(notExistsModel.shouldApply(uiState), "Expected notExists not to match for non-empty \(placeholder)")
+        }
+
+        let emptyState = LayoutState()
+        emptyState.items[LayoutState.activeCatalogItemKey] = emptyItem
+        for placeholder in ["%^DATA.catalogItem.copy^%", "%^DATA.catalogItem.images^%"] {
+            let existsModel = WhenViewModel(
+                predicates: [.placeholder(.textValue(.init(condition: .exists, input: placeholder, value: "")))],
+                transition: nil,
+                offers: [],
+                globalBreakPoints: nil,
+                layoutState: emptyState
+            )
+            let notExistsModel = WhenViewModel(
+                predicates: [.placeholder(.textValue(.init(condition: .notExists, input: placeholder, value: "")))],
+                transition: nil,
+                offers: [],
+                globalBreakPoints: nil,
+                layoutState: emptyState
+            )
+            XCTAssertFalse(existsModel.shouldApply(uiState), "Expected exists not to match for empty \(placeholder)")
+            XCTAssertTrue(notExistsModel.shouldApply(uiState), "Expected notExists to match for empty \(placeholder)")
+        }
     }
 
     func test_resolveDecimal_skipsStringsOverMaxPlaceholderValueLength() {

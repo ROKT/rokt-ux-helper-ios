@@ -525,24 +525,30 @@ extension PredicateHandling {
             resolveDecimal(key).map { NSDecimalNumber(decimal: $0).intValue }
         }
 
+        func isPresent(_ key: String) -> Bool {
+            if let value = resolveString(key), !value.isEmpty { return true }
+            return resolver.resolveExists(placeholder: key, context: context)
+        }
+
         var matched = true
 
         for predicate in placeholderPredicates {
             let isMatch: Bool
             switch predicate {
             case .textValue(let stringPredicate):
-                let resolved = resolveString(stringPredicate.input)
                 switch stringPredicate.condition {
                 case .is:
+                    let resolved = resolveString(stringPredicate.input)
                     let expectedValue = resolveString(stringPredicate.value) ?? stringPredicate.value
                     isMatch = resolved == expectedValue
                 case .isNot:
+                    let resolved = resolveString(stringPredicate.input)
                     let expectedValue = resolveString(stringPredicate.value) ?? stringPredicate.value
                     isMatch = resolved != expectedValue
                 case .exists:
-                    isMatch = resolved != nil && !resolved!.isEmpty
+                    isMatch = isPresent(stringPredicate.input)
                 case .notExists:
-                    isMatch = resolved == nil || resolved!.isEmpty
+                    isMatch = !isPresent(stringPredicate.input)
                 }
             case .textLength(let lengthPredicate):
                 if let expectedInt = resolveInt(lengthPredicate.value) ?? Int(lengthPredicate.value),

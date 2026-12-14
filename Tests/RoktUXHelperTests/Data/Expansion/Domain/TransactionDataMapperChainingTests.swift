@@ -192,6 +192,138 @@ final class TransactionDataMapperChainingTests: XCTestCase {
         mapper.map(consumer: .basicText(model), context: txData)
         XCTAssertEqual(recordedMaxLength, template.utf16.count + 10)
     }
+
+    func test_transactionDataExtractor_collectionFields_doNotStringifyCollections() throws {
+        let txData = TransactionData(
+            shippingAddress: nil,
+            billingAddress: nil,
+            paymentType: "card",
+            supportedPaymentMethods: [PaymentMethod(type: .card), PaymentMethod(type: .applePay)],
+            isPartnerManagedPurchase: true,
+            partnerPaymentReference: nil,
+            confirmationRef: nil,
+            metadata: ["a": "alpha", "b": "beta"]
+        )
+        let extractor = TransactionDataExtractor()
+
+        XCTAssertEqual(
+            try extractor.extractDataRepresentedBy(
+                String.self,
+                propertyChain: "DATA.transactionData.metadata",
+                responseKey: nil,
+                from: txData
+            ),
+            .value("")
+        )
+        XCTAssertEqual(
+            try extractor.extractDataRepresentedBy(
+                String.self,
+                propertyChain: "DATA.transactionData.metadata | fallback",
+                responseKey: nil,
+                from: txData
+            ),
+            .value("fallback")
+        )
+        XCTAssertEqual(
+            try extractor.extractDataRepresentedBy(
+                String.self,
+                propertyChain: "DATA.transactionData.supportedPaymentMethods",
+                responseKey: nil,
+                from: txData
+            ),
+            .value("")
+        )
+        XCTAssertEqual(
+            try extractor.extractDataRepresentedBy(
+                String.self,
+                propertyChain: "DATA.transactionData.supportedPaymentMethods | fallback",
+                responseKey: nil,
+                from: txData
+            ),
+            .value("fallback")
+        )
+        XCTAssertEqual(
+            try extractor.extractDataRepresentedBy(
+                String.self,
+                propertyChain: "DATA.transactionData.metadata | DATA.transactionData.confirmationRef",
+                responseKey: nil,
+                from: txData
+            ),
+            .value("")
+        )
+        XCTAssertEqual(
+            try extractor.extractDataRepresentedBy(
+                String.self,
+                propertyChain: "DATA.transactionData.metadata:sliceText[Chars,4]",
+                responseKey: nil,
+                from: txData
+            ),
+            .value("")
+        )
+        XCTAssertEqual(
+            try extractor.extractDataRepresentedBy(
+                String.self,
+                propertyChain: "DATA.transactionData.metadata:sliceText[Chars,4] | fallback",
+                responseKey: nil,
+                from: txData
+            ),
+            .value("fallback")
+        )
+        XCTAssertEqual(
+            try extractor.extractDataRepresentedBy(
+                String.self,
+                propertyChain: "DATA.transactionData.isPartnerManagedPurchase",
+                responseKey: nil,
+                from: txData
+            ),
+            .value("true")
+        )
+    }
+
+    func test_scalarCoercion_neverCallsDescriptionOnCustomStringConvertibleNonScalars() {
+        struct FailingDescription: CustomStringConvertible {
+            var description: String {
+                XCTFail("PlaceholderScalarCoercion must not invoke CustomStringConvertible.description")
+                return "unexpected"
+            }
+        }
+
+        XCTAssertNil(PlaceholderScalarCoercion.stringValue(from: FailingDescription()))
+        XCTAssertNil(PlaceholderScalarCoercion.stringValue(from: [FailingDescription()]))
+        XCTAssertNil(PlaceholderScalarCoercion.stringValue(from: ["k": FailingDescription()]))
+        XCTAssertNil(PlaceholderScalarCoercion.stringValue(from: ["k": "v"]))
+        XCTAssertNil(PlaceholderScalarCoercion.stringValue(from: ["a", "b"]))
+        XCTAssertNil(PlaceholderScalarCoercion.stringValue(from: Set(["a", "b"])))
+        XCTAssertEqual(PlaceholderScalarCoercion.stringValue(from: "scalar"), "scalar")
+        XCTAssertEqual(PlaceholderScalarCoercion.stringValue(from: true), "true")
+        XCTAssertEqual(PlaceholderScalarCoercion.stringValue(from: 42), "42")
+    }
+
+    func test_basicText_slicedCollectionBesideScalar_preservesScalarSubstitution() {
+        let txData = TransactionData(
+            shippingAddress: nil,
+            billingAddress: nil,
+            paymentType: "card",
+            supportedPaymentMethods: [PaymentMethod(type: .card)],
+            isPartnerManagedPurchase: false,
+            partnerPaymentReference: nil,
+            confirmationRef: nil,
+            metadata: ["k1": "value-one", "k2": "value-two"]
+        )
+        let mapper = TransactionDataMapper()
+        let model = BasicTextViewModel(
+            value: "%^DATA.transactionData.metadata:sliceText[Chars,4]^%-%^DATA.transactionData.paymentType^%",
+            defaultStyle: nil,
+            pressedStyle: nil,
+            hoveredStyle: nil,
+            disabledStyle: nil,
+            layoutState: nil,
+            diagnosticService: nil
+        )
+
+        mapper.map(consumer: .basicText(model), context: txData)
+        XCTAssertEqual(model.currentTemplateText, "-card")
+    }
 }
 
 private struct RecordingMaxLengthTransactionExtractor: DataExtracting {

@@ -65,6 +65,45 @@ struct CatalogDataExtractor<Validator: DataValidating>: DataExtracting where Val
         return makeBinding(from: normalizedData, as: type, isState: resolution.isStateType)
     }
 
+    func hasPresentValue(
+        propertyChain: String,
+        from data: CatalogItem?
+    ) throws -> Bool {
+        let placeholder = parser.parse(propertyChain: propertyChain)
+        guard !placeholder.exceededAlternativeLimit else {
+            throw BNFPlaceholderError.alternativeLimitExceeded
+        }
+        guard dataValidator.isValid(data: propertyChain) else {
+            if placeholder.hasTextOperations {
+                throw BNFPlaceholderError.invalidTextOperation
+            }
+            return !propertyChain.isEmpty
+        }
+
+        let resolution = try resolveValue(
+            from: placeholder,
+            data: data,
+            allowsTextOperations: true,
+            maxExpandedLength: BNFExpansionLimits.maxExpandedLength
+        )
+        let mappedData: Any? = resolution.value ?? placeholder.defaultValue
+
+        guard let mappedData,
+              let normalizedData = unwrapOptional(mappedData) else {
+            return false
+        }
+
+        if PlaceholderScalarCoercion.isCollection(normalizedData) {
+            return PlaceholderScalarCoercion.isNonEmptyCollection(normalizedData)
+        }
+
+        if let stringValue = PlaceholderScalarCoercion.stringValue(from: normalizedData) {
+            return !stringValue.isEmpty
+        }
+
+        return false
+    }
+
     // Keep catalog extraction schema-agnostic so catalog items and future shoppable-ad fields
     // can be resolved without coupling the extractor to a specific schema version.
     private func resolveValue(
@@ -89,11 +128,14 @@ struct CatalogDataExtractor<Validator: DataValidating>: DataExtracting where Val
                 }
                 if let resolvedValue {
                     if !keyAndNamespace.textOperations.isEmpty {
-                        guard let text = stringValue(from: resolvedValue) else {
-                            invalidOperation = true
-                            continue
+                        if let text = PlaceholderScalarCoercion.stringValue(from: resolvedValue) {
+                            return (try keyAndNamespace.applyingTextOperations(to: text, maxLength: maxExpandedLength), false)
                         }
-                        return (try keyAndNamespace.applyingTextOperations(to: text, maxLength: maxExpandedLength), false)
+                        if PlaceholderScalarCoercion.isCollection(resolvedValue) {
+                            return ("", false)
+                        }
+                        invalidOperation = true
+                        continue
                     }
                     return (resolvedValue, false)
                 }
@@ -151,7 +193,7 @@ struct CatalogDataExtractor<Validator: DataValidating>: DataExtracting where Val
             return typed
         }
 
-        if type == String.self, let stringValue = stringValue(from: value) {
+        if type == String.self, let stringValue = PlaceholderScalarCoercion.stringValue(from: value) {
             return stringValue as! U
         }
 
@@ -168,8 +210,8 @@ struct CatalogDataExtractor<Validator: DataValidating>: DataExtracting where Val
         }
 
         // Last resort: if the caller wants a String but the value is something
-        // we can't stringify (e.g. a struct like CreativeImage reached when a
-        // placeholder path stops short of a leaf field), surface as empty so
+        // we can't stringify (e.g. a non-scalar struct or collection reached when
+        // a placeholder path stops short of a leaf field), surface as empty so
         // downstream placeholder logic treats it as "not present" rather than
         // crashing on the trailing as! cast.
         if type == String.self {
@@ -177,21 +219,6 @@ struct CatalogDataExtractor<Validator: DataValidating>: DataExtracting where Val
         }
 
         return value as! U
-    }
-
-    private func stringValue(from value: Any) -> String? {
-        switch value {
-        case let stringValue as String:
-            stringValue
-        case let decimalValue as Decimal:
-            NSDecimalNumber(decimal: decimalValue).stringValue
-        case let boolValue as Bool:
-            String(boolValue)
-        case let convertible as CustomStringConvertible:
-            convertible.description
-        default:
-            nil
-        }
     }
 
     private func intValue(from value: Any) -> Int? {
