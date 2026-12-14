@@ -33,26 +33,32 @@ struct AsyncImageView: View {
     // in-limit non-base64 `data:image/<subtype>,` URI (when a host `imageLoader` is configured)
     // is rejected rather than forwarded to remote image loaders.
     var isDataURI: Bool {
-        trimmedURL.range(of: "data:", options: [.anchored, .caseInsensitive]) != nil
+        SelectDecodeLimits.asciiCaseInsensitivePrefixEnd(
+            in: trimmedURL[...].utf8,
+            matching: SelectDecodeLimits.dataSchemePrefixUTF8
+        ) != nil
     }
 
     // True when the trimmed URL is a non-base64 `data:image/<subtype>[,;...],<payload>` URI
     // with a non-empty subtype and a non-empty payload within `Base64Image.maxBase64PayloadBytes`.
     var isInLimitNonBase64ImageDataURI: Bool {
-        guard let dataImagePrefix = trimmedURL.range(of: "data:image/",
-                                                     options: [.anchored, .caseInsensitive]),
-              let commaRange = trimmedURL.range(of: ",",
-                                                range: dataImagePrefix.upperBound..<trimmedURL.endIndex)
+        let trimmed = trimmedURL[...]
+        guard let prefixEnd = SelectDecodeLimits.asciiCaseInsensitivePrefixEnd(
+            in: trimmed.utf8,
+            matching: SelectDecodeLimits.dataImagePrefixUTF8
+        ),
+              let commaIndex = trimmed[prefixEnd...].utf8.firstIndex(of: UInt8(ascii: ","))
         else { return false }
 
-        let header = trimmedURL[dataImagePrefix.upperBound..<commaRange.lowerBound]
-        let subtype = header.prefix { $0 != ";" }
-        guard !subtype.isEmpty,
-              header.range(of: ";base64", options: .caseInsensitive) == nil
+        let headerUTF8 = trimmed[prefixEnd..<commaIndex].utf8
+        guard let firstHeaderByte = headerUTF8.first,
+              firstHeaderByte != UInt8(ascii: ";"),
+              !SelectDecodeLimits.containsASCIICaseInsensitive(SelectDecodeLimits.base64MarkerUTF8, in: headerUTF8)
         else { return false }
 
-        let payload = trimmedURL[commaRange.upperBound...]
-        return !payload.isEmpty && payload.utf8.count <= Base64Image.maxBase64PayloadBytes
+        let payloadStart = trimmed.utf8.index(after: commaIndex)
+        let payloadUTF8 = trimmed[payloadStart...].utf8
+        return !payloadUTF8.isEmpty && payloadUTF8.count <= Base64Image.maxBase64PayloadBytes
     }
 
     // the payload of a data:image/<subtype>;base64,<payload> URI, or nil when the
@@ -60,17 +66,21 @@ struct AsyncImageView: View {
     // and the suffix is searched for after the prefix, so the two markers cannot
     // pair up out of order or match inside a remote URL.
     private static func base64Payload(from urlString: String) -> String? {
-        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let dataImagePrefix = trimmed.range(of: "data:image/",
-                                                  options: [.anchored, .caseInsensitive]),
-              let base64Suffix = trimmed.range(of: ";base64,",
-                                               options: .caseInsensitive,
-                                               range: dataImagePrefix.upperBound..<trimmed.endIndex),
-              dataImagePrefix.upperBound < base64Suffix.lowerBound,
-              !trimmed[dataImagePrefix.upperBound..<base64Suffix.lowerBound].contains(",")
+        let trimmed = urlString.trimmingCharacters(in: .whitespacesAndNewlines)[...]
+        guard let prefixEnd = SelectDecodeLimits.asciiCaseInsensitivePrefixEnd(
+            in: trimmed.utf8,
+            matching: SelectDecodeLimits.dataImagePrefixUTF8
+        ),
+              let commaIndex = trimmed[prefixEnd...].utf8.firstIndex(of: UInt8(ascii: ","))
         else { return nil }
 
-        return String(trimmed[base64Suffix.upperBound...])
+        let headerUTF8 = trimmed[prefixEnd..<commaIndex].utf8
+        guard headerUTF8.count > SelectDecodeLimits.base64MarkerUTF8.count,
+              SelectDecodeLimits.hasASCIICaseInsensitiveSuffix(SelectDecodeLimits.base64MarkerUTF8, in: headerUTF8)
+        else { return nil }
+
+        let payloadStart = trimmed.utf8.index(after: commaIndex)
+        return String(trimmed[payloadStart...])
     }
 
     private var base64Payload: String? {

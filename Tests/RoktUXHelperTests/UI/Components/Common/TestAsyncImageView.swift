@@ -270,6 +270,7 @@ final class TestAsyncImageView: XCTestCase {
             "data:image/svg+xml,",
             "data:image/,<svg></svg>",
             "data:image/;utf8,<svg></svg>",
+            "data:image/;\u{0301}utf8,<svg></svg>",
             "data:text/plain,hello"
         ]
 
@@ -286,6 +287,24 @@ final class TestAsyncImageView: XCTestCase {
             XCTAssertThrowsError(try view.inspect().find(BoundedRemoteAsyncImage.self))
             XCTAssertTrue(loader.requestedURLs.isEmpty)
         }
+    }
+
+    func test_dataURIWithPrependScalarBeforeDelimiter_doesNotTrapAndMatchesExpectedValidity() {
+        let nonBase64View = sut("data:image/svg+xml\u{0600},<svg></svg>")
+        XCTAssertTrue(nonBase64View.isDataURI)
+        XCTAssertFalse(nonBase64View.isURLBase64Image)
+        XCTAssertTrue(nonBase64View.isInLimitNonBase64ImageDataURI)
+
+        let commaBeforeBase64View = sut("data:image/png\u{0600},foo;base64,iVBORw0KGgo=")
+        XCTAssertTrue(commaBeforeBase64View.isDataURI)
+        XCTAssertFalse(commaBeforeBase64View.isURLBase64Image)
+        XCTAssertTrue(commaBeforeBase64View.isInLimitNonBase64ImageDataURI)
+
+        let base64View = sut("data:image/png\u{0600};base64,iVBORw0KGgo=")
+        XCTAssertTrue(base64View.isDataURI)
+        XCTAssertTrue(base64View.isURLBase64Image)
+        XCTAssertEqual(base64View.stringBase64, "iVBORw0KGgo=")
+        XCTAssertFalse(base64View.isInLimitNonBase64ImageDataURI)
     }
 
     func test_oversizedSVGDataURI_withImageLoader_isRejectedAndDoesNotFallbackToImageLoader() {

@@ -2816,6 +2816,10 @@ final class SelectResponseTests: XCTestCase {
             repeating: "A",
             count: SelectDecodeLimits.maxImageDataURIPayloadBytes
         )
+        let prependBeforeCommaURI = "data:image/svg+xml\u{0600}," + maxValue
+        let prependBeforeBase64URI = "data:image/png\u{0600};base64," + maxValue
+        let prependTrailingParamBase64URI = "data:image/png\u{0600};base64;extra=1," + maxValue
+        let emptySubtypeCombiningSemicolonURI = "data:image/;\u{0301}utf8," + maxValue
         let oversizedNonImageDataURI = "data:text/plain," + maxValue
 
         let validPlacements = try [
@@ -2824,7 +2828,8 @@ final class SelectResponseTests: XCTestCase {
                     "copy": ["title": maxValue],
                     "images": [
                         "hero": ["light": maxValue, "dark": maxValue],
-                        "inline": ["light": inlineImageDataURI, "dark": whitespacePrefixedDataURI]
+                        "inline": ["light": inlineImageDataURI, "dark": whitespacePrefixedDataURI],
+                        "prepend": ["light": prependBeforeCommaURI, "dark": prependBeforeBase64URI]
                     ],
                     "links": ["cta": ["title": maxValue]],
                     "response_options_map": ["yes": ["short_label": maxValue, "is_positive": true]]
@@ -2850,12 +2855,17 @@ final class SelectResponseTests: XCTestCase {
         let acceptedInline = accepted.plugins?.first?.plugin?.config?.slots.first?.offer?.creative?.images?["inline"]
         XCTAssertEqual(acceptedInline?.light, inlineImageDataURI)
         XCTAssertEqual(acceptedInline?.dark, whitespacePrefixedDataURI)
+        let acceptedPrepend = accepted.plugins?.first?.plugin?.config?.slots.first?.offer?.creative?.images?["prepend"]
+        XCTAssertEqual(acceptedPrepend?.light, prependBeforeCommaURI)
+        XCTAssertEqual(acceptedPrepend?.dark, prependBeforeBase64URI)
 
         let droppedImageURICases: [(String, String)] = [
             ("oversized-payload", oversizedImageDataURI),
             ("malformed-no-comma", malformedImageDataURI),
             ("trailing-param-after-base64", trailingParamBase64URI),
-            ("newline-over-limit", newlinePushedOverLimitURI)
+            ("newline-over-limit", newlinePushedOverLimitURI),
+            ("prepend-trailing-param-after-base64", prependTrailingParamBase64URI),
+            ("empty-subtype-combining-semicolon", emptySubtypeCombiningSemicolonURI)
         ]
         for (name, droppedDarkURI) in droppedImageURICases {
             let decoded = try decodePlacements([

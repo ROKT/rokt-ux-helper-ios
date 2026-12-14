@@ -337,6 +337,69 @@ enum SelectDecodeLimits {
         return values
     }
 
+    static let dataSchemePrefixUTF8 = Array("data:".utf8)
+    static let dataImagePrefixUTF8 = Array("data:image/".utf8)
+    static let base64MarkerUTF8 = Array(";base64".utf8)
+
+    static func asciiCaseInsensitivePrefixEnd(
+        in utf8: Substring.UTF8View,
+        matching lowercaseASCII: [UInt8]
+    ) -> String.Index? {
+        var index = utf8.startIndex
+        for expected in lowercaseASCII {
+            guard index < utf8.endIndex else { return nil }
+            let byte = utf8[index]
+            let lowered = (byte >= 0x41 && byte <= 0x5A) ? (byte | 0x20) : byte
+            guard lowered == expected else { return nil }
+            index = utf8.index(after: index)
+        }
+        return index
+    }
+
+    static func containsASCIICaseInsensitive(
+        _ needle: [UInt8],
+        in haystack: Substring.UTF8View
+    ) -> Bool {
+        guard !needle.isEmpty else { return true }
+        var start = haystack.startIndex
+        while start < haystack.endIndex {
+            var cursor = start
+            var matched = true
+            for expected in needle {
+                guard cursor < haystack.endIndex else {
+                    return false
+                }
+                let byte = haystack[cursor]
+                let lowered = (byte >= 0x41 && byte <= 0x5A) ? (byte | 0x20) : byte
+                if lowered != expected {
+                    matched = false
+                    break
+                }
+                cursor = haystack.index(after: cursor)
+            }
+            if matched {
+                return true
+            }
+            start = haystack.index(after: start)
+        }
+        return false
+    }
+
+    static func hasASCIICaseInsensitiveSuffix(
+        _ suffix: [UInt8],
+        in utf8: Substring.UTF8View
+    ) -> Bool {
+        guard utf8.count >= suffix.count else { return false }
+        var index = utf8.index(utf8.endIndex, offsetBy: -suffix.count)
+        for expected in suffix {
+            let byte = utf8[index]
+            let lowered = (byte >= 0x41 && byte <= 0x5A) ? (byte | 0x20) : byte
+            guard lowered == expected else { return false }
+            index = utf8.index(after: index)
+        }
+        return true
+    }
+
     static func validateImageURLValue(_ value: String?) throws -> String? {
         guard let value else { return nil }
         let byteCount = value.utf8.count
@@ -347,9 +410,9 @@ enum SelectDecodeLimits {
             throw Exceeded.placeholderValue
         }
         let trimmedStart = value[start...]
-        guard let prefixRange = trimmedStart.range(
-            of: "data:image/",
-            options: [.anchored, .caseInsensitive]
+        guard let prefixEnd = asciiCaseInsensitivePrefixEnd(
+            in: trimmedStart.utf8,
+            matching: dataImagePrefixUTF8
         ) else {
             throw Exceeded.placeholderValue
         }
@@ -362,7 +425,7 @@ enum SelectDecodeLimits {
         }
         let endExclusive = value.unicodeScalars.index(after: end)
         let trimmed = value[start..<endExclusive]
-        return isValidInLimitImageDataURI(trimmed, afterPrefix: prefixRange.upperBound) ? value : nil
+        return isValidInLimitImageDataURI(trimmed, afterPrefix: prefixEnd) ? value : nil
     }
 
     private static func boundedFirstNonWhitespaceIndex(in value: String, maxBytes: Int) -> String.Index? {
@@ -387,17 +450,16 @@ enum SelectDecodeLimits {
         _ trimmed: Substring,
         afterPrefix prefixEnd: Substring.Index
     ) -> Bool {
-        guard let commaRange = trimmed.range(of: ",", range: prefixEnd..<trimmed.endIndex) else {
+        let afterPrefixUTF8 = trimmed[prefixEnd...].utf8
+        guard let commaIndex = afterPrefixUTF8.firstIndex(of: UInt8(ascii: ",")) else {
             return false
         }
-        let header = trimmed[prefixEnd..<commaRange.lowerBound]
-        let payload = trimmed[commaRange.upperBound...]
-        if header.range(of: ";base64", options: .caseInsensitive) != nil {
-            guard let base64Range = header.range(
-                of: ";base64",
-                options: [.anchored, .backwards, .caseInsensitive]
-            ),
-                  base64Range.lowerBound > header.startIndex
+        let headerUTF8 = trimmed[prefixEnd..<commaIndex].utf8
+        let payloadStartIndex = afterPrefixUTF8.index(after: commaIndex)
+        let payload = trimmed[payloadStartIndex...]
+        if containsASCIICaseInsensitive(base64MarkerUTF8, in: headerUTF8) {
+            guard headerUTF8.count > base64MarkerUTF8.count,
+                  hasASCIICaseInsensitiveSuffix(base64MarkerUTF8, in: headerUTF8)
             else {
                 return false
             }
@@ -407,9 +469,10 @@ enum SelectDecodeLimits {
             let trimmedPayload = payload[payloadStart...]
             return trimmedPayload.utf8.count <= maxImageDataURIPayloadBytes
         }
-        let subtype = header.prefix { $0 != ";" }
-        guard !subtype.isEmpty else { return false }
-        return !payload.isEmpty && payload.utf8.count <= maxImageDataURIPayloadBytes
+        guard let firstHeaderByte = headerUTF8.first,
+              firstHeaderByte != UInt8(ascii: ";")
+        else { return false }
+        return !payload.utf8.isEmpty && payload.utf8.count <= maxImageDataURIPayloadBytes
     }
 }
 
