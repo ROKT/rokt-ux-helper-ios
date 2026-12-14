@@ -44,7 +44,11 @@ enum BNFTextOperation: Equatable {
             scalarEnd = scalars.index(after: scalarEnd)
             if scalarUTF16 > maxUTF16Length { break }
         }
-        let bounded = value[..<scalarEnd]
+        // Materialize an owned String when cutting on a scalar boundary: on iOS 15's Swift
+        // runtime, Substring.index(after:) can step past a non-character-aligned endIndex.
+        let bounded = scalarEnd == scalars.endIndex
+            ? value
+            : String(String.UnicodeScalarView(scalars[..<scalarEnd]))
         var index = bounded.startIndex
         var taken = 0
         while index < bounded.endIndex && taken < count {

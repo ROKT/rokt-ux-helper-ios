@@ -109,6 +109,35 @@ final class BNFTextOperationTests: XCTestCase {
         XCTAssertEqual(sliced.utf16.count, 5)
     }
 
+    func testSlicePrefixSplitsMultiScalarClustersSafelyAtUTF16Bound() {
+        struct SliceCase {
+            let value: String
+            let count: Int
+            let maxUTF16: Int
+            let expected: String
+        }
+        let cases = [
+            SliceCase(value: "abcde\u{0301}", count: 5, maxUTF16: 4, expected: "abcde"),
+            SliceCase(value: "abcde\u{0301}", count: 10, maxUTF16: 4, expected: "abcde"),
+            SliceCase(value: "abcde\u{0301}", count: 3, maxUTF16: 4, expected: "abc"),
+            SliceCase(value: "aaaa\r\n", count: 5, maxUTF16: 4, expected: "aaaa\r"),
+            SliceCase(value: "aaaa\r\n", count: 10, maxUTF16: 4, expected: "aaaa\r"),
+            SliceCase(value: "aaaa🇺🇸", count: 5, maxUTF16: 4, expected: "aaaa\u{1F1FA}"),
+            SliceCase(value: "aaaa🇺🇸", count: 10, maxUTF16: 4, expected: "aaaa\u{1F1FA}"),
+            SliceCase(value: "aaaa👨‍👩‍👧‍👦", count: 5, maxUTF16: 4, expected: "aaaa\u{1F468}"),
+            SliceCase(value: "aaaa👨‍👩‍👧‍👦", count: 10, maxUTF16: 4, expected: "aaaa\u{1F468}"),
+            SliceCase(value: "e\u{0301}", count: 2, maxUTF16: 0, expected: "e")
+        ]
+        for testCase in cases {
+            let sliced = BNFTextOperation.slicePrefix(
+                of: testCase.value,
+                count: testCase.count,
+                maxUTF16Length: testCase.maxUTF16
+            )
+            XCTAssertEqual(sliced, testCase.expected)
+        }
+    }
+
     func testPerTokenAlternativeAndOperationLimitsAreEnforced() {
         let tooManyAlternatives = Array(repeating: "DATA.creativeCopy.title",
                                         count: BNFExpansionLimits.maxAlternativesPerToken + 1).joined(separator: "|")
