@@ -2795,16 +2795,47 @@ final class SelectResponseTests: XCTestCase {
             try placement(id, slots: [["offer": offer]])
         }
 
+        if #available(iOS 15, *) {
+            XCTAssertEqual(SelectDecodeLimits.maxImageDataURIPayloadBytes, Base64Image.maxBase64PayloadBytes)
+        }
+        let inlineImageDataURI = "data:image/png;base64," + String(
+            repeating: "A",
+            count: SelectDecodeLimits.maxImageDataURIPayloadBytes
+        )
+        let whitespacePrefixedDataURI = "  \nDATA:IMAGE/png;charset=utf-8;base64,\n" + String(
+            repeating: "B",
+            count: SelectDecodeLimits.maxImageDataURIPayloadBytes
+        ) + "  \n"
+        let oversizedImageDataURI = "data:image/png;base64," + String(
+            repeating: "A",
+            count: SelectDecodeLimits.maxImageDataURIPayloadBytes + 1
+        )
+        let malformedImageDataURI = "data:image/png;base64" + maxValue
+        let trailingParamBase64URI = "data:image/png;base64;extra=1," + maxValue
+        let newlinePushedOverLimitURI = "data:image/svg+xml,\n" + String(
+            repeating: "A",
+            count: SelectDecodeLimits.maxImageDataURIPayloadBytes
+        )
+        let oversizedNonImageDataURI = "data:text/plain," + maxValue
+
         let validPlacements = try [
             offerPlacement("creative-max", offer: [
                 "creative": [
                     "copy": ["title": maxValue],
+                    "images": [
+                        "hero": ["light": maxValue, "dark": maxValue],
+                        "inline": ["light": inlineImageDataURI, "dark": whitespacePrefixedDataURI]
+                    ],
                     "links": ["cta": ["title": maxValue]],
                     "response_options_map": ["yes": ["short_label": maxValue, "is_positive": true]]
                 ]
             ]),
             offerPlacement("catalog-max", offer: [
-                "catalog_items": [["title": maxValue, "copy": ["subtitle": maxValue]]]
+                "catalog_items": [[
+                    "title": maxValue,
+                    "copy": ["subtitle": maxValue],
+                    "images": ["hero": ["light": maxValue, "dark": inlineImageDataURI]]
+                ]]
             ]),
             offerPlacement("transaction-max", offer: [
                 "transaction_data": [
@@ -2816,16 +2847,53 @@ final class SelectResponseTests: XCTestCase {
         let accepted = try decodePlacements(validPlacements)
         XCTAssertTrue(accepted.rejectedPlacements.isEmpty)
         XCTAssertEqual(accepted.plugins?.compactMap { $0.plugin?.id }, ["creative-max", "catalog-max", "transaction-max"])
+        let acceptedInline = accepted.plugins?.first?.plugin?.config?.slots.first?.offer?.creative?.images?["inline"]
+        XCTAssertEqual(acceptedInline?.light, inlineImageDataURI)
+        XCTAssertEqual(acceptedInline?.dark, whitespacePrefixedDataURI)
+
+        let droppedImageURICases: [(String, String)] = [
+            ("oversized-payload", oversizedImageDataURI),
+            ("malformed-no-comma", malformedImageDataURI),
+            ("trailing-param-after-base64", trailingParamBase64URI),
+            ("newline-over-limit", newlinePushedOverLimitURI)
+        ]
+        for (name, droppedDarkURI) in droppedImageURICases {
+            let decoded = try decodePlacements([
+                try offerPlacement(name, offer: [
+                    "catalog_items": [[
+                        "images": ["hero": ["light": maxValue, "dark": droppedDarkURI]]
+                    ]]
+                ])
+            ])
+            XCTAssertTrue(decoded.rejectedPlacements.isEmpty, name)
+            let hero = decoded.plugins?.first?.plugin?.config?.slots.first?.offer?.catalogItems?.first?.images?["hero"]
+            XCTAssertEqual(hero?.light, maxValue, name)
+            XCTAssertNil(hero?.dark, name)
+        }
 
         let rejectedCases: [(String, [String: Any])] = [
             ("creative-copy", ["creative": ["copy": ["title": oversized]]]),
             ("creative-copy-utf8", ["creative": ["copy": ["title": oversizedMultibyte]]]),
+            ("creative-image-light", ["creative": ["images": ["hero": ["light": oversized]]]]),
+            ("creative-image-dark", ["creative": ["images": ["hero": ["dark": oversized]]]]),
+            ("creative-image-light-utf8", ["creative": ["images": ["hero": ["light": oversizedMultibyte]]]]),
+            ("creative-image-non-image-data-uri", [
+                "creative": ["images": ["hero": ["light": oversizedNonImageDataURI]]]
+            ]),
+            ("creative-image-excess-leading-whitespace", [
+                "creative": ["images": ["hero": [
+                    "light": String(repeating: " ", count: SelectDecodeLimits.maxPlaceholderValueLength + 1)
+                        + "data:image/png;base64,AA=="
+                ]]]
+            ]),
             ("creative-link", ["creative": ["links": ["cta": ["title": oversized]]]]),
             ("creative-response", [
                 "creative": ["response_options_map": ["yes": ["short_label": oversized, "is_positive": true]]]
             ]),
             ("catalog-title", ["catalog_items": [["title": oversized]]]),
             ("catalog-copy", ["catalog_items": [["copy": ["subtitle": oversized]]]]),
+            ("catalog-image-light", ["catalog_items": [["images": ["hero": ["light": oversized]]]]]),
+            ("catalog-image-dark", ["catalog_items": [["images": ["hero": ["dark": oversized]]]]]),
             ("transaction-meta", ["transaction_data": ["metadata": ["note": oversized]]]),
             ("transaction-address", ["transaction_data": ["shipping_address": ["address1": oversized]]])
         ]

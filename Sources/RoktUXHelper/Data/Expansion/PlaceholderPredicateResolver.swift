@@ -66,6 +66,7 @@ final class PlaceholderPredicateResolver {
             }
 
             if let stringValue = extracted as? String {
+                guard stringValue.utf8.count <= SelectDecodeLimits.maxPlaceholderValueLength else { return nil }
                 return Decimal(string: stringValue)
             }
 
@@ -93,8 +94,37 @@ final class PlaceholderPredicateResolver {
 
     func resolveTextLength(placeholder: String,
                            context: PlaceholderResolutionContext) -> Int? {
-        guard let rawValue = resolveString(placeholder: placeholder, context: context) else { return nil }
+        guard let rawValue = resolveString(placeholder: placeholder, context: context),
+              rawValue.utf8.count <= SelectDecodeLimits.maxImageDataURILength
+        else { return nil }
         return rawValue.count
+    }
+
+    func compareTextLength(placeholder: String,
+                           context: PlaceholderResolutionContext,
+                           against expectedLength: Int) -> ComparisonResult? {
+        guard let rawValue = resolveString(placeholder: placeholder, context: context) else { return nil }
+        let utf8Count = rawValue.utf8.count
+        guard utf8Count <= SelectDecodeLimits.maxImageDataURILength else { return nil }
+        if expectedLength < 0 {
+            return .orderedDescending
+        }
+        if expectedLength == 0 {
+            return rawValue.isEmpty ? .orderedSame : .orderedDescending
+        }
+        if utf8Count < expectedLength {
+            return .orderedAscending
+        }
+        var count = 0
+        var index = rawValue.startIndex
+        while index < rawValue.endIndex {
+            count += 1
+            if count > expectedLength {
+                return .orderedDescending
+            }
+            index = rawValue.index(after: index)
+        }
+        return count < expectedLength ? .orderedAscending : .orderedSame
     }
 
     private func extract(placeholder: String,

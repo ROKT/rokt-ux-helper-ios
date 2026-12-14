@@ -190,6 +190,10 @@ enum SelectDecodeLimits {
     }
     /// UTF-8 bytes in a placeholder string value decoded from creative, catalog item, or transaction data.
     static let maxPlaceholderValueLength = 65_536
+    /// Maximum encoded payload bytes for an inline `data:image/` URI, matching `Base64Image.maxBase64PayloadBytes`.
+    static let maxImageDataURIPayloadBytes = 1_048_576
+    /// Maximum total UTF-8 bytes for an inline `data:image/` URI including header and surrounding whitespace.
+    static let maxImageDataURILength = maxImageDataURIPayloadBytes + maxPlaceholderValueLength
 
     /// Tests can lower the limit to exercise the same decoder with small catalogs.
     static func dropdownOptionWorkLimit(from decoder: Decoder) -> Int {
@@ -332,6 +336,81 @@ enum SelectDecodeLimits {
         }
         return values
     }
+
+    static func validateImageURLValue(_ value: String?) throws -> String? {
+        guard let value else { return nil }
+        let byteCount = value.utf8.count
+        if byteCount <= maxPlaceholderValueLength {
+            return value
+        }
+        guard let start = boundedFirstNonWhitespaceIndex(in: value, maxBytes: maxPlaceholderValueLength) else {
+            throw Exceeded.placeholderValue
+        }
+        let trimmedStart = value[start...]
+        guard let prefixRange = trimmedStart.range(
+            of: "data:image/",
+            options: [.anchored, .caseInsensitive]
+        ) else {
+            throw Exceeded.placeholderValue
+        }
+        // Oversized or malformed inline `data:image/` URIs drop only this image field so a single
+        // oversized variant (for example a dark-mode image in light mode) does not drop the placement.
+        guard byteCount <= maxImageDataURILength,
+              let end = value.unicodeScalars.lastIndex(where: { !$0.properties.isWhitespace })
+        else {
+            return nil
+        }
+        let endExclusive = value.unicodeScalars.index(after: end)
+        let trimmed = value[start..<endExclusive]
+        return isValidInLimitImageDataURI(trimmed, afterPrefix: prefixRange.upperBound) ? value : nil
+    }
+
+    private static func boundedFirstNonWhitespaceIndex(in value: String, maxBytes: Int) -> String.Index? {
+        let scalars = value.unicodeScalars
+        var index = scalars.startIndex
+        var scannedBytes = 0
+        while index < scalars.endIndex {
+            let scalar = scalars[index]
+            if !scalar.properties.isWhitespace {
+                return index
+            }
+            scannedBytes += scalar.utf8.count
+            if scannedBytes > maxBytes {
+                return nil
+            }
+            index = scalars.index(after: index)
+        }
+        return nil
+    }
+
+    private static func isValidInLimitImageDataURI(
+        _ trimmed: Substring,
+        afterPrefix prefixEnd: Substring.Index
+    ) -> Bool {
+        guard let commaRange = trimmed.range(of: ",", range: prefixEnd..<trimmed.endIndex) else {
+            return false
+        }
+        let header = trimmed[prefixEnd..<commaRange.lowerBound]
+        let payload = trimmed[commaRange.upperBound...]
+        if header.range(of: ";base64", options: .caseInsensitive) != nil {
+            guard let base64Range = header.range(
+                of: ";base64",
+                options: [.anchored, .backwards, .caseInsensitive]
+            ),
+                  base64Range.lowerBound > header.startIndex
+            else {
+                return false
+            }
+            guard let payloadStart = payload.unicodeScalars.firstIndex(where: { !$0.properties.isWhitespace }) else {
+                return false
+            }
+            let trimmedPayload = payload[payloadStart...]
+            return trimmedPayload.utf8.count <= maxImageDataURIPayloadBytes
+        }
+        let subtype = header.prefix { $0 != ";" }
+        guard !subtype.isEmpty else { return false }
+        return !payload.isEmpty && payload.utf8.count <= maxImageDataURIPayloadBytes
+    }
 }
 
 extension KeyedDecodingContainer {
@@ -341,6 +420,10 @@ extension KeyedDecodingContainer {
 
     func decodeBoundedPlaceholderDictionaryIfPresent(forKey key: Key) throws -> [String: String]? {
         try SelectDecodeLimits.validatePlaceholderValues(try decodeIfPresent([String: String].self, forKey: key))
+    }
+
+    func decodeBoundedImageURLIfPresent(forKey key: Key) throws -> String? {
+        try SelectDecodeLimits.validateImageURLValue(try decodeIfPresent(String.self, forKey: key))
     }
 }
 
@@ -629,8 +712,8 @@ struct SelectImage: Decodable, Equatable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        light = try container.decodeIfPresent(String.self, forKey: .light)
-        dark = try container.decodeIfPresent(String.self, forKey: .dark)
+        light = try container.decodeBoundedImageURLIfPresent(forKey: .light)
+        dark = try container.decodeBoundedImageURLIfPresent(forKey: .dark)
         alt = try container.decodeBoundedPlaceholderIfPresent(forKey: .alt)
         title = try container.decodeBoundedPlaceholderIfPresent(forKey: .title)
     }

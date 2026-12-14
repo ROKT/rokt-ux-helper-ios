@@ -99,4 +99,104 @@ final class PlaceholderPredicateResolverTests: XCTestCase {
 
         XCTAssertEqual(resolved, "")
     }
+
+    func test_resolveDecimal_skipsStringsOverMaxPlaceholderValueLength() {
+        // Leading zeros keep the value representable as Decimal(1), proving the length guard rejected it.
+        let oversizedDigits = String(repeating: "0", count: SelectDecodeLimits.maxPlaceholderValueLength) + "1"
+        let images: [String: CreativeImage] = [
+            "hero": CreativeImage(light: oversizedDigits, dark: nil, alt: nil, title: nil)
+        ]
+        let catalogItem = CatalogItem.mock(catalogItemId: "item1", images: images)
+        let context = PlaceholderResolutionContext(offers: [],
+                                                   currentOfferIndex: 0,
+                                                   activeCatalogItem: catalogItem)
+
+        let resolved = sut.resolveDecimal(
+            placeholder: "%^DATA.catalogItem.images.hero.light^%",
+            context: context
+        )
+
+        XCTAssertNil(resolved)
+    }
+
+    func test_resolveTextLength_preservesAcceptedInlineImagesAndRejectsOverImageLimit() {
+        let inlineImageURI = "data:image/png;base64," + String(
+            repeating: "A",
+            count: SelectDecodeLimits.maxPlaceholderValueLength + 1_024
+        )
+        let oversizedURI = "data:image/png;base64," + String(
+            repeating: "A",
+            count: SelectDecodeLimits.maxImageDataURILength
+        )
+        let images: [String: CreativeImage] = [
+            "hero": CreativeImage(light: inlineImageURI, dark: oversizedURI, alt: nil, title: nil)
+        ]
+        let catalogItem = CatalogItem.mock(catalogItemId: "item1", images: images)
+        let context = PlaceholderResolutionContext(offers: [],
+                                                   currentOfferIndex: 0,
+                                                   activeCatalogItem: catalogItem)
+
+        let resolvedAccepted = sut.resolveTextLength(
+            placeholder: "%^DATA.catalogItem.images.hero.light^%",
+            context: context
+        )
+        let resolvedOversized = sut.resolveTextLength(
+            placeholder: "%^DATA.catalogItem.images.hero.dark^%",
+            context: context
+        )
+
+        XCTAssertEqual(resolvedAccepted, inlineImageURI.count)
+        XCTAssertNil(resolvedOversized)
+    }
+
+    func test_compareTextLength_preservesCharacterSemanticsForMultibyteInlineImages() {
+        let multibyteInlineURI = "data:image/svg+xml," + String(
+            repeating: "é",
+            count: 40_000
+        )
+        let oversizedURI = "data:image/png;base64," + String(
+            repeating: "A",
+            count: SelectDecodeLimits.maxImageDataURILength
+        )
+        let images: [String: CreativeImage] = [
+            "hero": CreativeImage(light: multibyteInlineURI, dark: oversizedURI, alt: nil, title: nil)
+        ]
+        let catalogItem = CatalogItem.mock(catalogItemId: "item1", images: images)
+        let context = PlaceholderResolutionContext(offers: [],
+                                                   currentOfferIndex: 0,
+                                                   activeCatalogItem: catalogItem)
+
+        XCTAssertGreaterThan(multibyteInlineURI.utf8.count, SelectDecodeLimits.maxPlaceholderValueLength)
+        XCTAssertEqual(
+            sut.compareTextLength(
+                placeholder: "%^DATA.catalogItem.images.hero.light^%",
+                context: context,
+                against: 0
+            ),
+            .orderedDescending
+        )
+        XCTAssertEqual(
+            sut.compareTextLength(
+                placeholder: "%^DATA.catalogItem.images.hero.light^%",
+                context: context,
+                against: 50_000
+            ),
+            .orderedAscending
+        )
+        XCTAssertEqual(
+            sut.compareTextLength(
+                placeholder: "%^DATA.catalogItem.images.hero.light^%",
+                context: context,
+                against: multibyteInlineURI.count
+            ),
+            .orderedSame
+        )
+        XCTAssertNil(
+            sut.compareTextLength(
+                placeholder: "%^DATA.catalogItem.images.hero.dark^%",
+                context: context,
+                against: 0
+            )
+        )
+    }
 }

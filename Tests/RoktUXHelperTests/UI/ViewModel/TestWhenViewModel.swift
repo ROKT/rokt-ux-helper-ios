@@ -1186,6 +1186,46 @@ final class TestWhenViewModel: XCTestCase {
         XCTAssertFalse(shouldApply)
     }
 
+    func test_shouldApply_textLengthPredicates_withAcceptedInlineImageOverPlaceholderLimit() {
+        let inlineImageURI = "data:image/png;base64," + String(
+            repeating: "A",
+            count: SelectDecodeLimits.maxPlaceholderValueLength + 1_024
+        )
+        let multibyteSVGURI = "data:image/svg+xml," + String(
+            repeating: "é",
+            count: 40_000
+        )
+        let aboveZeroPredicate = WhenPredicate.placeholder(
+            .textLength(.init(condition: .isAbove, input: "%^DATA.catalogItem.images.hero.light^%", value: "0"))
+        )
+        let belowCutoffPredicate = WhenPredicate.placeholder(
+            .textLength(.init(condition: .isBelow, input: "%^DATA.catalogItem.images.hero.dark^%", value: "50000"))
+        )
+        let presentState = LayoutState()
+        let presentItem = CatalogItem.mock(
+            catalogItemId: "item1",
+            images: ["hero": CreativeImage(light: inlineImageURI, dark: multibyteSVGURI, alt: nil, title: nil)]
+        )
+        let absentState = LayoutState()
+        let absentItem = CatalogItem.mock(
+            catalogItemId: "item1",
+            images: ["hero": CreativeImage(light: nil, dark: nil, alt: nil, title: nil)]
+        )
+        let presentVM = get_when_view_model(
+            predicates: [aboveZeroPredicate, belowCutoffPredicate],
+            layoutState: presentState,
+            catalogItem: presentItem
+        )
+        let absentVM = get_when_view_model(
+            predicates: [aboveZeroPredicate],
+            layoutState: absentState,
+            catalogItem: absentItem
+        )
+
+        XCTAssertTrue(presentVM.shouldApply(get_mock_uistate()))
+        XCTAssertFalse(absentVM.shouldApply(get_mock_uistate()))
+    }
+
     // MARK: Empty
 
     // Test empty

@@ -3,6 +3,12 @@ import DcuiSchema
 import SwiftUI
 import Combine
 
+private enum CachedTextLength {
+    case unavailable
+    case exact(Int)
+    case atLeast(Int)
+}
+
 @available(iOS 13.0, *)
 final class PlaceholderPredicateCache {
     static let maxMemoizedStringBytes = 65_536
@@ -429,7 +435,7 @@ extension PredicateHandling {
         let resolver = placeholderResolver
         var resolvedStrings: [String: String?] = [:]
         var resolvedStringBytes = 0
-        var resolvedLengths: [String: Int?] = [:]
+        var resolvedLengths: [String: CachedTextLength] = [:]
         var resolvedDecimals: [String: Decimal?] = [:]
 
         func resolveString(_ key: String) -> String? {
@@ -443,16 +449,69 @@ extension PredicateHandling {
             return value
         }
 
-        func resolveTextLength(_ key: String) -> Int? {
-            if let cached = resolvedLengths[key] { return cached }
-            let length: Int?
-            if let cachedString = resolvedStrings[key] {
-                length = cachedString?.count
-            } else {
-                length = resolver.resolveTextLength(placeholder: key, context: context)
+        func compare(_ lhs: Int, _ rhs: Int) -> ComparisonResult {
+            if lhs < rhs { return .orderedAscending }
+            if lhs > rhs { return .orderedDescending }
+            return .orderedSame
+        }
+
+        func compareTextLength(_ key: String, against expectedInt: Int) -> ComparisonResult? {
+            if let cached = resolvedLengths[key] {
+                switch cached {
+                case .unavailable:
+                    return nil
+                case .exact(let length):
+                    return compare(length, expectedInt)
+                case .atLeast(let lowerBound) where expectedInt < lowerBound:
+                    return .orderedDescending
+                case .atLeast:
+                    break
+                }
             }
-            resolvedLengths[key] = length
-            return length
+
+            if let cachedString = resolvedStrings[key] {
+                guard let rawValue = cachedString else {
+                    resolvedLengths[key] = .unavailable
+                    return nil
+                }
+                let length = rawValue.count
+                resolvedLengths[key] = .exact(length)
+                return compare(length, expectedInt)
+            }
+
+            guard let rawValue = resolver.resolveString(placeholder: key, context: context) else {
+                resolvedLengths[key] = .unavailable
+                return nil
+            }
+            let utf8Count = rawValue.utf8.count
+            guard utf8Count <= SelectDecodeLimits.maxImageDataURILength else {
+                resolvedLengths[key] = .unavailable
+                return nil
+            }
+            if utf8Count <= SelectDecodeLimits.maxPlaceholderValueLength {
+                let length = rawValue.count
+                resolvedLengths[key] = .exact(length)
+                return compare(length, expectedInt)
+            }
+            if expectedInt <= 0 {
+                resolvedLengths[key] = .atLeast(1)
+                return .orderedDescending
+            }
+            if utf8Count < expectedInt {
+                return .orderedAscending
+            }
+            var count = 0
+            var index = rawValue.startIndex
+            while index < rawValue.endIndex {
+                count += 1
+                if count > expectedInt {
+                    resolvedLengths[key] = .atLeast(expectedInt + 1)
+                    return .orderedDescending
+                }
+                index = rawValue.index(after: index)
+            }
+            resolvedLengths[key] = .exact(count)
+            return compare(count, expectedInt)
         }
 
         func resolveDecimal(_ key: String) -> Decimal? {
@@ -486,17 +545,17 @@ extension PredicateHandling {
                     isMatch = resolved == nil || resolved!.isEmpty
                 }
             case .textLength(let lengthPredicate):
-                if let resolvedLength = resolveTextLength(lengthPredicate.input),
-                   let expectedInt = resolveInt(lengthPredicate.value) ?? Int(lengthPredicate.value) {
+                if let expectedInt = resolveInt(lengthPredicate.value) ?? Int(lengthPredicate.value),
+                   let comparison = compareTextLength(lengthPredicate.input, against: expectedInt) {
                     switch lengthPredicate.condition {
                     case .is:
-                        isMatch = resolvedLength == expectedInt
+                        isMatch = comparison == .orderedSame
                     case .isNot:
-                        isMatch = resolvedLength != expectedInt
+                        isMatch = comparison != .orderedSame
                     case .isAbove:
-                        isMatch = resolvedLength > expectedInt
+                        isMatch = comparison == .orderedDescending
                     case .isBelow:
-                        isMatch = resolvedLength < expectedInt
+                        isMatch = comparison == .orderedAscending
                     }
                 } else {
                     isMatch = false
