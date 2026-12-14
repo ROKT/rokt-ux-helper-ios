@@ -1313,6 +1313,223 @@ final class TestAsyncImageView: XCTestCase {
         XCTAssertEqual(session.pendingTransferCount(), 0)
     }
 
+    func test_remoteImageSession_slowDripTransferTimesOutAndUnblocksQueuedOrigin() async throws {
+        XCTAssertGreaterThan(
+            RemoteImageLimits.transferTotalTimeoutSeconds,
+            RemoteImageLimits.transferStallTimeoutSeconds
+        )
+
+        let slowA = try XCTUnwrap(URL(string: "https://slowdrip.example.test/a.png"))
+        let slowB = try XCTUnwrap(URL(string: "https://slowdrip.example.test/b.png"))
+        let fastURL = try XCTUnwrap(URL(string: "https://fast.example.test/c.png"))
+        let fastPayload = Data([9, 8, 7, 6])
+
+        let twoSlowStarted = expectation(description: "Two slow-drip transfers occupied both slots")
+        twoSlowStarted.expectedFulfillmentCount = 2
+
+        final class DripState: @unchecked Sendable {
+            private let lock = NSLock()
+            private var isCancelled = false
+            private var timers: [DispatchSourceTimer] = []
+            private var counts: [URL: Int] = [:]
+
+            func addTimer(_ timer: DispatchSourceTimer) {
+                lock.lock()
+                let cancelled = isCancelled
+                if !cancelled {
+                    timers.append(timer)
+                }
+                lock.unlock()
+                if cancelled {
+                    timer.cancel()
+                }
+            }
+
+            func recordChunk(for url: URL) {
+                lock.lock()
+                counts[url, default: 0] += 1
+                lock.unlock()
+            }
+
+            func chunkCount(for url: URL) -> Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return counts[url, default: 0]
+            }
+
+            func cancelAll() {
+                lock.lock()
+                isCancelled = true
+                let activeTimers = timers
+                timers.removeAll()
+                lock.unlock()
+                for timer in activeTimers {
+                    timer.cancel()
+                }
+            }
+        }
+
+        let dripState = DripState()
+
+        let initialChunk = Data(repeating: 0x01, count: 1_024)
+        let dripChunk = Data(repeating: 0x02, count: 1_024)
+
+        GatedURLProtocol.configure { url, proto in
+            guard let gated = proto as? GatedURLProtocol else { return }
+            if url == slowA || url == slowB {
+                gated.send(headers: ["Content-Type": "image/png"], chunks: [initialChunk], finish: false)
+                let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
+                timer.schedule(deadline: .now() + 0.08, repeating: 0.08)
+                timer.setEventHandler { [weak gated] in
+                    guard let gated, !GatedURLProtocol.wasStopped(url) else {
+                        timer.cancel()
+                        return
+                    }
+                    dripState.recordChunk(for: url)
+                    gated.sendChunk(dripChunk, finish: false)
+                }
+                dripState.addTimer(timer)
+                timer.resume()
+                twoSlowStarted.fulfill()
+            } else if url == fastURL {
+                gated.send(headers: ["Content-Type": "image/png"], chunks: [fastPayload], finish: true)
+            }
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [GatedURLProtocol.self]
+        let session = RemoteImageSession(
+            configuration: config,
+            maxConcurrentTransfers: 2,
+            maxPendingTransfers: 4,
+            maxAggregateBytes: 131_072,
+            stallTimeout: 0.3,
+            totalTimeout: 0.75
+        )
+        defer {
+            dripState.cancelAll()
+            session.invalidate()
+            GatedURLProtocol.reset()
+        }
+
+        let startUptime = DispatchTime.now().uptimeNanoseconds
+        let taskA = Task<Result<Data, Error>, Never> {
+            do {
+                return .success(try await session.fetch(url: slowA, maxBytes: 65_536))
+            } catch {
+                return .failure(error)
+            }
+        }
+        let taskB = Task<Result<Data, Error>, Never> {
+            do {
+                return .success(try await session.fetch(url: slowB, maxBytes: 65_536))
+            } catch {
+                return .failure(error)
+            }
+        }
+        await fulfillment(of: [twoSlowStarted], timeout: 5)
+
+        let fastTask = Task { try await session.fetch(url: fastURL, maxBytes: 65_536) }
+        let queuedDeadline = Date().addingTimeInterval(2)
+        while session.pendingTransferCount() < 1 && Date() < queuedDeadline {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        XCTAssertEqual(session.pendingTransferCount(), 1)
+
+        let fastData = try await fastTask.value
+        XCTAssertEqual(fastData, fastPayload)
+
+        for result in await [taskA.value, taskB.value] {
+            switch result {
+            case .success:
+                XCTFail("Expected slow-drip transfer to time out")
+            case .failure(let error):
+                XCTAssertEqual((error as? URLError)?.code, .timedOut)
+            }
+        }
+
+        let elapsedNanoseconds = DispatchTime.now().uptimeNanoseconds - startUptime
+        XCTAssertGreaterThanOrEqual(
+            elapsedNanoseconds,
+            500_000_000,
+            "Expected slow-drip transfers to outlast stallTimeout before hitting totalTimeout"
+        )
+        XCTAssertLessThan(
+            elapsedNanoseconds,
+            4_000_000_000,
+            "Expected slow-drip transfers to end near totalTimeout"
+        )
+
+        XCTAssertGreaterThanOrEqual(
+            dripState.chunkCount(for: slowA),
+            2,
+            "Expected slow-drip chunks to keep resetting stall timer on slowA"
+        )
+        XCTAssertGreaterThanOrEqual(
+            dripState.chunkCount(for: slowB),
+            2,
+            "Expected slow-drip chunks to keep resetting stall timer on slowB"
+        )
+        XCTAssertEqual(session.activeTransferCount(), 0)
+        XCTAssertEqual(session.pendingTransferCount(), 0)
+        XCTAssertEqual(session.activeByteCount(), 0)
+    }
+
+    func test_remoteImageSession_totalTimeoutFiresWithStallTimerDisabled() async throws {
+        let slowURL = try XCTUnwrap(URL(string: "https://totalonly.example.test/a.png"))
+        let started = expectation(description: "Transfer started")
+        let initialChunk = Data(repeating: 0x01, count: 1_024)
+
+        GatedURLProtocol.configure { url, proto in
+            guard url == slowURL, let gated = proto as? GatedURLProtocol else { return }
+            gated.send(headers: ["Content-Type": "image/png"], chunks: [initialChunk], finish: false)
+            started.fulfill()
+        }
+
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [GatedURLProtocol.self]
+        let session = RemoteImageSession(
+            configuration: config,
+            maxConcurrentTransfers: 1,
+            maxPendingTransfers: 0,
+            maxAggregateBytes: 65_536,
+            stallTimeout: 0,
+            totalTimeout: 0.3
+        )
+        defer {
+            session.invalidate()
+            GatedURLProtocol.reset()
+        }
+
+        let finished = expectation(description: "Total timeout ended transfer")
+        let startUptime = DispatchTime.now().uptimeNanoseconds
+        let task = Task<Result<Data, Error>, Never> {
+            defer { finished.fulfill() }
+            do {
+                return .success(try await session.fetch(url: slowURL, maxBytes: 65_536))
+            } catch {
+                return .failure(error)
+            }
+        }
+
+        await fulfillment(of: [started], timeout: 5)
+        await fulfillment(of: [finished], timeout: 3)
+
+        switch await task.value {
+        case .success:
+            XCTFail("Expected transfer to fail with total timeout")
+        case .failure(let error):
+            XCTAssertEqual((error as? URLError)?.code, .timedOut)
+        }
+
+        let elapsedNanoseconds = DispatchTime.now().uptimeNanoseconds - startUptime
+        XCTAssertGreaterThanOrEqual(elapsedNanoseconds, 200_000_000)
+        XCTAssertLessThan(elapsedNanoseconds, 3_000_000_000)
+        XCTAssertEqual(session.activeTransferCount(), 0)
+        XCTAssertEqual(session.pendingTransferCount(), 0)
+        XCTAssertEqual(session.activeByteCount(), 0)
+    }
+
     @MainActor
     func test_boundedRemoteAsyncImage_recoversAfterQueueSaturationWithoutMarkingInvalid() async throws {
         let png = try makeRemoteTestPNG(width: 8, height: 8)

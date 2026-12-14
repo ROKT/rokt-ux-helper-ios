@@ -21,18 +21,21 @@ displaying a downloaded image:
   them through App Transport Security exceptions).
 - **Download size:** 10 MiB maximum per response.
 - **Redirects:** 5 redirects maximum.
+- **Total transfer duration:** 120 seconds maximum per download from transfer start
+  (non-resetting deadline, even when response chunks continue arriving within the idle
+  stall timeout).
 - **Decoded image area:** 16,777,216 pixels maximum (`4096 x 4096` equivalent total area).
 
-Images that violate these limits are not rendered, and standalone image components
-collapse.
+Images that violate these limits fail to load, are not rendered, and standalone image
+components collapse.
 
 ### Migration options
 
 - Serve remote images and any redirect targets over `https://` within the 10 MiB download
-  size, 5-redirect, and 16,777,216-pixel area limits.
+  size, 5-redirect, 120-second total transfer duration, and 16,777,216-pixel area limits.
 - Or configure a host image loader via `RoktUXConfig.Builder().imageLoader(_:)` with a
-  custom `RoktUXImageLoader` implementation if your app requires different transport or
-  sizing behavior.
+  custom `RoktUXImageLoader` implementation if your app requires different transport,
+  sizing, or longer transfer duration behavior.
 
 ```swift
 let config = RoktUXConfig.Builder()

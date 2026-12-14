@@ -15,6 +15,7 @@ enum RemoteImageLimits {
     static let maxDecodedCacheBytes = 64 * 1024 * 1024 // 64 MiB
     static let maxRedirects = 5
     static let transferStallTimeoutSeconds: TimeInterval = 60
+    static let transferTotalTimeoutSeconds: TimeInterval = 120
     static let queueRetryInitialDelayNanoseconds: UInt64 = 50_000_000
     static let queueRetryMaxDelayNanoseconds: UInt64 = 250_000_000
 }
@@ -302,6 +303,7 @@ final class RemoteImageSession: NSObject, URLSessionDataDelegate, @unchecked Sen
     static let shared: RemoteImageSession = {
         let configuration = URLSessionConfiguration.default
         configuration.timeoutIntervalForRequest = RemoteImageLimits.transferStallTimeoutSeconds
+        configuration.timeoutIntervalForResource = RemoteImageLimits.transferTotalTimeoutSeconds
         return RemoteImageSession(configuration: configuration)
     }()
 
@@ -325,6 +327,7 @@ final class RemoteImageSession: NSObject, URLSessionDataDelegate, @unchecked Sen
         var task: URLSessionDataTask?
         var stallTimer: DispatchSourceTimer?
         var stallDeadlineUptime: UInt64 = 0
+        var totalTimer: DispatchSourceTimer?
         var waiters: [UUID: CheckedContinuation<RemoteImageResponse, Error>] = [:]
 
         init(key: TransferKey) {
@@ -338,6 +341,7 @@ final class RemoteImageSession: NSObject, URLSessionDataDelegate, @unchecked Sen
     private let maxPendingTransfers: Int
     private let maxAggregateBytes: Int
     private let stallTimeout: TimeInterval
+    private let totalTimeout: TimeInterval
     private let queue: OperationQueue = {
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
@@ -357,7 +361,8 @@ final class RemoteImageSession: NSObject, URLSessionDataDelegate, @unchecked Sen
         maxConcurrentTransfers: Int = RemoteImageLimits.maxConcurrentTransfers,
         maxPendingTransfers: Int = RemoteImageLimits.maxPendingTransfers,
         maxAggregateBytes: Int = RemoteImageLimits.maxAggregateDownloadBytes,
-        stallTimeout: TimeInterval = RemoteImageLimits.transferStallTimeoutSeconds
+        stallTimeout: TimeInterval = RemoteImageLimits.transferStallTimeoutSeconds,
+        totalTimeout: TimeInterval = RemoteImageLimits.transferTotalTimeoutSeconds
     ) {
         self.configuration = configuration
         self.singleUse = singleUse
@@ -365,6 +370,7 @@ final class RemoteImageSession: NSObject, URLSessionDataDelegate, @unchecked Sen
         self.maxPendingTransfers = max(0, maxPendingTransfers)
         self.maxAggregateBytes = max(1, maxAggregateBytes)
         self.stallTimeout = max(0, stallTimeout)
+        self.totalTimeout = max(0, totalTimeout)
     }
 
     func activeTransferCount() -> Int {
@@ -410,6 +416,8 @@ final class RemoteImageSession: NSObject, URLSessionDataDelegate, @unchecked Sen
             for transfer in self.transfers.values {
                 transfer.stallTimer?.cancel()
                 transfer.stallTimer = nil
+                transfer.totalTimer?.cancel()
+                transfer.totalTimer = nil
             }
             let pending = self.pendingTransfers
             self.pendingTransfers.removeAll()
@@ -491,6 +499,7 @@ final class RemoteImageSession: NSObject, URLSessionDataDelegate, @unchecked Sen
         transfer.task = task
         transfers[task.taskIdentifier] = transfer
         armStallTimer(for: transfer, task: task)
+        armTotalTimer(for: transfer, task: task)
         task.resume()
         if singleUse {
             session.finishTasksAndInvalidate()
@@ -524,6 +533,27 @@ final class RemoteImageSession: NSObject, URLSessionDataDelegate, @unchecked Sen
         timer.resume()
     }
 
+    private func armTotalTimer(for transfer: Transfer, task: URLSessionTask) {
+        guard totalTimeout > 0, transfer.totalTimer == nil else { return }
+        let taskIdentifier = task.taskIdentifier
+        let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
+        timer.schedule(deadline: .now() + totalTimeout)
+        timer.setEventHandler { [weak self, weak transfer] in
+            guard let self else { return }
+            self.queue.addOperation {
+                guard !self.isInvalidated,
+                      let transfer,
+                      self.transfers[taskIdentifier] === transfer,
+                      let activeTask = transfer.task
+                else { return }
+                activeTask.cancel()
+                self.finish(activeTask, with: .failure(URLError(.timedOut)))
+            }
+        }
+        transfer.totalTimer = timer
+        timer.resume()
+    }
+
     private func drainQueue() {
         guard !isInvalidated else { return }
         while transfers.count < maxConcurrentTransfers, !pendingTransfers.isEmpty {
@@ -542,6 +572,8 @@ final class RemoteImageSession: NSObject, URLSessionDataDelegate, @unchecked Sen
         guard let transfer = transfers.removeValue(forKey: task.taskIdentifier) else { return }
         transfer.stallTimer?.cancel()
         transfer.stallTimer = nil
+        transfer.totalTimer?.cancel()
+        transfer.totalTimer = nil
         if transfersByKey[transfer.key] === transfer {
             transfersByKey.removeValue(forKey: transfer.key)
         }
