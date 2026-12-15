@@ -9,6 +9,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.0] - 2026-12-15
+
+### Breaking Changes
+
+- Bound remote image download size and pixel dimensions
+
+### Added
+
+- Expose the released version as RoktUX.version
+
+### Fixed
+
+- Share the offer's dropdown selection with a placement-level dropdown
+- Bound expanded layout nodes during selection decoding
+- Bound iOS auto-advance timing
+- Avoid retaining unused gallery offer data
+- Stop percentage widths regrowing wrap-content rows
+- Bound expanded layout text payload size
+- Bound DataImage image key length and matching work
+- Validate rich-text link URL schemes
+- Bound catalog item group decode and cache template scopes
+- Bound progress indicator resolved text against placement budget
+- Bound placeholder decode, slicing, and parsing work
+- Clip embedded layouts to host slot bounds
+- Bound aggregate remote image transfers and decoded cache
+- Budget when predicates and cache placeholder evaluation
+- Cap total remote image transfer duration
+- Prevent percentage-height feedback loop in stretched and max-height columns
+- Materialize bounded string in slicePrefix
+- Bound image light/dark lengths and predicate work
+- Restrict placeholder string coercion to scalar values
+- Use UTF-8 views for inline image data-URI header checks
+
+### Changed
+
+- Document percentage-width sizing in wrapping rows
+- Remove agent instruction files
+
 ## [2.2.1] - 2026-12-10
 
 ### Fixed
@@ -595,7 +633,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Initial implementation of UX Helper
 
-[unreleased]: https://github.com/ROKT/rokt-ux-helper-ios/compare/2.2.1...HEAD
+[unreleased]: https://github.com/ROKT/rokt-ux-helper-ios/compare/2.3.0...HEAD
+[2.3.0]: https://github.com/ROKT/rokt-ux-helper-ios/compare/2.2.1...2.3.0
 [2.2.1]: https://github.com/ROKT/rokt-ux-helper-ios/compare/2.2.0...2.2.1
 [2.2.0]: https://github.com/ROKT/rokt-ux-helper-ios/compare/2.1.6...2.2.0
 [2.1.6]: https://github.com/ROKT/rokt-ux-helper-ios/compare/2.1.5...2.1.6
