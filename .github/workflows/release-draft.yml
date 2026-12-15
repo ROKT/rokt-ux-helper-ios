@@ -64,17 +64,10 @@ jobs:
           current_version: ${{ steps.version-file.outputs.release-version }}
           level: ${{ github.event.inputs.bump-type || 'patch' }}
 
-      - name: Save validated version to file
+      - name: Write the version to VERSION, the podspec and RoktUX.version
         env:
           NEW_VERSION: ${{ steps.bump-version.outputs.new_version }}
-        run: |
-          echo "$NEW_VERSION" > VERSION
-
-      - name: Update podspec version
-        env:
-          NEW_VERSION: ${{ steps.bump-version.outputs.new_version }}
-        run: |
-          sed -i "s/s\.version[[:space:]]*=[[:space:]]*'[0-9.]*'/s.version          = '${NEW_VERSION}'/" RoktUXHelper.podspec
+        run: scripts/bump-version.sh "$NEW_VERSION"
 
       - name: Generate changelog from git history
         id: changelog

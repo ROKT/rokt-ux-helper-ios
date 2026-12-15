@@ -4,8 +4,9 @@ Releases are prepared by the [Release – Draft](https://github.com/ROKT/rokt-ux
 workflow and published by the [Release – Publish](https://github.com/ROKT/rokt-ux-helper-ios/actions/workflows/release-publish.yml)
 workflow.
 
-The draft workflow updates `VERSION`, `RoktUXHelper.podspec`, and
-`CHANGELOG.md`, then opens a release PR. After that PR is reviewed, tested, and
+The draft workflow runs `scripts/bump-version.sh`, which updates `VERSION`,
+`RoktUXHelper.podspec` and `RoktUX.version`, then updates `CHANGELOG.md` and
+opens a release PR. After that PR is reviewed, tested, and
 merged, the publish workflow creates the GitHub release and tag used by Swift
 Package Manager. The podspec stays in the repository for existing integrations,
 but the workflow no longer publishes new versions to CocoaPods.
