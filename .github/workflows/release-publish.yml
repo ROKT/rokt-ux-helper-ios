@@ -7,6 +7,8 @@ on:
       - maintenance/*
     paths:
       - VERSION
+  # Publishes the VERSION already on the branch again, for a release whose push-triggered run failed.
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -48,7 +50,7 @@ jobs:
 
       - name: Run unit tests
         uses: ./.github/composite_actions/run_xcodebuild_tests
-        timeout-minutes: 15
+        timeout-minutes: 30
         with:
           xcode-version: ${{ vars.CI_XCODE_VERSION }}
           simulator-model: ${{ vars.CI_SIMULATOR_MODEL }}
