@@ -10,6 +10,7 @@ public struct RoktUXPageModel {
     var responseReceivedDate: Date = Date()
     let token: String
     let options: [SDKOption]?
+    var rejectedPlacements: [SelectDecodeLimits.Exceeded] = []
 }
 
 public struct LayoutPlugin {

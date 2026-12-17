@@ -27,4 +27,9 @@ public struct RoktUXParseResult {
     public let parseStart: Date
     /// The moment decoding of the experience response finished.
     public let parseEnd: Date
+    /// Descriptions of placements skipped during decoding for exceeding a size limit,
+    /// in response order. Empty when no placement was rejected.
+    public var rejectedPlacementDescriptions: [String] {
+        response.rejectedPlacements.map(\.description)
+    }
 }

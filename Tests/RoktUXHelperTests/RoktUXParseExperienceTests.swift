@@ -307,6 +307,89 @@ final class RoktUXParseExperienceTests: XCTestCase {
         // Generous timeout: the first layout render on a cold simulator can be slow.
         wait(for: [loaderInvoked], timeout: 30)
     }
+
+    func test_loadLayout_withPreParsedPageModel_reportsRejectedPlacements() throws {
+        let oversizedSlots = Array(repeating: "{}", count: SelectDecodeLimits.maxSlotCount + 1).joined(separator: ",")
+        let oversizedPlugin = #"{"plugin":{"id":"over-limit","config":{"slots":[\#(oversizedSlots)]}}}"#
+        let validPlugins = try pluginsFromEmbeddedFixture()
+        let trimmedValid = validPlugins.trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertTrue(trimmedValid.hasPrefix("[") && trimmedValid.hasSuffix("]"))
+        let innerValid = trimmedValid.dropFirst().dropLast()
+        let response = makeExperienceResponse(
+            sessionId: "pre-parsed-rejected-session",
+            pluginsJSON: "[\(oversizedPlugin),\(innerValid)]"
+        )
+
+        let parseResult = try XCTUnwrap(RoktUX.parseExperience(response))
+        XCTAssertEqual(parseResult.rejectedPlacementDescriptions, ["more than 128 slots"])
+        let pageModel = try XCTUnwrap(parseResult.pageModel)
+        XCTAssertEqual(pageModel.rejectedPlacements, [.slots])
+
+        let sut = RoktUX()
+        let layoutLoader = MockLayoutLoader()
+        let diagnosticExpectation = expectation(description: "rejected placement diagnostic emitted")
+        var receivedStackTrace: String?
+        var receivedSeverity: String?
+        var receivedSessionId: String?
+
+        sut.loadLayout(
+            pageModel: pageModel,
+            defaultLayoutLoader: layoutLoader,
+            onEmbeddedSizeChange: { _, _ in },
+            onRoktUXEvent: { _ in },
+            onRoktPlatformEvent: { payload in
+                guard let events = payload["events"] as? [[String: Any]],
+                      let diagnostic = events.first(where: { $0["event_type"] as? String == "sdk_diagnostic" }),
+                      let data = diagnostic["data"] as? [String: String]
+                else { return }
+                receivedSessionId = diagnostic["session_id"] as? String
+                receivedStackTrace = data[kErrorStackTrace]
+                receivedSeverity = data[kErrorSeverity]
+                diagnosticExpectation.fulfill()
+            },
+            onPluginViewStateChange: { _ in }
+        )
+
+        wait(for: [diagnosticExpectation], timeout: 10)
+        XCTAssertEqual(receivedSessionId, "pre-parsed-rejected-session")
+        XCTAssertEqual(receivedStackTrace, "Skipped oversized placement: more than 128 slots")
+        XCTAssertEqual(receivedSeverity, Severity.warning.rawValue)
+    }
+
+    func test_reportRejectedPlacements_fromParseResult_reportsWhenPageModelIsNil() throws {
+        let oversizedSlots = Array(repeating: "{}", count: SelectDecodeLimits.maxSlotCount + 1).joined(separator: ",")
+        let oversizedPlugin = #"{"plugin":{"id":"over-limit","config":{"slots":[\#(oversizedSlots)]}}}"#
+        let response = makeExperienceResponse(
+            sessionId: "all-rejected-session",
+            pluginsJSON: "[\(oversizedPlugin)]"
+        )
+
+        let parseResult = try XCTUnwrap(RoktUX.parseExperience(response))
+        XCTAssertNil(parseResult.pageModel)
+        XCTAssertEqual(parseResult.rejectedPlacementDescriptions, ["more than 128 slots"])
+
+        let sut = RoktUX()
+        let diagnosticExpectation = expectation(description: "rejected placement diagnostic emitted for nil pageModel")
+        var receivedStackTrace: String?
+        var receivedSeverity: String?
+        var receivedSessionId: String?
+
+        sut.reportRejectedPlacements(from: parseResult) { payload in
+            guard let events = payload["events"] as? [[String: Any]],
+                  let diagnostic = events.first(where: { $0["event_type"] as? String == "sdk_diagnostic" }),
+                  let data = diagnostic["data"] as? [String: String]
+            else { return }
+            receivedSessionId = diagnostic["session_id"] as? String
+            receivedStackTrace = data[kErrorStackTrace]
+            receivedSeverity = data[kErrorSeverity]
+            diagnosticExpectation.fulfill()
+        }
+
+        wait(for: [diagnosticExpectation], timeout: 10)
+        XCTAssertEqual(receivedSessionId, "all-rejected-session")
+        XCTAssertEqual(receivedStackTrace, "Skipped oversized placement: more than 128 slots")
+        XCTAssertEqual(receivedSeverity, Severity.warning.rawValue)
+    }
 }
 
 private final class MockLayoutLoader: LayoutLoader {

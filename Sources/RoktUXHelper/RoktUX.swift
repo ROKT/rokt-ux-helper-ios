@@ -248,6 +248,10 @@ public class RoktUX: UXEventsDelegate {
         let processor = EventProcessor(integrationType: .sdk,
                                        onRoktPlatformEvent: onRoktPlatformEvent)
 
+        reportRejectedPlacements(pageModel.rejectedPlacements,
+                                 sessionId: pageModel.sessionId,
+                                 processor: processor)
+
         sendPageIntialEvents(
             pageModel: pageModel,
             startDate: startDate,
@@ -847,15 +851,54 @@ public class RoktUX: UXEventsDelegate {
         )
     }
 
-    /// Reports each placement the decoder skipped for exceeding a size limit, so a skip shows up in
-    /// diagnostics instead of looking like no placement was returned.
+    /// Reports any placements skipped during ``parseExperience(_:)`` for exceeding a size limit.
+    ///
+    /// ``loadLayout(startDate:pageModel:layoutPluginViewStates:defaultLayoutLoader:layoutLoaders:config:onEmbeddedSizeChange:onRoktUXEvent:onRoktPlatformEvent:onPluginViewStateChange:)``
+    /// reports these automatically when rendering a non-nil ``RoktUXParseResult/pageModel``.
+    /// Call this method when `pageModel` is `nil` and rejected-placement warnings should still
+    /// be forwarded to platform events.
+    public func reportRejectedPlacements(
+        from parseResult: RoktUXParseResult,
+        onRoktPlatformEvent: @escaping ([String: Any]) -> Void
+    ) {
+        guard !parseResult.response.rejectedPlacements.isEmpty else { return }
+        let processor = EventProcessor(integrationType: .sdk,
+                                       onRoktPlatformEvent: onRoktPlatformEvent)
+        reportRejectedPlacements(parseResult.response, processor: processor)
+    }
+
+    static let maxReportedRejectedPlacements = 5
+
+    /// Reports placements the decoder skipped for exceeding a size limit, bounded per response
+    /// so a response with many oversized placements cannot flood diagnostics.
     func reportRejectedPlacements(_ response: SelectResponse, processor: EventProcessing) {
-        for rejection in response.rejectedPlacements {
-            sendDiagnostics(sessionId: response.sessionId,
+        reportRejectedPlacements(response.rejectedPlacements, sessionId: response.sessionId, processor: processor)
+    }
+
+    func reportRejectedPlacements(
+        _ rejections: [SelectDecodeLimits.Exceeded],
+        sessionId: String,
+        processor: EventProcessing
+    ) {
+        guard !rejections.isEmpty else { return }
+        let limit = Self.maxReportedRejectedPlacements
+        let individualCount = rejections.count > limit ? max(limit - 1, 0) : rejections.count
+        for rejection in rejections.prefix(individualCount) {
+            sendDiagnostics(sessionId: sessionId,
                             code: kValidationErrorCode,
                             callStack: "Skipped oversized placement: \(rejection)",
                             severity: .warning,
                             processor: processor)
+        }
+        let omittedCount = rejections.count - individualCount
+        if omittedCount > 0 {
+            sendDiagnostics(
+                sessionId: sessionId,
+                code: kValidationErrorCode,
+                callStack: "Skipped \(omittedCount) additional oversized placements (\(rejections.count) total)",
+                severity: .warning,
+                processor: processor
+            )
         }
     }
 

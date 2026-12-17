@@ -27,6 +27,11 @@ public struct SelectResponse: Decodable {
     /// Why each skipped placement exceeded a size limit, in response order.
     var rejectedPlacements: [SelectDecodeLimits.Exceeded] { decodedPlugins?.rejections ?? [] }
 
+    /// Returns `true` when the response can produce a renderable page.
+    ///
+    /// Normally only the first placement decides renderability (the first-placement rule).
+    /// When a decode size limit — including catalog size — rejected the first placement,
+    /// fall back across the remaining placements so any surviving outer layout can render.
     var hasRenderablePlacement: Bool {
         guard let decodedPlugins else { return false }
         if decodedPlugins.rejectedFirstPlacement {
@@ -511,6 +516,14 @@ struct SelectPluginConfig: Decodable {
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         var budget = SelectDecodeLimits.schemaByteBudget(from: decoder)
+        let limit = SelectDecodeLimits.expandedLayoutCostLimit(from: decoder)
+        let dropdownWorkLimit = SelectDecodeLimits.dropdownOptionWorkLimit(from: decoder)
+        let outerSchema = try container.decodeIfPresent(String.self, forKey: .outerLayoutSchema)
+        try budget.charge(outerSchema?.utf8.count ?? 0)
+        let decodedOuter = try SelectSchemaParsing.decodeOuterLayout(outerSchema, limit: limit)
+        let rendersSlots = decodedOuter?.rendersSlots ?? false
+        let hasStaticOuterLayout = decodedOuter?.hasLayout == true && !rendersSlots
+        let checkSlotExpandedLimit = !hasStaticOuterLayout
         var decodedSlots: [SelectSlot] = []
         var slotExpansions: [LayoutExpansion] = []
         // Defaults `slots` to an empty list when the key is absent or null.
@@ -520,24 +533,32 @@ struct SelectPluginConfig: Decodable {
                 guard decodedSlots.count < SelectDecodeLimits.maxSlotCount else {
                     throw SelectDecodeLimits.Exceeded.slots
                 }
-                var slot = try SelectSlot(from: slotsContainer.superDecoder(), budget: &budget)
-                if let expansion = slot.layoutVariant?.layoutExpansion {
+                // Skip expanded budget enforcement for unused slots on a static outer layout
+                // that has no distribution to render them.
+                var slot = try SelectSlot(
+                    from: slotsContainer.superDecoder(),
+                    budget: &budget,
+                    checkExpandedLimit: checkSlotExpandedLimit
+                )
+                if rendersSlots, let expansion = slot.layoutVariant?.layoutExpansion {
                     slotExpansions.append(expansion)
-                    slot.layoutVariant?.layoutExpansion = nil
                 }
+                slot.layoutVariant?.layoutExpansion = nil
                 decodedSlots.append(slot)
             }
         }
         slots = decodedSlots
         instanceGuid = try container.decodeIfPresent(String.self, forKey: .instanceGuid)
         token = try container.decodeIfPresent(String.self, forKey: .token)
-        let outerSchema = try container.decodeIfPresent(String.self, forKey: .outerLayoutSchema)
-        try budget.charge(outerSchema?.utf8.count ?? 0)
-        let outer = try SelectSchemaParsing.decodeOuterLayoutSchema(
-            outerSchema, slots: decodedSlots, slotExpansions: slotExpansions,
-            limit: SelectDecodeLimits.expandedLayoutCostLimit(from: decoder),
-            dropdownWorkLimit: SelectDecodeLimits.dropdownOptionWorkLimit(from: decoder)
-        )
+        let outer = try decodedOuter.map {
+            try SelectSchemaParsing.finalizeOuterLayout(
+                $0,
+                slots: decodedSlots,
+                slotExpansions: slotExpansions,
+                limit: limit,
+                dropdownWorkLimit: dropdownWorkLimit
+            )
+        }
         outerLayoutSchema = outer?.schema
         expandedLayoutCost = outer?.cost ?? 0
         dropdownOptionWork = outer?.dropdownOptionWork ?? 0
@@ -563,14 +584,23 @@ struct SelectSlot: Decodable {
         try self.init(from: decoder, budget: &budget)
     }
 
-    init(from decoder: Decoder, budget: inout SelectDecodeLimits.SchemaByteBudget) throws {
+    init(
+        from decoder: Decoder,
+        budget: inout SelectDecodeLimits.SchemaByteBudget,
+        checkExpandedLimit: Bool = true
+    ) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         instanceGuid = try container.decodeIfPresent(String.self, forKey: .instanceGuid)
         // Decode the offer first: its catalog items and images decide how far the layout variant expands.
         offer = try container.decodeIfPresent(SelectOffer.self, forKey: .offer)
         if container.contains(.layoutVariant), !(try container.decodeNil(forKey: .layoutVariant)) {
             let layoutDecoder = try container.superDecoder(forKey: .layoutVariant)
-            layoutVariant = try SelectLayoutVariant(from: layoutDecoder, offer: offer, budget: &budget)
+            layoutVariant = try SelectLayoutVariant(
+                from: layoutDecoder,
+                offer: offer,
+                budget: &budget,
+                checkExpandedLimit: checkExpandedLimit
+            )
         } else {
             layoutVariant = nil
         }
@@ -617,7 +647,12 @@ struct SelectLayoutVariant {
         case layoutVariantSchema = "layout_variant_schema"
     }
 
-    init(from decoder: Decoder, offer: SelectOffer?, budget: inout SelectDecodeLimits.SchemaByteBudget) throws {
+    init(
+        from decoder: Decoder,
+        offer: SelectOffer?,
+        budget: inout SelectDecodeLimits.SchemaByteBudget,
+        checkExpandedLimit: Bool = true
+    ) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         layoutVariantId = try container.decodeIfPresent(String.self, forKey: .layoutVariantId)
         moduleName = try container.decodeIfPresent(String.self, forKey: .moduleName)
@@ -625,7 +660,7 @@ struct SelectLayoutVariant {
         try budget.charge(schema?.utf8.count ?? 0)
         let limit = SelectDecodeLimits.expandedLayoutCostLimit(from: decoder)
         let variant = try SelectSchemaParsing.decodeLayoutVariantSchema(
-            schema, offer: offer, limit: limit, budget: &budget
+            schema, offer: offer, limit: limit, budget: &budget, checkExpandedLimit: checkExpandedLimit
         )
         layoutVariantSchema = variant?.schema
         baseCost = variant?.cost ?? 0

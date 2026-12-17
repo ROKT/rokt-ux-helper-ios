@@ -29,7 +29,8 @@ extension SelectResponse {
             pageInstanceGuid: pageContext?.pageInstanceGuid ?? pageInstanceGuid,
             layoutPlugins: mapLayoutPlugins(),
             token: pageContext?.token ?? sessionToken.token,
-            options: useDiagnosticEvents ? [.useDiagnosticEvents] : nil
+            options: useDiagnosticEvents ? [.useDiagnosticEvents] : nil,
+            rejectedPlacements: rejectedPlacements
         )
     }
 

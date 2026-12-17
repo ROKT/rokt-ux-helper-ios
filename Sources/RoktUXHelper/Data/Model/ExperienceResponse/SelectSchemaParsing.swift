@@ -14,6 +14,14 @@ enum SelectSchemaParsing {
         let dropdownOptionWork: Int
     }
 
+    struct DecodedOuterLayoutDraft {
+        let schema: OuterLayoutSchemaNetworkModel
+        fileprivate let counter: LayoutNodeCounter?
+
+        var hasLayout: Bool { counter != nil }
+        var rendersSlots: Bool { (counter?.distributionCount ?? 0) > 0 }
+    }
+
     struct DecodedSlotLayout {
         let schema: LayoutSchemaModel
         let cost: Int
@@ -126,6 +134,47 @@ enum SelectSchemaParsing {
         max(bytes - 1, 0)/textUnitSize
     }
 
+    /// Decodes and validates an outer layout before decoding slot variants so callers know
+    /// whether any distribution will render those slots.
+    static func decodeOuterLayout(
+        _ schema: String?,
+        limit: Int = SelectDecodeLimits.maxExpandedLayoutCost
+    ) throws -> DecodedOuterLayoutDraft? {
+        guard let schema, !schema.isEmpty else { return nil }
+        let model = try JSONDecoder().decode(OuterLayoutSchemaNetworkModel.self, from: Data(schema.utf8))
+        guard let layout = model.layout else {
+            return DecodedOuterLayoutDraft(schema: model, counter: nil)
+        }
+        var counter = LayoutNodeCounter(isOuter: true, limit: limit)
+        try counter.validate(layout)
+        return DecodedOuterLayoutDraft(schema: model, counter: counter)
+    }
+
+    /// Accounts for the outer layout's own work and each distribution's slot work after slots
+    /// have been decoded.
+    static func finalizeOuterLayout(
+        _ draft: DecodedOuterLayoutDraft,
+        slotLayoutCost: Int = 0,
+        slots: [SelectSlot] = [],
+        slotExpansions: [LayoutExpansion] = [],
+        limit: Int = SelectDecodeLimits.maxExpandedLayoutCost,
+        dropdownWorkLimit: Int = SelectDecodeLimits.maxDropdownOptionWork
+    ) throws -> DecodedOuterLayout {
+        guard let counter = draft.counter else {
+            return DecodedOuterLayout(schema: draft.schema, cost: 0, dropdownOptionWork: 0)
+        }
+        let totals = try expandedLayoutTotals(
+            outer: counter,
+            slotLayoutCost: slotLayoutCost,
+            slots: slots,
+            slotExpansions: slotExpansions,
+            breakpoints: draft.schema.breakpoints,
+            limit: limit,
+            dropdownWorkLimit: dropdownWorkLimit
+        )
+        return DecodedOuterLayout(schema: draft.schema, cost: totals.cost, dropdownOptionWork: totals.dropdownOptionWork)
+    }
+
     /// Decodes an outer layout after the caller checks the placement's schema byte budget.
     /// Each distribution renders the placement's slot layouts once.
     static func decodeOuterLayoutSchema(
@@ -136,21 +185,15 @@ enum SelectSchemaParsing {
         limit: Int = SelectDecodeLimits.maxExpandedLayoutCost,
         dropdownWorkLimit: Int = SelectDecodeLimits.maxDropdownOptionWork
     ) throws -> DecodedOuterLayout? {
-        guard let schema, !schema.isEmpty else { return nil }
-        let model = try JSONDecoder().decode(OuterLayoutSchemaNetworkModel.self, from: Data(schema.utf8))
-        guard let layout = model.layout else {
-            return DecodedOuterLayout(schema: model, cost: 0, dropdownOptionWork: 0)
-        }
-        let totals = try expandedLayoutTotals(
-            of: layout,
+        guard let draft = try decodeOuterLayout(schema, limit: limit) else { return nil }
+        return try finalizeOuterLayout(
+            draft,
             slotLayoutCost: slotLayoutCost,
             slots: slots,
             slotExpansions: slotExpansions,
-            breakpoints: model.breakpoints,
             limit: limit,
             dropdownWorkLimit: dropdownWorkLimit
         )
-        return DecodedOuterLayout(schema: model, cost: totals.cost, dropdownOptionWork: totals.dropdownOptionWork)
     }
 
     /// Decodes a size-checked slot schema and calculates its cost for this offer.
@@ -158,20 +201,20 @@ enum SelectSchemaParsing {
         _ schema: String?,
         offer: SelectOffer?,
         limit: Int,
-        budget: inout SelectDecodeLimits.SchemaByteBudget
+        budget: inout SelectDecodeLimits.SchemaByteBudget,
+        checkExpandedLimit: Bool = true
     ) throws -> DecodedSlotLayout? {
         guard let schema, !schema.isEmpty else { return nil }
         let model = try JSONDecoder().decode(LayoutSchemaModel.self, from: Data(schema.utf8))
         var counter = LayoutNodeCounter(
             offer: offer,
             limit: limit,
+            checkExpandedLimit: checkExpandedLimit,
             imageKeyLookupLimit: budget.remainingImageKeyLookups,
             placementImageKeyLookupLimit: budget.imageKeyLookupLimit
         )
         try counter.validate(model)
         try budget.chargeImageKeyLookups(counter.imageKeyLookupWork)
-        // Keep validating slot nodes even when unused. The outer layout only pays for their text
-        // when it renders the slots through a distribution.
         return DecodedSlotLayout(
             schema: model,
             cost: counter.expandedLayoutCost,
@@ -189,8 +232,10 @@ enum SelectSchemaParsing {
         slots: [SelectSlot] = [],
         limit: Int = SelectDecodeLimits.maxExpandedLayoutCost
     ) throws -> Int {
-        try expandedLayoutTotals(
-            of: layout,
+        var counter = LayoutNodeCounter(isOuter: true, limit: limit)
+        try counter.validate(layout)
+        return try expandedLayoutTotals(
+            outer: counter,
             slotLayoutCost: slotLayoutCost,
             slots: slots,
             slotExpansions: [],
@@ -201,7 +246,7 @@ enum SelectSchemaParsing {
     }
 
     private static func expandedLayoutTotals(
-        of layout: LayoutSchemaModel,
+        outer counter: LayoutNodeCounter,
         slotLayoutCost: Int,
         slots: [SelectSlot],
         slotExpansions: [LayoutExpansion],
@@ -209,8 +254,6 @@ enum SelectSchemaParsing {
         limit: Int,
         dropdownWorkLimit: Int
     ) throws -> (cost: Int, dropdownOptionWork: Int) {
-        var counter = LayoutNodeCounter(isOuter: true, limit: limit)
-        try counter.validate(layout)
         let distributions = counter.distributionCount
         let rendersSlots = distributions > 0
         let needsFallback = rendersSlots && (!counter.fallbackDropdowns.isEmpty || slots.contains {
@@ -1464,6 +1507,9 @@ private struct LayoutNodeCounter {
         total + (item.images?.isEmpty == false ? 1 : 0)
     }
     private lazy var maxCatalogImages = catalogItems.lazy.map { $0.images?.count ?? 0 }.max() ?? 0
+    private lazy var totalCatalogImages = catalogItems.reduce(0) { total, item in
+        SelectDecodeLimits.expandedCost(total, units: item.images?.count ?? 0)
+    }
     private let creativeImages: [String: SelectImage]?
     private lazy var hasOversizedCreativeImageKey = creativeImages?.keys.contains {
         !$0.utf8.dropFirst(SelectDecodeLimits.maxImageKeyLength).isEmpty
@@ -1484,6 +1530,7 @@ private struct LayoutNodeCounter {
     private let responseOptions: [String: SelectResponseOption]?
     private lazy var creativeResponseKeys: Set<String> = Self.availableResponseKeys(responseOptions)
     private let limit: Int
+    private let checkExpandedLimit: Bool
     private let imageKeyLookupLimit: Int
     private let placementImageKeyLookupLimit: Int
     /// Distribution nodes are counted as one node here; the caller charges their slot expansion.
@@ -1516,6 +1563,7 @@ private struct LayoutNodeCounter {
         isOuter: Bool = false,
         offer: SelectOffer? = nil,
         limit: Int,
+        checkExpandedLimit: Bool = true,
         imageKeyLookupLimit: Int = SelectDecodeLimits.maxImageKeyLookupWork,
         placementImageKeyLookupLimit: Int = SelectDecodeLimits.maxImageKeyLookupWork
     ) {
@@ -1529,6 +1577,11 @@ private struct LayoutNodeCounter {
         catalogItemGroup = offer?.catalogItemGroup
         responseOptions = creative?.responseOptionsMap
         self.limit = limit
+        self.checkExpandedLimit = checkExpandedLimit
+        if !checkExpandedLimit {
+            weight.text = 0
+            weight.renders = false
+        }
         self.imageKeyLookupLimit = imageKeyLookupLimit
         self.placementImageKeyLookupLimit = placementImageKeyLookupLimit
     }
@@ -1565,6 +1618,7 @@ private struct LayoutNodeCounter {
     }
 
     private mutating func chargeExpandedNodes(_ units: Int, weight nodeWeight: Int? = nil) throws {
+        guard checkExpandedLimit else { return }
         expandedNodeCost = try SelectDecodeLimits.addExpandedCost(
             expandedNodeCost,
             units: units,
@@ -1847,8 +1901,10 @@ private struct LayoutNodeCounter {
             try enqueue(model.children, as: Node.layout)
         case .accessibilityGrouped(let model): try enqueue([model.child], as: Node.accessibility)
         case .catalogStackedCollection(let model):
-            weight.nodes *= max(catalogItemCount, 1)
-            weight.text *= renderableCatalogItemCount
+            if checkExpandedLimit {
+                weight.nodes *= max(catalogItemCount, 1)
+                weight.text *= renderableCatalogItemCount
+            }
             weight.renders = weight.renders && hasRenderableOffer && catalogItemCount > 0
             weight.allowsCreativeResponse = false
             // Unlike combined templates, stacked templates can use the last offer in layout state.
@@ -1886,8 +1942,10 @@ private struct LayoutNodeCounter {
         case .catalogCarouselCollection(let model):
             try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
             // Adaptation counts as structural work; only the rendered cards carry text.
-            weight.nodes *= catalogItemCount + 1
-            weight.text *= renderableCatalogItemCount
+            if checkExpandedLimit {
+                weight.nodes *= catalogItemCount + 1
+                weight.text *= renderableCatalogItemCount
+            }
             weight.imageSource = .catalogPerItem
             try charge(1)
             switch model.template {
@@ -1945,7 +2003,13 @@ private struct LayoutNodeCounter {
                     }
                 }
             }
-            try chargeExpandedNodes(images)
+            switch weight.imageSource {
+            case .creative, .catalogCombined:
+                try chargeExpandedNodes(images)
+            case .catalogPerItem:
+                let outerWeight = max(weight.nodes/max(catalogItemCount, 1), 1)
+                try chargeExpandedNodes(totalCatalogImages, weight: outerWeight)
+            }
             if hasRenderableOffer {
                 chargeText(model.a11yLabel)
                 chargeCatalogImageGalleryAltText()
