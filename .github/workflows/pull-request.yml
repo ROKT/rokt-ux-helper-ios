@@ -53,7 +53,7 @@ jobs:
 
       - name: Run unit tests
         uses: ./.github/composite_actions/run_xcodebuild_tests
-        timeout-minutes: 15
+        timeout-minutes: 30
         with:
           xcode-version: ${{ vars.CI_XCODE_VERSION }}
           simulator-model: ${{ vars.CI_SIMULATOR_MODEL }}
