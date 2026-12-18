@@ -309,9 +309,6 @@ where CreativeSyntaxMapper.Context == CreativeContext,
                                          children: transformChildren(zStackModel.children, context: context),
                                          accessibilityGrouped: true))
         case .when(let whenModel):
-            guard whenModel.hide != .visually else {
-                throw LayoutTransformerError.unsupportedFeature("accessibilityGrouped.When.hide.visually")
-            }
             // Children stay grouped content, so containers under a condition combine too.
             return .when(getWhenNode(children: try transformChildren(whenModel.children, context: context),
                                      predicates: whenModel.predicates,

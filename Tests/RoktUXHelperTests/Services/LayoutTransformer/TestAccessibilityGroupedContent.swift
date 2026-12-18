@@ -111,7 +111,7 @@ extension TestLayoutTransformer {
         XCTAssertTrue(column.accessibilityGrouped)
     }
 
-    func test_grouped_when_with_visual_hide_is_rejected() throws {
+    func test_grouped_when_renders_with_either_hide_mode() throws {
         let transformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
         let offer = get_offer_with_images([:])
         for hide in ["functionally", "visually"] {
@@ -140,19 +140,12 @@ extension TestLayoutTransformer {
             }
             """
             let layout = try JSONDecoder().decode(LayoutSchemaModel.self, from: Data(json.utf8))
-            if hide == "functionally" {
-                let viewModel = try transformer.transform(layout, context: .inner(.generic(offer)))
-                guard case .row(let row) = viewModel,
-                      case .when(let condition) = row.children?.first,
-                      case .basicText = condition.children?.first else {
-                    return XCTFail("Expected a grouped row preserving the conditional text")
-                }
-            } else {
-                XCTAssertThrowsError(try transformer.transform(layout, context: .inner(.generic(offer)))) { error in
-                    guard case LayoutTransformerError.unsupportedFeature = error else {
-                        return XCTFail("Expected unsupportedFeature, got \(error)")
-                    }
-                }
+            let viewModel = try transformer.transform(layout, context: .inner(.generic(offer)))
+            guard case .row(let row) = viewModel,
+                  case .when(let condition) = row.children?.first,
+                  case .basicText = condition.children?.first else {
+                XCTFail("Expected a grouped row preserving the conditional text for hide \(hide)")
+                continue
             }
         }
     }
