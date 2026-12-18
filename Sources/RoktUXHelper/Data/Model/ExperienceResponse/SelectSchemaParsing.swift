@@ -1981,7 +1981,7 @@ private struct LayoutNodeCounter {
             recordDistribution(.carousel(model.viewableItems))
         case .catalogImageGallery(let model):
             let images = maxCatalogImages
-            if model.showIndicators ?? true,
+            if model.showIndicators == true,
                (model.indicatorType ?? .dots) == .counter,
                let transition = model.styles?.conditionalTransitions,
                transition.value.counterIndicator != nil {

@@ -2778,6 +2778,7 @@ final class SelectResponseTests: XCTestCase {
         let twoImages: [String: Any] = ["images": ["front": [String: Any](), "side": [String: Any]()]]
         let dotsGallery = counterTransitionGallery(predicateCount: 5, indicatorType: "dots")
         let hiddenIndicatorsGallery = counterTransitionGallery(predicateCount: 5, showIndicators: false)
+        let omittedIndicatorsGallery = counterTransitionGallery(predicateCount: 5, showIndicators: nil)
         let nonCounterTransitionGallery = counterTransitionGallery(
             predicateCount: 5,
             transitionValue: ["own": ["container": ["opacity": 0.5]]]
@@ -2787,12 +2788,15 @@ final class SelectResponseTests: XCTestCase {
         dotsSlot["offer"] = ["creative": [String: Any](), "catalog_items": [twoImages]]
         var hiddenSlot = try layoutVariantSlot(hiddenIndicatorsGallery)
         hiddenSlot["offer"] = ["creative": [String: Any](), "catalog_items": [twoImages]]
+        var omittedSlot = try layoutVariantSlot(omittedIndicatorsGallery)
+        omittedSlot["offer"] = ["creative": [String: Any](), "catalog_items": [twoImages]]
         var nonCounterSlot = try layoutVariantSlot(nonCounterTransitionGallery)
         nonCounterSlot["offer"] = ["creative": [String: Any](), "catalog_items": [twoImages]]
 
         let placements = try [
             placement("dots", slots: [dotsSlot], outerLayout: outer),
             placement("hidden", slots: [hiddenSlot], outerLayout: outer),
+            placement("omitted", slots: [omittedSlot], outerLayout: outer),
             placement("non-counter-style", slots: [nonCounterSlot], outerLayout: outer),
             placement("other")
         ]
@@ -2800,20 +2804,20 @@ final class SelectResponseTests: XCTestCase {
         let atLimit = try decodePlacements(placements, expandedLayoutCostLimit: 4)
         XCTAssertEqual(
             atLimit.plugins?.compactMap { $0.plugin?.id },
-            ["dots", "hidden", "non-counter-style", "other"]
+            ["dots", "hidden", "omitted", "non-counter-style", "other"]
         )
         XCTAssertTrue(atLimit.rejectedPlacements.isEmpty)
 
         let belowLimit = try decodePlacements(placements, expandedLayoutCostLimit: 3)
         let rejection = SelectDecodeLimits.Exceeded.expandedLayoutNodes(count: 4, distributions: 1, limit: 3)
         XCTAssertEqual(belowLimit.plugins?.compactMap { $0.plugin?.id }, ["other"])
-        XCTAssertEqual(belowLimit.rejectedPlacements, Array(repeating: rejection, count: 3))
+        XCTAssertEqual(belowLimit.rejectedPlacements, Array(repeating: rejection, count: 4))
     }
 
     private func counterTransitionGallery(
         predicateCount: Int,
         indicatorType: String = "counter",
-        showIndicators: Bool? = nil,
+        showIndicators: Bool? = true,
         transitionValue: [String: Any] = ["counterIndicator": ["container": ["opacity": 0.5]]]
     ) -> [String: Any] {
         let placeholderPredicate: [String: Any] = [

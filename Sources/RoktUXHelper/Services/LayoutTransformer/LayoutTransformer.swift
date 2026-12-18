@@ -551,8 +551,8 @@ where CreativeSyntaxMapper.Context == CreativeContext,
                 layoutState: layoutState
             ) } ?? []
 
-        let showIndicators = model.showIndicators ?? true
         let indicatorType = model.indicatorType ?? .dots
+        let showIndicators = model.showIndicators ?? (indicatorType != .counter)
         let counterTransition = showIndicators && indicatorType == .counter && images.count > 1
             ? CatalogImageGalleryCounterTransition(model.styles?.conditionalTransitions)
             : nil

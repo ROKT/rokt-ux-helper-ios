@@ -150,8 +150,12 @@ final class CatalogImageGalleryViewModel: ObservableObject, ScreenSizeAdaptive, 
         return .build(stylingProperties: stylingProperties, layoutState: layoutState)
     }
 
+    var showsDots: Bool {
+        showIndicators && indicatorType != .counter && images.count > 1
+    }
+
     func indicatorContainerViewModel(for breakpointIndex: Int) -> RowViewModel? {
-        guard let containerBlocks = progressIndicatorContainerBlocks else { return nil }
+        guard images.count > 1, let containerBlocks = progressIndicatorContainerBlocks else { return nil }
         let children = images.indices.map { index in
             LayoutSchemaViewModel.row(dotViewModel(for: index, breakpointIndex: breakpointIndex))
         }
@@ -173,13 +177,32 @@ final class CatalogImageGalleryViewModel: ObservableObject, ScreenSizeAdaptive, 
 
     /// What screen readers say for the counter, for example "Image 2 of 5".
     var counterAccessibilityLabel: String {
-        String(format: Self.counterAccessibilityFormat, selectedIndex + 1, images.count)
+        let format = NSLocalizedString(
+            Self.counterAccessibilityFormatKey,
+            value: Self.counterAccessibilityFormat,
+            comment: "VoiceOver label announcing the current image position in a gallery, e.g. Image 2 of 5"
+        )
+        return String.localizedStringWithFormat(format, selectedIndex + 1, images.count)
     }
 
-    static let counterAccessibilityFormat = "Image %d of %d"
+    static let counterAccessibilityFormatKey = "rokt.ux.gallery.counter.accessibility_label"
+    static let counterAccessibilityFormat = "Image %1$d of %2$d"
 
-    func counterStyle(for breakpointIndex: Int) -> CatalogImageGalleryCounterIndicatorStyles? {
-        counterIndicatorStyles?[safe: breakpointIndex]?.default
+    func counterStyle(
+        for breakpointIndex: Int,
+        styleState: StyleState = .default
+    ) -> CatalogImageGalleryCounterIndicatorStyles? {
+        guard let block = counterIndicatorStyles?[safe: breakpointIndex] else { return nil }
+        switch styleState {
+        case .hovered:
+            return block.hovered ?? block.default
+        case .pressed:
+            return block.pressed ?? block.default
+        case .disabled:
+            return block.disabled ?? block.default
+        case .default:
+            return block.default
+        }
     }
 
     /// The counter's breakpoint for a screen width. The counter has its own list of styles, which can be
@@ -203,9 +226,10 @@ final class CatalogImageGalleryViewModel: ObservableObject, ScreenSizeAdaptive, 
     /// text on a translucent black pill with rounded corners, inset from the image's corner.
     func resolvedCounterStyle(
         for breakpointIndex: Int,
+        styleState: StyleState = .default,
         applyingTransition: Bool = false
     ) -> CatalogImageGalleryCounterIndicatorStyles {
-        let authored = counterStyle(for: breakpointIndex)
+        let authored = counterStyle(for: breakpointIndex, styleState: styleState)
         let style = applyingTransition
             ? CatalogImageGalleryCounterIndicatorStyles.union(authored, diff: counterTransition.transition?.style)
             : authored

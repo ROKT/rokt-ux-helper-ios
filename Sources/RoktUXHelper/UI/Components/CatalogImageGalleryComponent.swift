@@ -283,6 +283,10 @@ struct CatalogImageGalleryComponent: View {
     @Binding var styleState: StyleState
 
     let parentOverride: ComponentParentOverride?
+    var announceCounter: (String) -> Void = { announcement in
+        guard UIAccessibility.isVoiceOverRunning else { return }
+        UIAccessibility.post(notification: .announcement, argument: announcement)
+    }
 
     @State private var breakpointIndex: Int = 0
     @State private var frameChangeIndex: Int = 0
@@ -292,6 +296,8 @@ struct CatalogImageGalleryComponent: View {
     @State private var isUpdatingFromSwipe = false
     @State private var availableWidth: CGFloat?
     @State private var availableHeight: CGFloat?
+    @State private var pagerWidth: CGFloat?
+    @State private var pagerHeight: CGFloat?
     @State private var counterTransitionApplied = false
 
     private var style: CatalogImageGalleryStyles? {
@@ -430,6 +436,9 @@ struct CatalogImageGalleryComponent: View {
                 .readSize(spacing: nil) { size in
                     availableWidth = size.width
                     availableHeight = size.height
+                    guard !model.images.isEmpty else { return }
+                    pagerWidth = size.width
+                    pagerHeight = size.height
                 }
                 .onChange(of: page) { newValue in
                     previousPage = page
@@ -443,6 +452,12 @@ struct CatalogImageGalleryComponent: View {
                     isUpdatingFromSelectedIndex = true
                     page = newIndex
                 }
+            }
+        }
+        .onChange(of: model.images.isEmpty) { isEmpty in
+            if isEmpty {
+                pagerWidth = nil
+                pagerHeight = nil
             }
         }
     }
@@ -540,8 +555,7 @@ struct CatalogImageGalleryComponent: View {
 
     @ViewBuilder
     private func indicatorOverlay(alignment: Alignment) -> some View {
-        if model.showIndicators,
-           model.indicatorType != .counter,
+        if model.showsDots,
            let containerViewModel = model.indicatorContainerViewModel(for: breakpointIndex) {
             RowComponent(
                 config: config,
@@ -587,6 +601,7 @@ struct CatalogImageGalleryComponent: View {
         if model.showsCounter {
             let style = model.resolvedCounterStyle(
                 for: counterBreakpointIndex,
+                styleState: styleState,
                 applyingTransition: counterTransitionApplied
             )
             let container = style.container
@@ -609,8 +624,8 @@ struct CatalogImageGalleryComponent: View {
                     background: style.background,
                     container: container,
                     parent: .row,
-                    parentWidth: $availableWidth,
-                    parentHeight: $availableHeight,
+                    parentWidth: $pagerWidth,
+                    parentHeight: $pagerHeight,
                     parentOverride: nil,
                     horizontalAlignmentOverride: style.text?.horizontalTextAlign?.asAlignment.horizontal,
                     defaultHeight: .wrapContent,
@@ -625,8 +640,7 @@ struct CatalogImageGalleryComponent: View {
                 .accessibilityLabel(model.counterAccessibilityLabel)
                 .onChange(of: model.selectedIndex) { _ in
                     // Screen readers hear the new position when the image changes, as a live region would.
-                    guard UIAccessibility.isVoiceOverRunning else { return }
-                    UIAccessibility.post(notification: .announcement, argument: model.counterAccessibilityLabel)
+                    announceCounter(model.counterAccessibilityLabel)
                 }
         }
     }
