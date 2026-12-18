@@ -24,9 +24,14 @@ class EventProcessor: EventProcessing {
         .SignalProductItemResponse
     ]
 
+    /// Default queue for event batching. Utility QoS stays off the main thread without
+    /// the aggressive timer coalescing that `.background` QoS hits on virtualized runners
+    /// and in iOS Low Power Mode.
+    static let defaultQueue: DispatchQueue = DispatchQueue.utility
+
     init(
         delay: Double = defaultEventBufferDuration,
-        queue: DispatchQueue = DispatchQueue.background,
+        queue: DispatchQueue = EventProcessor.defaultQueue,
         integrationType: HelperIntegrationType = .s2s,
         onRoktPlatformEvent: (([String: Any]) -> Void)?
     ) {

@@ -303,6 +303,55 @@ final class TestEventProcessor: XCTestCase {
         XCTAssertEqual(received?.first?.eventType, "user_interaction")
     }
 
+    func testDefaultQueueEmitsDiagnosticPromptly() {
+        XCTAssertEqual(EventProcessor.defaultQueue.qos.qosClass, .utility)
+
+        let expectation = expectation(description: "default queue emits diagnostic")
+        let lock = NSLock()
+        var received: [SessionBody.Event]?
+        var callbackQoS: qos_class_t?
+        var sut: EventProcessor? = EventProcessor(integrationType: .sdk) { [weak self] payload in
+            let events = self?.deserialize(payload)?.events
+            let qos = qos_class_self()
+            lock.lock()
+            received = events
+            callbackQoS = qos
+            lock.unlock()
+            expectation.fulfill()
+        }
+        sut?.handle(
+            event: mockEvent(
+                eventType: .SignalSdkDiagnostic,
+                date: Date(),
+                eventData: [
+                    kErrorCode: kValidationErrorCode,
+                    kErrorStackTrace: "Skipped oversized placement: more than 128 slots",
+                    kErrorSeverity: Severity.warning.rawValue
+                ]
+            )
+        )
+        sut = nil
+
+        guard XCTWaiter.wait(for: [expectation], timeout: 2) == .completed else {
+            XCTFail("Timed out waiting for default-queue diagnostic emission")
+            return
+        }
+
+        lock.lock()
+        let events = received
+        let qos = callbackQoS
+        lock.unlock()
+
+        XCTAssertNotNil(qos)
+        if let qos {
+            XCTAssertGreaterThanOrEqual(qos.rawValue, QOS_CLASS_UTILITY.rawValue)
+            XCTAssertNotEqual(qos, QOS_CLASS_BACKGROUND)
+        }
+        XCTAssertEqual(events?.count, 1)
+        XCTAssertEqual(events?.first?.eventType, "sdk_diagnostic")
+        XCTAssertEqual(events?.first?.data[kErrorSeverity], Severity.warning.rawValue)
+    }
+
     func testProductResponsesBypassDeduplicationButKeepTheirIdentityAndToken() {
         let expectation = expectation(description: "repeated product clicks")
         var received: [SessionBody.Event]?
