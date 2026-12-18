@@ -95,16 +95,61 @@ struct AsyncImageView: View {
         base64Payload != nil
     }
 
-    private let lightDecodeResult: Base64Image.DecodeResult?
-    private let darkDecodeResult: Base64Image.DecodeResult?
+    private final class LazyDecodeBox {
+        private let lock = NSLock()
+        private var lightResult: Base64Image.DecodeResult?
+        private var decodedLight = false
+        private var darkResult: Base64Image.DecodeResult?
+        private var decodedDark = false
+
+        var hasDecodedLight: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return decodedLight
+        }
+
+        var hasDecodedDark: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return decodedDark
+        }
+
+        func result(for colorScheme: ColorScheme, urlString: String) -> Base64Image.DecodeResult? {
+            lock.lock()
+            defer { lock.unlock() }
+            switch colorScheme {
+            case .dark:
+                if !decodedDark {
+                    darkResult = AsyncImageView.base64Payload(from: urlString).map {
+                        Base64Image.decodeResult(base64String: $0)
+                    }
+                    decodedDark = true
+                }
+                return darkResult
+            default:
+                if !decodedLight {
+                    lightResult = AsyncImageView.base64Payload(from: urlString).map {
+                        Base64Image.decodeResult(base64String: $0)
+                    }
+                    decodedLight = true
+                }
+                return lightResult
+            }
+        }
+    }
+
+    private let decodeBox = LazyDecodeBox()
+
+    var hasDecodedLightBase64: Bool {
+        decodeBox.hasDecodedLight
+    }
+
+    var hasDecodedDarkBase64: Bool {
+        decodeBox.hasDecodedDark
+    }
 
     private var currentDecodeResult: Base64Image.DecodeResult? {
-        switch colorScheme {
-        case .dark:
-            darkDecodeResult
-        default:
-            lightDecodeResult
-        }
+        decodeBox.result(for: colorScheme, urlString: imgURL)
     }
 
     var decodedBase64Image: UIImage? {
@@ -126,21 +171,6 @@ struct AsyncImageView: View {
         self.alt = alt
         self.imageLoader = imageLoader
         self._isImageValid = isImageValid
-
-        let lightPayload = Self.base64Payload(from: imageUrl?.light ?? "")
-        let darkPayload = Self.base64Payload(from: imageUrl?.dark ?? "")
-
-        let lightResult = lightPayload.map { Base64Image.decodeResult(base64String: $0) }
-        self.lightDecodeResult = lightResult
-        if let darkPayload {
-            if darkPayload == lightPayload {
-                self.darkDecodeResult = lightResult
-            } else {
-                self.darkDecodeResult = Base64Image.decodeResult(base64String: darkPayload)
-            }
-        } else {
-            self.darkDecodeResult = nil
-        }
     }
 
     var body: some View {

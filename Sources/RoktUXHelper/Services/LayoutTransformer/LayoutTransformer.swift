@@ -294,29 +294,32 @@ where CreativeSyntaxMapper.Context == CreativeContext,
         if isContainer { try depthCounter.enter() }
         defer { if isContainer { depthCounter.exit() } }
 
-        return switch layout {
+        switch layout {
         case .row(let rowModel):
-            .row(try getRow(rowModel.styles,
-                            children: transformChildren(rowModel.children, context: context),
-                            accessibilityGrouped: true,
-                            catalogItemContext: context.catalogItemContext))
+            return .row(try getRow(rowModel.styles,
+                                   children: transformChildren(rowModel.children, context: context),
+                                   accessibilityGrouped: true,
+                                   catalogItemContext: context.catalogItemContext))
         case .column(let columnModel):
-            .column(try getColumn(columnModel.styles,
-                                  children: transformChildren(columnModel.children, context: context),
-                                  accessibilityGrouped: true))
+            return .column(try getColumn(columnModel.styles,
+                                         children: transformChildren(columnModel.children, context: context),
+                                         accessibilityGrouped: true))
         case .zStack(let zStackModel):
-            .zStack(try getZStack(zStackModel.styles,
-                                  children: transformChildren(zStackModel.children, context: context),
-                                  accessibilityGrouped: true))
+            return .zStack(try getZStack(zStackModel.styles,
+                                         children: transformChildren(zStackModel.children, context: context),
+                                         accessibilityGrouped: true))
         case .when(let whenModel):
+            guard whenModel.hide != .visually else {
+                throw LayoutTransformerError.unsupportedFeature("accessibilityGrouped.When.hide.visually")
+            }
             // Children stay grouped content, so containers under a condition combine too.
-            .when(getWhenNode(children: try transformChildren(whenModel.children, context: context),
-                              predicates: whenModel.predicates,
-                              transition: whenModel.transition,
-                              catalogItemContext: context.catalogItemContext,
-                              predicateOfferIndex: context.offerIndex))
+            return .when(getWhenNode(children: try transformChildren(whenModel.children, context: context),
+                                     predicates: whenModel.predicates,
+                                     transition: whenModel.transition,
+                                     catalogItemContext: context.catalogItemContext,
+                                     predicateOfferIndex: context.offerIndex))
         case .staticImage, .dataImage, .basicText:
-            try transform(layout.layoutSchemaModel, context: context)
+            return try transform(layout.layoutSchemaModel, context: context)
         }
     }
 

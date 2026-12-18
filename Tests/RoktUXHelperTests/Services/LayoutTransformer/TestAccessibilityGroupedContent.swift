@@ -42,10 +42,14 @@ extension TestLayoutTransformer {
         }
 
         let children = row.children.map(\.layoutSchemaModel)
+        XCTAssertEqual(children.count, 2)
+        guard children.count == 2 else { return }
 
         guard case .dataImage(let logo) = children[0] else { return XCTFail("Expected a data image") }
         XCTAssertEqual(logo.accessibilityHidden, true)
         guard case .column(let column) = children[1] else { return XCTFail("Expected a column") }
+        XCTAssertEqual(column.children.count, 2)
+        guard column.children.count == 2 else { return }
         guard case .basicText = column.children[0] else { return XCTFail("Expected text") }
         guard case .staticImage = column.children[1] else { return XCTFail("Expected a static image") }
     }
@@ -60,9 +64,11 @@ extension TestLayoutTransformer {
 
         guard case .row(let row) = viewModel else { return XCTFail("Expected a row") }
         XCTAssertTrue(row.accessibilityGrouped)
-        XCTAssertEqual(row.children?.count, 2)
+        let rowChildren = try XCTUnwrap(row.children)
+        XCTAssertEqual(rowChildren.count, 2)
+        guard rowChildren.count == 2 else { return }
         // A nested container combines too, so its text stays in the group's single label.
-        guard case .column(let column) = row.children?[1] else { return XCTFail("Expected a nested column") }
+        guard case .column(let column) = rowChildren[1] else { return XCTFail("Expected a nested column") }
         XCTAssertTrue(column.accessibilityGrouped)
     }
 
@@ -105,6 +111,52 @@ extension TestLayoutTransformer {
         XCTAssertTrue(column.accessibilityGrouped)
     }
 
+    func test_grouped_when_with_visual_hide_is_rejected() throws {
+        let transformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
+        let offer = get_offer_with_images([:])
+        for hide in ["functionally", "visually"] {
+            let json = """
+            {
+                "type": "AccessibilityGrouped",
+                "node": {
+                    "child": {
+                        "type": "Row",
+                        "node": {
+                            "children": [
+                                {
+                                    "type": "When",
+                                    "node": {
+                                        "hide": "\(hide)",
+                                        "predicates": [],
+                                        "children": [
+                                            { "type": "BasicText", "node": { "value": "Title" } }
+                                        ]
+                                    }
+                                }
+                            ]
+                        }
+                    }
+                }
+            }
+            """
+            let layout = try JSONDecoder().decode(LayoutSchemaModel.self, from: Data(json.utf8))
+            if hide == "functionally" {
+                let viewModel = try transformer.transform(layout, context: .inner(.generic(offer)))
+                guard case .row(let row) = viewModel,
+                      case .when(let condition) = row.children?.first,
+                      case .basicText = condition.children?.first else {
+                    return XCTFail("Expected a grouped row preserving the conditional text")
+                }
+            } else {
+                XCTAssertThrowsError(try transformer.transform(layout, context: .inner(.generic(offer)))) { error in
+                    guard case LayoutTransformerError.unsupportedFeature = error else {
+                        return XCTFail("Expected unsupportedFeature, got \(error)")
+                    }
+                }
+            }
+        }
+    }
+
     func test_hidden_data_image_is_skipped_by_screen_readers() throws {
         let image = CreativeImage(light: "https://example.com/logo.png", dark: nil, alt: "Acme logo", title: nil)
         let offer = get_offer_with_images(["creativeImage": image])
@@ -145,11 +197,12 @@ extension TestLayoutTransformer {
     // nested text and the badge, and the hidden logo must not be read at all.
     @MainActor
     func test_hosted_group_reads_as_one_element_without_the_hidden_logo() throws {
-        try Self.enableAccessibilityAutomation()
+        let restoreAutomation = try Self.enableAccessibilityAutomation()
+        defer { restoreAutomation() }
         let pixel = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
         let json = groupJSON.replacingOccurrences(of: "https://example.com/badge.png", with: pixel)
         let layout = try JSONDecoder().decode(LayoutSchemaModel.self, from: Data(json.utf8))
-        let image = CreativeImage(light: pixel, dark: nil, alt: "Acme logo", title: nil)
+        let image = CreativeImage(light: pixel, dark: pixel, alt: "Acme logo", title: nil)
         let transformer = LayoutTransformer(layoutPlugin: get_layout_plugin(layout: nil, slots: []))
         let viewModel = try transformer.transform(
             layout,
@@ -165,6 +218,7 @@ extension TestLayoutTransformer {
             .environmentObject(screen)
         let host = UIHostingController(rootView: root)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 640))
+        window.overrideUserInterfaceStyle = .light
         window.rootViewController = host
         window.isHidden = false
         defer {
@@ -189,14 +243,27 @@ extension TestLayoutTransformer {
 
     /// SwiftUI only builds its accessibility tree once an assistive technology is running, so on a
     /// fresh simulator (as on CI) the hosted views expose no elements. Turn on accessibility
-    /// automation for the test process, as UI test runners and AccessibilitySnapshot do.
-    private static func enableAccessibilityAutomation() throws {
+    /// automation for the test process, as UI test runners and AccessibilitySnapshot do, and
+    /// return a closure that restores the previous state.
+    private static func enableAccessibilityAutomation() throws -> () -> Void {
+        typealias GetEnabled = @convention(c) () -> UInt8
         typealias SetEnabled = @convention(c) (Bool) -> Void
-        guard let handle = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW),
-              let symbol = dlsym(handle, "_AXSSetAutomationEnabled") else {
+        guard let handle = dlopen("/usr/lib/libAccessibility.dylib", RTLD_NOW) else {
             throw XCTSkip("Accessibility automation is not available on this platform")
         }
-        unsafeBitCast(symbol, to: SetEnabled.self)(true)
+        guard let getSymbol = dlsym(handle, "_AXSAutomationEnabled"),
+              let setSymbol = dlsym(handle, "_AXSSetAutomationEnabled") else {
+            dlclose(handle)
+            throw XCTSkip("Accessibility automation is not available on this platform")
+        }
+        let getEnabled = unsafeBitCast(getSymbol, to: GetEnabled.self)
+        let setEnabled = unsafeBitCast(setSymbol, to: SetEnabled.self)
+        let previousEnabled = getEnabled() != 0
+        setEnabled(true)
+        return {
+            setEnabled(previousEnabled)
+            dlclose(handle)
+        }
     }
 
     /// The labels of the elements an assistive technology would visit, in order.

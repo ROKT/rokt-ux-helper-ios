@@ -411,6 +411,40 @@ class MainTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("cannot be measured", stderr)
 
+    def test_incomplete_grouped_measurement_returns_2(self):
+        cases = (
+            (
+                0,
+                16,
+                "transform(_: AccessibilityGroupedContentChildren, context:)",
+            ),
+            (
+                16,
+                0,
+                "transformChildren(_: [AccessibilityGroupedContentChildren]?, context:)",
+            ),
+        )
+        for grouped_dispatch_bytes, grouped_children_bytes, expected_frame in cases:
+            with self.subTest(
+                grouped_dispatch_bytes=grouped_dispatch_bytes,
+                grouped_children_bytes=grouped_children_bytes,
+            ):
+                self._mock_transform_entry_points(
+                    dispatch_bytes=100,
+                    builder_bytes=100,
+                    children_bytes=100,
+                    grouped_dispatch_bytes=grouped_dispatch_bytes,
+                    grouped_children_bytes=grouped_children_bytes,
+                )
+                self._patch("depth_cap", return_value=10)
+                self._patch("stack_size", return_value=100_000)
+
+                code, _, stderr = self._run_main()
+
+                self.assertEqual(code, 2)
+                self.assertIn("cannot be measured", stderr)
+                self.assertIn(expected_frame, stderr)
+
     def test_no_matching_builder_symbol_returns_2_instead_of_crashing(self):
         """Regression test: `recursive_builders()` naming a builder that isn't in the object (a
         renamed/refactored builder, or source drift) used to raise an uncaught `StopIteration`

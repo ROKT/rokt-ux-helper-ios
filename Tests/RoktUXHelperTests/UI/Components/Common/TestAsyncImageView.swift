@@ -1780,8 +1780,13 @@ final class TestAsyncImageView: XCTestCase {
             isImageValid: .constant(true)
         )
 
+        XCTAssertFalse(view.hasDecodedLightBase64)
+        XCTAssertFalse(view.hasDecodedDarkBase64)
+
         let rendered = try view.inspect().find(Base64Image.self).actualView().base64Image
         XCTAssertEqual(rendered.size, CGSize(width: 2, height: 2))
+        XCTAssertTrue(view.hasDecodedLightBase64)
+        XCTAssertFalse(view.hasDecodedDarkBase64)
 
         let darkRendered = try view.environment(\.colorScheme, .dark)
             .inspect()
@@ -1789,5 +1794,6 @@ final class TestAsyncImageView: XCTestCase {
             .actualView()
             .base64Image
         XCTAssertEqual(darkRendered.size, CGSize(width: 3, height: 3))
+        XCTAssertTrue(view.hasDecodedDarkBase64)
     }
 }

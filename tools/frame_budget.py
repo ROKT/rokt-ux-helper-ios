@@ -356,12 +356,30 @@ def main() -> int:
     per_level = max(main_level, grouped_level)
     total = per_level * depth
 
-    # A zero total means no prologue was recognised, not a descent that costs nothing. Without
-    # this the check would pass silently on any build it cannot actually read.
-    if main_level == 0 or grouped_level == 0:
+    # A zero frame means a prologue was not recognised, not a descent that costs nothing. Without
+    # this the check would pass silently on a build it cannot fully read.
+    zero_frames = [
+        label
+        for label, size in (
+            ("transform(_:context:)", dispatch[1]),
+            (builder_name, builder[1]),
+            ("transformChildren(_:context:)", children[1]),
+            (
+                "transform(_: AccessibilityGroupedContentChildren, context:)",
+                grouped_dispatch[1],
+            ),
+            (
+                "transformChildren(_: [AccessibilityGroupedContentChildren]?, context:)",
+                grouped_children[1],
+            ),
+        )
+        if size == 0
+    ]
+    if zero_frames:
         print(
-            f"error: recognised no stack allocation in {args.object}. Expected arm64 with debug "
-            "symbols; an optimised or stripped build cannot be measured.",
+            f"error: recognised no stack allocation for {', '.join(zero_frames)} in "
+            f"{args.object}. Expected arm64 with debug symbols; an optimised or stripped "
+            "build cannot be measured.",
             file=sys.stderr,
         )
         return 2
