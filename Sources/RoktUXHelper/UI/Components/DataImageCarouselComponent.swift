@@ -32,9 +32,21 @@ struct HSPageView<Content: View>: View {
     }
 }
 
+private struct IsCarouselOfferVisibleKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var isCarouselOfferVisible: Bool {
+        get { self[IsCarouselOfferVisibleKey.self] }
+        set { self[IsCarouselOfferVisibleKey.self] = newValue }
+    }
+}
+
 @available(iOS 15, *)
 struct DataImageCarouselComponent: View {
     @SwiftUI.Environment(\.colorScheme) var colorScheme
+    @SwiftUI.Environment(\.isCarouselOfferVisible) private var isCarouselOfferVisible
 
     private var style: DataImageCarouselStyles? {
         switch styleState {
@@ -146,7 +158,12 @@ struct DataImageCarouselComponent: View {
                     .disabled(true)
                     .tabViewStyle(PageTabViewStyle(indexDisplayMode: .never))
                     .onReceive(model.$pageIndex.dropFirst()) { pageIndex in
+                        let suppressAnimation = model.suppressSlideAnimation
                         DispatchQueue.main.async {
+                            if suppressAnimation && pageIndex == 0 {
+                                page = 0
+                                return
+                            }
                             var realPageIndex = 0
                             if pageIndex == 0 {
                                 realPageIndex = model.images.count
@@ -231,7 +248,10 @@ struct DataImageCarouselComponent: View {
                 availableHeight = size.height
             }
             .onLoad {
-                model.onAppear()
+                model.onAppear(isVisible: isCarouselOfferVisible)
+            }
+            .onChange(of: isCarouselOfferVisible) { visible in
+                model.setOfferVisibility(visible)
             }
             .onDisappear {
                 model.onDisappear()

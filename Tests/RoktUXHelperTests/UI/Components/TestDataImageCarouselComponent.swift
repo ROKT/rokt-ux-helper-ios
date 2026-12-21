@@ -119,6 +119,483 @@ final class TestDataImageCarouselComponent: XCTestCase {
         }
     }
 
+    @MainActor
+    func test_layoutState_capsConcurrentAutoAdvancingCarouselsAndReclaimsReleasedSlots() {
+        let layoutState = LayoutState(maxActiveAutoAdvancingCarousels: 2)
+        let disabled = DataImageCarouselViewModel.mock(images: [.mock(), .mock()], duration: 0, layoutState: layoutState)
+        let first = DataImageCarouselViewModel.mock(images: [.mock(), .mock()], duration: 500, layoutState: layoutState)
+        let second = DataImageCarouselViewModel.mock(images: [.mock(), .mock()], duration: 500, layoutState: layoutState)
+        let third = DataImageCarouselViewModel.mock(images: [.mock(), .mock()], duration: 500, layoutState: layoutState)
+        defer {
+            [disabled, first, second, third].forEach { $0.timer?.invalidate() }
+        }
+
+        let firstTwoStarted = expectation(description: "First two carousels scheduled")
+        let initialSubscription = Publishers.Zip(
+            first.$currentProgress.dropFirst().first(where: { $0 == 1 }),
+            second.$currentProgress.dropFirst().first(where: { $0 == 1 })
+        ).sink { _, _ in
+            DispatchQueue.main.async {
+                XCTAssertNil(disabled.timer)
+                XCTAssertEqual(first.timer?.isValid, true)
+                XCTAssertEqual(second.timer?.isValid, true)
+                XCTAssertNil(third.timer, "Carousel beyond layout cap must not schedule a timer")
+                XCTAssertEqual(third.currentProgress, 1)
+                firstTwoStarted.fulfill()
+            }
+        }
+
+        disabled.onAppear()
+        first.onAppear()
+        second.onAppear()
+        third.onAppear()
+        withExtendedLifetime(initialSubscription) {
+            wait(for: [firstTwoStarted], timeout: 5)
+        }
+
+        let originalFirstTimer = first.timer
+        let thirdStarted = expectation(description: "Waiting third carousel starts automatically when slot releases")
+        let reclaimedSubscription = third.$currentProgress
+            .dropFirst()
+            .drop(while: { $0 != 0 })
+            .first(where: { $0 == 1 })
+            .sink { _ in
+                DispatchQueue.main.async {
+                    XCTAssertEqual(third.timer?.isValid, true)
+                    thirdStarted.fulfill()
+                }
+            }
+
+        first.onDisappear()
+        withExtendedLifetime(reclaimedSubscription) {
+            wait(for: [thirdStarted], timeout: 5)
+        }
+        XCTAssertEqual(originalFirstTimer?.isValid, false)
+        XCTAssertNil(first.timer, "Disappeared carousel must invalidate its timer and release its slot")
+
+        first.currentProgress = 2
+        first.pageIndex = 1
+        first.onAppear()
+        XCTAssertEqual(first.currentProgress, 1)
+        XCTAssertEqual(first.pageIndex, 0)
+        XCTAssertTrue(first.suppressSlideAnimation)
+        let deniedDelayElapsed = expectation(description: "Delayed startup window elapsed for capped carousel")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            XCTAssertNil(first.timer)
+            deniedDelayElapsed.fulfill()
+        }
+        wait(for: [deniedDelayElapsed], timeout: 5)
+    }
+
+    @MainActor
+    func test_offscreenCarouselOffersRelinquishSlotsForVisibleOffer() {
+        let layoutState = LayoutState(maxActiveAutoAdvancingCarousels: 1)
+        let offer0 = DataImageCarouselViewModel.mock(images: [.mock(), .mock()], duration: 500, layoutState: layoutState)
+        let offer1 = DataImageCarouselViewModel.mock(images: [.mock(), .mock()], duration: 500, layoutState: layoutState)
+        let offer2 = DataImageCarouselViewModel.mock(images: [.mock(), .mock()], duration: 500, layoutState: layoutState)
+        defer {
+            [offer0, offer1, offer2].forEach { $0.timer?.invalidate() }
+        }
+
+        let offer2Started = expectation(description: "Visible offer 2 starts when offscreen offers are clipped")
+        let offer2Sub = offer2.$currentProgress.dropFirst().first(where: { $0 == 1 }).sink { _ in
+            DispatchQueue.main.async {
+                XCTAssertNil(offer0.timer)
+                XCTAssertNil(offer1.timer)
+                XCTAssertEqual(offer2.timer?.isValid, true)
+                offer2Started.fulfill()
+            }
+        }
+        offer0.onAppear(isVisible: false)
+        offer1.onAppear(isVisible: false)
+        offer2.onAppear(isVisible: true)
+        withExtendedLifetime(offer2Sub) {
+            wait(for: [offer2Started], timeout: 5)
+        }
+
+        offer2.currentProgress = 2
+        offer2.pageIndex = 1
+        let originalOffer2Timer = offer2.timer
+        let offer0Started = expectation(description: "Offer 0 starts when paged into view")
+        let offer0Sub = offer0.$currentProgress.dropFirst().first(where: { $0 == 1 }).sink { _ in
+            DispatchQueue.main.async {
+                XCTAssertEqual(originalOffer2Timer?.isValid, false)
+                XCTAssertNil(offer2.timer)
+                XCTAssertEqual(offer0.timer?.isValid, true)
+                offer0Started.fulfill()
+            }
+        }
+        offer2.setOfferVisibility(false)
+        offer0.setOfferVisibility(true)
+        withExtendedLifetime(offer0Sub) {
+            wait(for: [offer0Started], timeout: 5)
+        }
+
+        offer0.setOfferVisibility(false)
+        offer2.setOfferVisibility(true)
+        XCTAssertEqual(offer2.currentProgress, 2)
+        XCTAssertEqual(offer2.pageIndex, 1)
+        XCTAssertEqual(offer2.timer?.isValid, true)
+    }
+
+    @MainActor
+    func test_stalePromotedWakeDoesNotReleaseReacquiredSlot() {
+        let layoutState = LayoutState(maxActiveAutoAdvancingCarousels: 1)
+        let first = DataImageCarouselViewModel.mock(images: [.mock(), .mock()], duration: 500, layoutState: layoutState)
+        let second = DataImageCarouselViewModel.mock(images: [.mock(), .mock()], duration: 500, layoutState: layoutState)
+        let third = DataImageCarouselViewModel.mock(images: [.mock(), .mock()], duration: 500, layoutState: layoutState)
+        defer {
+            [first, second, third].forEach { $0.timer?.invalidate() }
+        }
+
+        let firstStarted = expectation(description: "First carousel acquired the single slot")
+        let firstSub = first.$currentProgress.dropFirst().first(where: { $0 == 1 }).sink { _ in
+            DispatchQueue.main.async {
+                XCTAssertEqual(first.timer?.isValid, true)
+                firstStarted.fulfill()
+            }
+        }
+        first.onAppear()
+        second.onAppear()
+        third.onAppear()
+        withExtendedLifetime(firstSub) {
+            wait(for: [firstStarted], timeout: 5)
+        }
+
+        // Releasing first reserves the slot for second and queues second's stale wake on the main queue.
+        first.timer?.invalidate()
+        layoutState.releaseAutoAdvanceSlot(for: first.id)
+        second.onAppear()
+
+        let settled = expectation(description: "Stale wake drained and second timer started")
+        let secondSub = second.$currentProgress.dropFirst().first(where: { $0 == 1 }).sink { _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                XCTAssertEqual(first.timer?.isValid, false)
+                XCTAssertEqual(second.timer?.isValid, true)
+                XCTAssertNil(third.timer)
+                settled.fulfill()
+            }
+        }
+        withExtendedLifetime(secondSub) {
+            wait(for: [settled], timeout: 5)
+        }
+    }
+
+    @MainActor
+    func test_carouselVisibleFrameAndClippedReloadReleaseSlotToWaiter() {
+        let layoutState = LayoutState(maxActiveAutoAdvancingCarousels: 1)
+        let models = (0..<8).map { _ in
+            DataImageCarouselViewModel.mock(images: [.mock(), .mock()], duration: 500, layoutState: layoutState)
+        }
+        defer {
+            models.forEach { $0.timer?.invalidate() }
+        }
+        let slots = (0..<8).map { _ in
+            SlotModel(instanceGuid: nil, offer: nil, layoutVariant: nil, jwtToken: "")
+        }
+        let children = models.map { LayoutSchemaViewModel.dataImageCarousel($0) }
+        let carouselVM = CarouselViewModel(
+            children: children,
+            defaultStyle: nil,
+            viewableItems: [4],
+            peekThroughSize: [.fixed(60)],
+            eventService: nil,
+            slots: slots,
+            layoutState: layoutState
+        )
+        let distribution = CarouselDistributionComponent(
+            config: ComponentConfig(parent: .column, position: nil),
+            model: carouselVM,
+            parentWidth: .constant(320),
+            parentHeight: .constant(nil),
+            styleState: .constant(.default),
+            parentOverride: nil
+        )
+
+        // 320pt viewport, 4 offers per page, 60pt peek, 0 gap => offerWidth 50, baseShift 0:
+        // offers 0..6 intersect [0, 320), offer 7 starts at x=350 and is clipped.
+        for idx in 0...6 {
+            XCTAssertTrue(
+                distribution.isOfferFrameVisible(index: idx, offerWidth: 50, viewportWidth: 320, baseShift: 0),
+                "Offer \(idx) intersects the 320pt viewport"
+            )
+        }
+        XCTAssertFalse(
+            distribution.isOfferFrameVisible(index: 7, offerWidth: 50, viewportWidth: 320, baseShift: 0)
+        )
+
+        let offer2Started = expectation(description: "Offer 2 acquired the single slot")
+        let offer2Sub = models[2].$currentProgress.dropFirst().first(where: { $0 == 1 }).sink { _ in
+            DispatchQueue.main.async {
+                XCTAssertEqual(models[2].timer?.isValid, true)
+                XCTAssertNil(models[3].timer)
+                offer2Started.fulfill()
+            }
+        }
+        models[2].onAppear(isVisible: true)
+        models[3].onAppear(isVisible: true)
+        withExtendedLifetime(offer2Sub) {
+            wait(for: [offer2Started], timeout: 5)
+        }
+
+        let originalOffer2Timer = models[2].timer
+        let offer3Promoted = expectation(description: "Waiting offer 3 starts after clipped reload releases offer 2's slot")
+        let offer3Sub = models[3].$currentProgress
+            .dropFirst()
+            .drop(while: { $0 != 0 })
+            .first(where: { $0 == 1 })
+            .sink { _ in
+                DispatchQueue.main.async {
+                    XCTAssertEqual(originalOffer2Timer?.isValid, false)
+                    XCTAssertNil(models[2].timer)
+                    XCTAssertEqual(models[3].timer?.isValid, true)
+                    offer3Promoted.fulfill()
+                }
+            }
+        models[2].onDisappear()
+        models[2].onAppear(isVisible: false)
+        withExtendedLifetime(offer3Sub) {
+            wait(for: [offer3Promoted], timeout: 5)
+        }
+    }
+
+    @MainActor
+    func test_queuedCarouselPublishesFirstPositionAndMatchesActiveIndicator() {
+        let layoutState = LayoutState()
+        let activeCarousels = (0..<LayoutState.defaultMaxActiveAutoAdvancingCarousels).map { _ in
+            DataImageCarouselViewModel.mock(images: [.mock(), .mock()], duration: 500, layoutState: layoutState)
+        }
+        var customStateMap: RoktUXCustomStateMap? = RoktUXCustomStateMap()
+        layoutState.items[LayoutState.customStateMap] = Binding<RoktUXCustomStateMap?>(
+            get: { customStateMap },
+            set: { customStateMap = $0 }
+        )
+
+        let activeStyle = BasicStateStylingBlock<DataImageCarouselIndicatorStyles>(
+            default: .init(
+                container: nil,
+                background: nil,
+                border: nil,
+                dimension: DimensionStylingProperties(
+                    minWidth: nil,
+                    maxWidth: nil,
+                    width: .fixed(24),
+                    minHeight: nil,
+                    maxHeight: nil,
+                    height: .fixed(8),
+                    rotateZ: nil
+                ),
+                flexChild: nil,
+                spacing: nil
+            ),
+            pressed: nil,
+            hovered: nil,
+            focussed: nil,
+            disabled: nil
+        )
+        let inactiveStyle = BasicStateStylingBlock<DataImageCarouselIndicatorStyles>(
+            default: .init(
+                container: nil,
+                background: nil,
+                border: nil,
+                dimension: DimensionStylingProperties(
+                    minWidth: nil,
+                    maxWidth: nil,
+                    width: .fixed(8),
+                    minHeight: nil,
+                    maxHeight: nil,
+                    height: .fixed(8),
+                    rotateZ: nil
+                ),
+                flexChild: nil,
+                spacing: nil
+            ),
+            pressed: nil,
+            hovered: nil,
+            focussed: nil,
+            disabled: nil
+        )
+        let indicatorVM = ImageCarouselIndicatorViewModel.mock(
+            positions: 2,
+            duration: 500,
+            indicatorStyle: [inactiveStyle],
+            seenIndicatorStyle: [inactiveStyle],
+            activeIndicatorStyle: [activeStyle],
+            layoutState: layoutState,
+            shouldDisplayProgress: false
+        )
+        let queued = DataImageCarouselViewModel.mock(
+            key: "queued-carousel",
+            images: [.mock(), .mock()],
+            duration: 500,
+            indicatorViewModel: indicatorVM,
+            layoutState: layoutState,
+            transition: .slideInOut(0.3)
+        )
+        defer {
+            activeCarousels.forEach { $0.timer?.invalidate() }
+            queued.timer?.invalidate()
+        }
+
+        activeCarousels.forEach { $0.onAppear() }
+        let slotsOccupiedDeadline = Date().addingTimeInterval(3.0)
+        while activeCarousels.contains(where: { $0.timer?.isValid != true }), Date() < slotsOccupiedDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+        XCTAssertTrue(activeCarousels.allSatisfy { $0.timer?.isValid == true })
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 240))
+        let component = DataImageCarouselComponent(
+            config: ComponentConfig(parent: .column, position: 0),
+            model: queued,
+            parentWidth: .constant(320),
+            parentHeight: .constant(200),
+            styleState: .constant(.default),
+            parentOverride: nil
+        )
+        .environmentObject(GlobalScreenSize())
+        window.rootViewController = UIHostingController(rootView: component)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let positionKey = CustomStateIdentifiable(position: 0, key: .imageCarouselPosition)
+        let namedKey = CustomStateIdentifiable(position: 0, key: .imageCarouselKey(key: "queued-carousel"))
+        let indicatorReadyDeadline = Date().addingTimeInterval(3.0)
+        while customStateMap?[positionKey] != 1, Date() < indicatorReadyDeadline {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        }
+
+        XCTAssertNil(queued.timer)
+        XCTAssertEqual(queued.currentProgress, 1)
+        XCTAssertEqual(queued.pageIndex, 0)
+        XCTAssertEqual(customStateMap?[positionKey], 1)
+        XCTAssertEqual(customStateMap?[namedKey], 1)
+
+        XCTAssertEqual(indicatorVM.rowViewModels.count, 2)
+        guard let firstDotChildren = indicatorVM.rowViewModels[0].children,
+              let secondDotChildren = indicatorVM.rowViewModels[1].children,
+              firstDotChildren.count == 3,
+              secondDotChildren.count == 3,
+              case let .when(firstSeen) = firstDotChildren[0],
+              case let .when(firstActive) = firstDotChildren[1],
+              case let .when(firstNotSeen) = firstDotChildren[2],
+              case let .when(secondSeen) = secondDotChildren[0],
+              case let .when(secondActive) = secondDotChildren[1],
+              case let .when(secondNotSeen) = secondDotChildren[2]
+        else {
+            XCTFail("Expected three WhenViewModel branches per indicator item")
+            return
+        }
+
+        XCTAssertFalse(firstSeen.shouldApply())
+        XCTAssertTrue(firstActive.shouldApply())
+        XCTAssertFalse(firstNotSeen.shouldApply())
+        XCTAssertFalse(secondSeen.shouldApply())
+        XCTAssertFalse(secondActive.shouldApply())
+        XCTAssertTrue(secondNotSeen.shouldApply())
+    }
+
+    @MainActor
+    func test_hostedCarouselDistribution_transfersTimerOwnershipWhenPagingBetweenOffers() {
+        let layoutState = LayoutState(maxActiveAutoAdvancingCarousels: 1)
+        let fixedHeightStyle = [
+            BasicStateStylingBlock<DataImageCarouselStyles>(
+                default: DataImageCarouselStyles(
+                    container: nil,
+                    background: nil,
+                    border: nil,
+                    dimension: DimensionStylingProperties(
+                        minWidth: nil,
+                        maxWidth: nil,
+                        width: nil,
+                        minHeight: nil,
+                        maxHeight: nil,
+                        height: .fixed(120),
+                        rotateZ: nil
+                    ),
+                    flexChild: nil,
+                    spacing: nil
+                ),
+                pressed: nil,
+                hovered: nil,
+                focussed: nil,
+                disabled: nil
+            )
+        ]
+        let models = (0..<3).map { _ in
+            DataImageCarouselViewModel.mock(
+                images: [.mock(), .mock()],
+                duration: 500,
+                ownStyle: fixedHeightStyle,
+                layoutState: layoutState
+            )
+        }
+        defer {
+            models.forEach { $0.timer?.invalidate() }
+        }
+        let slots = (0..<3).map { _ in
+            SlotModel(instanceGuid: nil, offer: nil, layoutVariant: nil, jwtToken: "")
+        }
+        let carouselVM = CarouselViewModel(
+            children: models.map { LayoutSchemaViewModel.dataImageCarousel($0) },
+            defaultStyle: nil,
+            viewableItems: [1],
+            peekThroughSize: [.fixed(0)],
+            eventService: nil,
+            slots: slots,
+            layoutState: layoutState
+        )
+        let distribution = CarouselDistributionComponent(
+            config: ComponentConfig(parent: .column, position: nil),
+            model: carouselVM,
+            parentWidth: .constant(320),
+            parentHeight: .constant(nil),
+            styleState: .constant(.default),
+            parentOverride: nil
+        )
+        .frame(width: 320, height: 160)
+        .environmentObject(GlobalScreenSize())
+
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 400))
+        window.rootViewController = UIHostingController(rootView: distribution)
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        let waitUntilValid: (DataImageCarouselViewModel, TimeInterval) -> Void = { target, timeout in
+            let deadline = Date().addingTimeInterval(timeout)
+            while target.timer?.isValid != true, Date() < deadline {
+                RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+            }
+        }
+
+        waitUntilValid(models[0], 3.0)
+        XCTAssertEqual(models[0].timer?.isValid, true)
+        XCTAssertNil(models[1].timer)
+        XCTAssertNil(models[2].timer)
+
+        let originalOffer0Timer = models[0].timer
+        carouselVM.goToNextPage(nil)
+        waitUntilValid(models[1], 3.0)
+        XCTAssertEqual(originalOffer0Timer?.isValid, false)
+        XCTAssertNil(models[0].timer)
+        XCTAssertEqual(models[1].timer?.isValid, true)
+        XCTAssertNil(models[2].timer)
+
+        let originalOffer1Timer = models[1].timer
+        carouselVM.goToNextPage(nil)
+        waitUntilValid(models[2], 3.0)
+        XCTAssertEqual(originalOffer1Timer?.isValid, false)
+        XCTAssertNil(models[0].timer)
+        XCTAssertNil(models[1].timer)
+        XCTAssertEqual(models[2].timer?.isValid, true)
+    }
+
     func test_slidePage_matchesProgress_afterCarouselReappears() {
         let model = DataImageCarouselViewModel.mock(images: [.mock(), .mock(), .mock()], duration: 400,
                                                     transition: .slideInOut(0.3))

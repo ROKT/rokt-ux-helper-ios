@@ -22,9 +22,13 @@ protocol LayoutStateRepresenting: Hashable, Equatable, AnyObject {
     func setGlobalCustomState(key: String, value: Int)
     func resetGlobalCustomState(key: String)
     func globalCustomStateValue(for key: String) -> Int?
+    func acquireAutoAdvanceSlot(for id: UUID, onAvailable: @escaping () -> Bool) -> Bool
+    func releaseAutoAdvanceSlot(for id: UUID)
 }
 
 extension LayoutStateRepresenting {
+    func acquireAutoAdvanceSlot(for id: UUID, onAvailable: @escaping () -> Bool) -> Bool { true }
+    func releaseAutoAdvanceSlot(for id: UUID) {}
     /// Publishes the active catalog item together with the offer slot that chose it, in one write so
     /// no subscriber sees the item paired with a stale publisher.
     func publishActiveCatalogItem(_ catalogItem: CatalogItem, scopeId: String?) {

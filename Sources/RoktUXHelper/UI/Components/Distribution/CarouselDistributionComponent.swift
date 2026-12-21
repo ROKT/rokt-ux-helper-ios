@@ -126,18 +126,23 @@ struct CarouselDistributionComponent: View {
                 let pageOffset = CGFloat(model.currentPage) * -pageStride
                 let indexOffset = CGFloat(model.indexWithinPage) * -offerWidth
 
+                let totalOffset = pageOffset + indexOffset + offset + peekThroughOffset + gapOffset
+                let baseShift = (containerProxy.size.width - pageStride)/2 - peekThrough + totalOffset
+
                 HStack(alignment: rowPerpendicularAxisAlignment(alignItems: containerStyle?.alignItems),
                        spacing: gap) {
                     ForEach(model.pages, id: \.self) { page in
                         HStack(alignment: rowPerpendicularAxisAlignment(alignItems: containerStyle?.alignItems),
                                spacing: gap) {
                             build(page: page,
-                                  offerWidth: offerWidth)
+                                  offerWidth: offerWidth,
+                                  viewportWidth: containerProxy.size.width,
+                                  baseShift: baseShift)
                         }
                         .offset(x: (containerProxy.size.width - pageStride)/2 - peekThrough)
                     }
                 }
-                .offset(x: pageOffset + indexOffset + offset + peekThroughOffset + gapOffset)
+                .offset(x: totalOffset)
                 .gesture(
                     DragGesture()
                         .updating($offset, body: { value, out, _ in
@@ -208,15 +213,36 @@ struct CarouselDistributionComponent: View {
         model.layoutState?.items[LayoutState.currentProgressKey] = $currentPage
     }
 
+    func isOfferFrameVisible(
+        index: Int,
+        offerWidth: CGFloat,
+        viewportWidth: CGFloat,
+        baseShift: CGFloat
+    ) -> Bool {
+        guard viewportWidth > 0, offerWidth > 0 else { return true }
+        let offerMinX = baseShift + CGFloat(index) * (offerWidth + gap)
+        let offerMaxX = offerMinX + offerWidth
+        return offerMaxX > 0 && offerMinX < viewportWidth
+    }
+
     func build(page: [LayoutSchemaViewModel],
-               offerWidth: CGFloat) -> some View {
+               offerWidth: CGFloat,
+               viewportWidth: CGFloat = 0,
+               baseShift: CGFloat = 0) -> some View {
         ForEach(page, id: \.self) { child in
             if let childIndex = model.children?.firstIndex(of: child) {
+                let isVisible = isOfferFrameVisible(
+                    index: childIndex,
+                    offerWidth: offerWidth,
+                    viewportWidth: viewportWidth,
+                    baseShift: baseShift
+                )
                 LayoutSchemaComponent(config: config.updatePosition(childIndex),
                                       layout: child,
                                       parentWidth: $parentWidth,
                                       parentHeight: $carouselHeightMap[childIndex],
                                       styleState: $styleState)
+                .environment(\.isCarouselOfferVisible, isVisible)
                 .frame(width: offerWidth)
                 .readSize { size in
                     let newHeight = size.height

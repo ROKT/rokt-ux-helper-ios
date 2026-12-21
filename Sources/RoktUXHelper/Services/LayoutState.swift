@@ -26,6 +26,7 @@ class LayoutState: LayoutStateRepresenting {
     // (e.g. {subtotal, tax, shipping, total} after `/cart/initialize-purchase`)
     // for reactive `%^DATA.catalogRuntime.<key>^%` placeholder resolution in text view models.
     static let catalogRuntimeDataKey = "catalogRuntimeData" // [String: String]
+    static let defaultMaxActiveAutoAdvancingCarousels = 16
 
     /// Counter used during layout transformation to assign attribute indices to dropdowns.
     var nextCatalogDropdownAttributeIndex: Int = 0
@@ -37,6 +38,30 @@ class LayoutState: LayoutStateRepresenting {
     private var _cachedBreakPoints: BreakPoint?
     private var _sortedBreakPointThresholds = [CGFloat]()
     private var _globalCustomStateMap = RoktUXCustomStateMap()
+    private final class AutoAdvanceWaiterNode {
+        let id: UUID
+        let wake: () -> Bool
+        weak var prev: AutoAdvanceWaiterNode?
+        var next: AutoAdvanceWaiterNode?
+
+        init(id: UUID, wake: @escaping () -> Bool) {
+            self.id = id
+            self.wake = wake
+        }
+    }
+
+    private struct PromotedAutoAdvanceWaiter {
+        let id: UUID
+        let token: UInt64
+        let wake: () -> Bool
+    }
+
+    private var _activeAutoAdvanceTokens: [UUID: UInt64] = [:]
+    private var _waitingAutoAdvanceNodes: [UUID: AutoAdvanceWaiterNode] = [:]
+    private var _waitingAutoAdvanceHead: AutoAdvanceWaiterNode?
+    private var _waitingAutoAdvanceTail: AutoAdvanceWaiterNode?
+    private var _nextAutoAdvanceToken: UInt64 = 0
+    private let maxActiveAutoAdvancingCarousels: Int
     private var batchDepth = 0
     private var hasPendingPublish = false
     private(set) var itemsPublisher: CurrentValueSubject<[String: Any], Never> = .init([:])
@@ -115,13 +140,15 @@ class LayoutState: LayoutStateRepresenting {
          validationCoordinator: FormValidationCoordinating = FormValidationCoordinator(),
          pluginId: String? = nil,
          initialPluginViewState: RoktPluginViewState? = nil,
-         onPluginViewStateChange: ((RoktPluginViewState) -> Void)? = nil) {
+         onPluginViewStateChange: ((RoktPluginViewState) -> Void)? = nil,
+         maxActiveAutoAdvancingCarousels: Int = LayoutState.defaultMaxActiveAutoAdvancingCarousels) {
         self.actionCollection = actionCollection
         self.config = config
         self.validationCoordinator = validationCoordinator
         self.pluginId = pluginId
         self.initialPluginViewState = initialPluginViewState
         self.onPluginViewStateChange = onPluginViewStateChange
+        self.maxActiveAutoAdvancingCarousels = max(0, maxActiveAutoAdvancingCarousels)
         if let initialCustomStates = initialPluginViewState?.customStateMap {
             let globalEntries = initialCustomStates.filter { $0.key.position == nil }
             if !globalEntries.isEmpty {
@@ -236,6 +263,97 @@ class LayoutState: LayoutStateRepresenting {
             self._globalCustomStateMap.removeValue(forKey: identifier)
             DispatchQueue.main.async {
                 self.publishStateChange()
+            }
+        }
+    }
+
+    private func nextAutoAdvanceToken() -> UInt64 {
+        _nextAutoAdvanceToken &+= 1
+        return _nextAutoAdvanceToken
+    }
+
+    private func removeWaitingAutoAdvanceCarousel(for id: UUID) {
+        guard let node = _waitingAutoAdvanceNodes.removeValue(forKey: id) else { return }
+        if let prev = node.prev {
+            prev.next = node.next
+        } else {
+            _waitingAutoAdvanceHead = node.next
+        }
+        if let next = node.next {
+            next.prev = node.prev
+        } else {
+            _waitingAutoAdvanceTail = node.prev
+        }
+        node.prev = nil
+        node.next = nil
+    }
+
+    private func enqueueWaitingAutoAdvanceCarousel(for id: UUID, wake: @escaping () -> Bool) {
+        removeWaitingAutoAdvanceCarousel(for: id)
+        let node = AutoAdvanceWaiterNode(id: id, wake: wake)
+        if let tail = _waitingAutoAdvanceTail {
+            tail.next = node
+            node.prev = tail
+            _waitingAutoAdvanceTail = node
+        } else {
+            _waitingAutoAdvanceHead = node
+            _waitingAutoAdvanceTail = node
+        }
+        _waitingAutoAdvanceNodes[id] = node
+    }
+
+    private func dequeueWaitingAutoAdvanceCarousel() -> (id: UUID, wake: () -> Bool)? {
+        guard let head = _waitingAutoAdvanceHead else { return nil }
+        removeWaitingAutoAdvanceCarousel(for: head.id)
+        return (id: head.id, wake: head.wake)
+    }
+
+    func acquireAutoAdvanceSlot(for id: UUID, onAvailable: @escaping () -> Bool) -> Bool {
+        queue.sync(flags: .barrier) {
+            guard maxActiveAutoAdvancingCarousels > 0 else {
+                removeWaitingAutoAdvanceCarousel(for: id)
+                return false
+            }
+            if _activeAutoAdvanceTokens[id] != nil {
+                removeWaitingAutoAdvanceCarousel(for: id)
+                _activeAutoAdvanceTokens[id] = nextAutoAdvanceToken()
+                return true
+            }
+            if _activeAutoAdvanceTokens.count < maxActiveAutoAdvancingCarousels {
+                removeWaitingAutoAdvanceCarousel(for: id)
+                _activeAutoAdvanceTokens[id] = nextAutoAdvanceToken()
+                return true
+            }
+            enqueueWaitingAutoAdvanceCarousel(for: id, wake: onAvailable)
+            return false
+        }
+    }
+
+    func releaseAutoAdvanceSlot(for id: UUID) {
+        releaseAutoAdvanceSlot(for: id, matchingToken: nil)
+    }
+
+    private func releaseAutoAdvanceSlot(for id: UUID, matchingToken: UInt64?) {
+        let nextWaiter: PromotedAutoAdvanceWaiter? = queue.sync(flags: .barrier) {
+            if matchingToken == nil {
+                removeWaitingAutoAdvanceCarousel(for: id)
+            }
+            guard let currentToken = _activeAutoAdvanceTokens[id] else { return nil }
+            if let matchingToken, currentToken != matchingToken {
+                return nil
+            }
+            _activeAutoAdvanceTokens.removeValue(forKey: id)
+            guard _activeAutoAdvanceTokens.count < maxActiveAutoAdvancingCarousels,
+                  let next = dequeueWaitingAutoAdvanceCarousel()
+            else { return nil }
+            let promotedToken = nextAutoAdvanceToken()
+            _activeAutoAdvanceTokens[next.id] = promotedToken
+            return PromotedAutoAdvanceWaiter(id: next.id, token: promotedToken, wake: next.wake)
+        }
+        guard let nextWaiter else { return }
+        DispatchQueue.main.async { [weak self] in
+            if !nextWaiter.wake() {
+                self?.releaseAutoAdvanceSlot(for: nextWaiter.id, matchingToken: nextWaiter.token)
             }
         }
     }
