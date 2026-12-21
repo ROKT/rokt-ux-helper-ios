@@ -50,6 +50,11 @@ class StaticLinkViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
                                           callStack: src)
             return
         }
-        eventService?.openURL(url: url, type: .init(open), completionHandler: {})
+        guard let openType = RoktUXOpenURLType(url: url, linkOpenTarget: open) else {
+            eventService?.sendDiagnostics(message: kUrlErrorCode,
+                                          callStack: RoktUXOpenURLType.unsupportedURLDiagnosticMessage)
+            return
+        }
+        eventService?.openURL(url: url, type: openType, completionHandler: {})
     }
 }

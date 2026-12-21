@@ -1,5 +1,6 @@
-import XCTest
+import DcuiSchema
 @testable import RoktUXHelper
+import XCTest
 
 @available(iOS 15, *)
 final class TestCreativeResponseViewModel: XCTestCase {
@@ -11,7 +12,7 @@ final class TestCreativeResponseViewModel: XCTestCase {
         events = [RoktEventRequest]()
         self.stubUXHelper = MockUXHelper()
     }
-    
+
     func test_send_signal_impression_event() throws {
         // Arrange
         eventService = get_mock_event_processor(
@@ -24,7 +25,7 @@ final class TestCreativeResponseViewModel: XCTestCase {
 
         // Act
         viewModel.sendSignalResponseEvent()
-        
+
         // Assert
         XCTAssertEqual(events.first?.eventType, .SignalResponse)
         XCTAssertEqual(events.first?.parentGuid, "creativeInstance")
@@ -92,7 +93,7 @@ final class TestCreativeResponseViewModel: XCTestCase {
         XCTAssertEqual(events.first?.eventType, .SignalResponse)
         XCTAssertNil(events.first?.metadata.first { $0.name == kTransformedTrafficURL })
     }
-    
+
     func test_send_signal_gated_impression_event() throws {
         // Arrange
         eventService = get_mock_event_processor(
@@ -105,7 +106,7 @@ final class TestCreativeResponseViewModel: XCTestCase {
 
         // Act
         viewModel.sendSignalResponseEvent()
-        
+
         // Assert
         XCTAssertEqual(events.first?.eventType, .SignalGatedResponse)
         XCTAssertEqual(events.first?.parentGuid, "creativeInstance")
@@ -138,7 +139,7 @@ final class TestCreativeResponseViewModel: XCTestCase {
             "https://example.com/offer"
         )
     }
-    
+
     func test_get_valid_url() throws {
         // Arrange
         eventService = get_mock_event_processor(
@@ -153,7 +154,7 @@ final class TestCreativeResponseViewModel: XCTestCase {
         // Assert
         XCTAssertEqual(url, URL(string: "https://www.rokt.com"))
     }
-    
+
     func test_get_inavlid_url_nil() throws {
         // Arrange
         eventService = get_mock_event_processor(
@@ -169,7 +170,7 @@ final class TestCreativeResponseViewModel: XCTestCase {
         // Assert
         XCTAssertNil(url)
     }
-    
+
     func test_get_inavlid_url_nil_when_action_is_not_url() throws {
         // Arrange
         eventService = get_mock_event_processor(
@@ -199,11 +200,163 @@ final class TestCreativeResponseViewModel: XCTestCase {
         XCTAssertTrue(nextOfferCalled)
     }
 
+    func test_getOfferUrl_rejectsUnsafeAndMalformedURLs() {
+        let destinations = [
+            "javascript:alert(1)",
+            "JAVASCRIPT:alert(1)",
+            "data:text/html,test",
+            "file:///tmp/example",
+            "/terms",
+            "https:/terms",
+            "https:///terms",
+            "https://"
+        ]
+
+        for destination in destinations {
+            let spy = ResponseLinkEventSpy()
+            let viewModel = get_model(url: destination, eventService: spy)
+            XCTAssertNil(viewModel.getOfferUrl(), destination)
+            XCTAssertEqual(
+                spy.diagnosticCallStacks,
+                [RoktUXOpenURLType.unsupportedURLDiagnosticMessage],
+                destination
+            )
+            XCTAssertFalse(
+                spy.diagnosticCallStacks.contains(where: { $0.contains(destination) }),
+                destination
+            )
+        }
+    }
+
+    func test_getOfferUrl_allowsSupportedNonWebURLs() {
+        let destinations = [
+            "mailto:support@example.com",
+            "tel:+15550100",
+            "exampleapp://offers/123"
+        ]
+        let spy = ResponseLinkEventSpy()
+
+        for destination in destinations {
+            let viewModel = get_model(url: destination, eventService: spy)
+            XCTAssertEqual(viewModel.getOfferUrl(), URL(string: destination), destination)
+            XCTAssertTrue(spy.diagnosticCallStacks.isEmpty, destination)
+        }
+    }
+
+    func test_handleLink_preservesConfiguredModeForWebURLs() throws {
+        let cases = [
+            ResponseLinkCase(url: "http://example.com/offer", target: nil, expectedType: .internally(sessionId: nil)),
+            ResponseLinkCase(url: "https://example.com/offer", target: .internally, expectedType: .internally(sessionId: nil)),
+            ResponseLinkCase(url: "https://example.com/offer", target: .externally, expectedType: .externally),
+            ResponseLinkCase(url: "HTTPS://example.com/offer", target: .passthrough, expectedType: .passthrough)
+        ]
+
+        for testCase in cases {
+            let spy = ResponseLinkEventSpy()
+            let (layoutState, wasNextOfferCalled) = makeNextOfferLayoutState()
+            let viewModel = get_model(
+                url: testCase.url,
+                openLinks: testCase.target,
+                eventService: spy,
+                layoutState: layoutState
+            )
+            let url = try XCTUnwrap(URL(string: testCase.url))
+
+            viewModel.handleLink(url: url)
+
+            XCTAssertEqual(spy.openCount, 1, testCase.url)
+            XCTAssertEqual(spy.openedLink?.url, url, testCase.url)
+            XCTAssertEqual(spy.openedLink?.type, testCase.expectedType, testCase.url)
+            XCTAssertFalse(wasNextOfferCalled(), testCase.url)
+
+            spy.lastCompletionHandler?()
+            XCTAssertTrue(wasNextOfferCalled(), testCase.url)
+        }
+    }
+
+    func test_handleLink_routesSupportedNonWebURLsExternallyUnlessPassthrough() throws {
+        let cases = [
+            ResponseLinkCase(url: "mailto:support@example.com", target: .passthrough, expectedType: .passthrough),
+            ResponseLinkCase(url: "tel:+15550100", target: .passthrough, expectedType: .passthrough),
+            ResponseLinkCase(url: "exampleapp://offers/123", target: .passthrough, expectedType: .passthrough),
+            ResponseLinkCase(url: "mailto:support@example.com", target: nil, expectedType: .externally),
+            ResponseLinkCase(url: "tel:+15550100", target: .internally, expectedType: .externally),
+            ResponseLinkCase(url: "exampleapp://offers/123", target: .externally, expectedType: .externally)
+        ]
+
+        for testCase in cases {
+            let spy = ResponseLinkEventSpy()
+            let (layoutState, wasNextOfferCalled) = makeNextOfferLayoutState()
+            let viewModel = get_model(
+                url: testCase.url,
+                openLinks: testCase.target,
+                eventService: spy,
+                layoutState: layoutState
+            )
+            let url = try XCTUnwrap(URL(string: testCase.url))
+
+            viewModel.handleLink(url: url)
+
+            XCTAssertEqual(spy.openCount, 1, testCase.url)
+            XCTAssertEqual(spy.openedLink?.url, url, testCase.url)
+            XCTAssertEqual(spy.openedLink?.type, testCase.expectedType, testCase.url)
+            XCTAssertFalse(wasNextOfferCalled(), testCase.url)
+
+            spy.lastCompletionHandler?()
+            XCTAssertTrue(wasNextOfferCalled(), testCase.url)
+        }
+    }
+
+    func test_handleLink_discardsUnsafeAndMalformedURLsAndAdvancesOffer() throws {
+        let destinations = [
+            "javascript:alert(1)",
+            "JAVASCRIPT:alert(1)",
+            "data:text/html,test",
+            "file:///tmp/example",
+            "/terms",
+            "https:/terms",
+            "https:///terms",
+            "https://"
+        ]
+
+        for destination in destinations {
+            let spy = ResponseLinkEventSpy()
+            let (layoutState, wasNextOfferCalled) = makeNextOfferLayoutState()
+            let viewModel = get_model(
+                url: destination,
+                openLinks: .passthrough,
+                eventService: spy,
+                layoutState: layoutState
+            )
+            let url = try XCTUnwrap(URL(string: destination))
+
+            viewModel.handleLink(url: url)
+
+            XCTAssertEqual(spy.openCount, 0, destination)
+            XCTAssertEqual(
+                spy.diagnosticCallStacks,
+                [RoktUXOpenURLType.unsupportedURLDiagnosticMessage],
+                destination
+            )
+            XCTAssertTrue(wasNextOfferCalled(), destination)
+        }
+    }
+
+    private func makeNextOfferLayoutState() -> (LayoutState, () -> Bool) {
+        let actionCollection = ActionCollection()
+        var nextOfferCalled = false
+        actionCollection[.nextOffer] = { _ in
+            nextOfferCalled = true
+        }
+        return (LayoutState(actionCollection: actionCollection), { nextOfferCalled })
+    }
+
     func get_model(
         signalType: RoktUXSignalType = .signalResponse,
         url: String? = nil,
         action: Action = .url,
-        eventService: EventService,
+        openLinks: LinkOpenTarget? = nil,
+        eventService: EventDiagnosticServicing,
         layoutState: LayoutState = LayoutState()
     ) -> CreativeResponseViewModel {
         return CreativeResponseViewModel(
@@ -220,7 +373,7 @@ final class TestCreativeResponseViewModel: XCTestCase {
                                      isPositive: nil,
                                      url: url,
                                      responseJWTToken: "response-jwt"),
-            openLinks: nil,
+            openLinks: openLinks,
             layoutState: layoutState,
             eventService: eventService,
             defaultStyle: nil,
@@ -228,5 +381,44 @@ final class TestCreativeResponseViewModel: XCTestCase {
             hoveredStyle: nil,
             disabledStyle: nil
         )
+    }
+
+    private struct ResponseLinkCase {
+        let url: String
+        let target: LinkOpenTarget?
+        let expectedType: RoktUXOpenURLType
+    }
+
+    private final class ResponseLinkEventSpy: MockEventService {
+        private(set) var openCount = 0
+        private(set) var openedLink: (url: URL, type: RoktUXOpenURLType)?
+        private(set) var lastCompletionHandler: (() -> Void)?
+        private(set) var diagnosticCallStacks: [String] = []
+
+        override init() {
+            super.init()
+            useDiagnosticEvents = true
+        }
+
+        override func openURL(url: URL, type: RoktUXOpenURLType, completionHandler: @escaping () -> Void) {
+            openCount += 1
+            openedLink = (url, type)
+            lastCompletionHandler = completionHandler
+        }
+
+        override func sendEvent(
+            _ eventType: RoktUXEventType,
+            parentGuid: String,
+            extraMetadata: [RoktEventNameValue],
+            eventData: [String: String],
+            objectData: [String: String]?,
+            jwtToken: String
+        ) {
+            if eventType == .SignalSdkDiagnostic,
+               eventData[kErrorCode] == kUrlErrorCode,
+               let callStack = eventData[kErrorStackTrace] {
+                diagnosticCallStacks.append(callStack)
+            }
+        }
     }
 }

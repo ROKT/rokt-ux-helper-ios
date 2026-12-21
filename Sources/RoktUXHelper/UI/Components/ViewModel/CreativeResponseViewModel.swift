@@ -74,15 +74,34 @@ class CreativeResponseViewModel: Identifiable, Hashable, ScreenSizeAdaptive {
 
     func getOfferUrl() -> URL? {
         guard let urlString = responseOptions?.url,
-              responseOptions?.action == .url
-        else { return nil }
+              responseOptions?.action == .url,
+              let url = URL(string: urlString) else { return nil }
 
-        return URL(string: urlString)
+        guard RoktUXOpenURLType.isAllowedURL(url) else {
+            eventService?.sendDiagnostics(
+                message: kUrlErrorCode,
+                callStack: RoktUXOpenURLType.unsupportedURLDiagnosticMessage
+            )
+            return nil
+        }
+
+        return url
     }
 
     func handleLink(url: URL) {
-        eventService?.openURL(url: url, type: .init(openLinks, sessionId: (eventService as? EventService)?.sessionId),
-                              completionHandler: { [weak self] in
+        guard let openType = RoktUXOpenURLType(
+            url: url,
+            linkOpenTarget: openLinks,
+            sessionId: (eventService as? EventService)?.sessionId
+        ) else {
+            eventService?.sendDiagnostics(
+                message: kUrlErrorCode,
+                callStack: RoktUXOpenURLType.unsupportedURLDiagnosticMessage
+            )
+            goToNextOffer()
+            return
+        }
+        eventService?.openURL(url: url, type: openType, completionHandler: { [weak self] in
             self?.goToNextOffer()
         })
     }
