@@ -7,7 +7,9 @@ struct RichTextComponent: View {
     @SwiftUI.Environment(\.sizeCategory) var sizeCategory
 
     var style: RichTextStyle? {
-        model.defaultStyle?.count ?? -1 > breakpointIndex ? model.defaultStyle?[breakpointIndex] : nil
+        guard let styles = model.defaultStyle, !styles.isEmpty else { return nil }
+        let index = min(breakpointIndex, styles.count - 1)
+        return index >= 0 ? styles[index] : nil
     }
 
     var dimensionStyle: DimensionStylingProperties? { style?.dimension }
@@ -131,6 +133,10 @@ struct RichTextComponent: View {
         }
         .onChange(of: style?.text) { _ in
             model.validateFont(textStyle: style?.text)
+        }
+        .onChange(of: model.styleVersion) { _ in
+            breakpointIndex = model.updateBreakpointIndex(for: globalScreenSize.width)
+            model.breakpointIndex = breakpointIndex
         }
         .onChange(of: model.currentIndex.wrappedValue) { newIndex in
             model.refreshPlainTextIfNeeded(currentIndex: newIndex)

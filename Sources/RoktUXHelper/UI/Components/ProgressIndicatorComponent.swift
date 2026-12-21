@@ -155,46 +155,38 @@ struct ProgressIndicatorComponent: View {
                         frameChangeIndex += 1
                     }
                 }
+                .onDisappear {
+                    model.clearPageModels()
+                }
         } else {
-            EmptyView()
+            emptyContainer()
         }
     }
 
+    private func emptyContainer() -> EmptyView {
+        model.clearPageModels()
+        return EmptyView()
+    }
+
     func createContainer() -> some View {
-        let authoredMarkupVisibleLength: Int?
-        if model.textBudget != nil,
-           case .value(let text) = model.dataBinding,
-           text.utf8.elementsEqual(model.indicator.utf8),
-           RichTextViewModel.mightContainMarkup(text) {
-            authoredMarkupVisibleLength = LightweightHTMLParser.parse(html: text, baseFont: nil).length
-        } else {
-            authoredMarkupVisibleLength = nil
-        }
+        let pageRange = startIndex..<totalPages
+        let pageModels = model.resolvePageTextModels(
+            for: pageRange,
+            currentIndex: currentIndex,
+            screenWidth: globalScreenSize.width
+        )
 
         return HStack(alignment: rowPerpendicularAxisAlignment(alignItems: containerStyle?.alignItems),
                       spacing: CGFloat(containerStyle?.gap ?? 0)) {
-            ForEach((startIndex..<totalPages), id: \.self) { index in
-                let isSeenIndex = index < currentIndex
-                let isActiveIndex = index == currentIndex
-                let style = isSeenIndex ? model.seenIndicatorStyle : (
-                    isActiveIndex ? model.activeIndicatorStyle :
-                        model.indicatorStyle
+            ForEach(pageRange, id: \.self) { index in
+                let role: ProgressIndicatorViewModel.IndicatorRole = index < currentIndex ? .seen : (
+                    index == currentIndex ? .active : .inactive
                 )
-
+                let style = model.indicatorStyles(for: role)
                 let breakpointStyle = style?.count ?? -1 > breakpointIndex ? style?[breakpointIndex] : nil
-                let model = ProgressIndicatorComponent.createAndBindRichTextUIModel(
-                    value: "\(index)",
-                    dataBinding: model.dataBinding,
-                    defaultStyle: style,
-                    layoutState: model.layoutState,
-                    eventService: model.eventService,
-                    imageLoader: model.imageLoader,
-                    textBudget: model.textBudget,
-                    parentReservation: model.textExpansion,
-                    authoredMarkupVisibleLength: authoredMarkupVisibleLength
-                )
+                let pageModel = pageModels[index - startIndex]
                 RichTextComponent(config: config.updateParent(.row),
-                                  model: model,
+                                  model: pageModel,
                                   parentWidth: $availableWidth,
                                   parentHeight: $availableHeight,
                                   parentOverride:
@@ -212,73 +204,12 @@ struct ProgressIndicatorComponent: View {
                                         stretchChildren: containerStyle?.alignItems == .stretch
                                     ),
                                   borderStyle: breakpointStyle?.border)
-                                  // overrides default text color with indicator style's text color
-                .foregroundColor(hex: breakpointStyle?.text?.textColor?.getAdaptiveColor(colorScheme))
+                    // overrides default text color with indicator style's text color
+                    .foregroundColor(hex: breakpointStyle?.text?.textColor?.getAdaptiveColor(colorScheme))
             }
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityAnnouncement)
         .accessibilityHidden(isAccessibilityHidden)
-    }
-
-    private static func createAndBindRichTextUIModel(
-        value: String?,
-        dataBinding: DataBinding<String>,
-        defaultStyle: [IndicatorStyles]?,
-        layoutState: (any LayoutStateRepresenting)?,
-        eventService: EventDiagnosticServicing?,
-        imageLoader: RoktUXImageLoader?,
-        textBudget: BNFPlacementTextBudget?,
-        parentReservation: BNFPlacementTextBudget.Reservation?,
-        authoredMarkupVisibleLength: Int?
-    ) -> RichTextViewModel {
-        let model = RichTextViewModel(
-            value: value,
-            defaultStyle: toTextStyleModel(defaultStyle),
-            linkStyle: nil,
-            openLinks: nil,
-            stateDataExpansionClosure: ProgressIndicatorViewModel.performDataExpansion,
-            layoutState: layoutState,
-            eventService: eventService,
-            textBudget: textBudget
-        )
-
-        switch dataBinding {
-        case .value(let text):
-            model.applyMappedText(transferring: parentReservation) { _, limit in
-                if let authoredMarkupVisibleLength {
-                    guard authoredMarkupVisibleLength <= limit else {
-                        return BNFExpander.Result(text: "", truncation: .expandedLength)
-                    }
-                    return BNFExpander.Result(
-                        text: text,
-                        truncation: nil,
-                        chargedLength: authoredMarkupVisibleLength
-                    )
-                }
-                guard BNFExpander.fits(text, maxLength: limit) else {
-                    return BNFExpander.Result(text: "", truncation: .expandedLength)
-                }
-                return BNFExpander.Result(text: text, truncation: nil)
-            }
-        case .state:
-            model.updateDataBinding(dataBinding: dataBinding)
-        }
-
-        return model
-    }
-
-    private static func toTextStyleModel(_ styles: [IndicatorStyles]?) -> [RichTextStyle]? {
-        guard let styles else { return nil }
-        var richTextStyles = [RichTextStyle]()
-
-        styles.forEach { style in
-            richTextStyles.append(RichTextStyle(dimension: style.dimension,
-                                                flexChild: style.flexChild,
-                                                spacing: style.spacing,
-                                                background: style.background,
-                                                text: style.text))
-        }
-        return richTextStyles
     }
 }

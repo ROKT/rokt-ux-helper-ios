@@ -530,6 +530,418 @@ final class TestProgressIndicatorComponent: XCTestCase {
         XCTAssertTrue(resolvedPages[1].boundValue.isEmpty)
     }
 
+    @MainActor
+    func test_progress_indicator_retains_page_text_models_across_rerenders() throws {
+        let layoutState = LayoutState()
+        layoutState.items[LayoutState.totalItemsKey] = 2
+        layoutState.items[LayoutState.viewableItemsKey] = Binding<Int>.constant(1)
+        layoutState.items[LayoutState.currentProgressKey] = Binding<Int>.constant(0)
+        let indicator = "<b>•</b>"
+        let viewModel = ProgressIndicatorViewModel(
+            indicator: indicator,
+            defaultStyle: nil,
+            indicatorStyle: nil,
+            activeIndicatorStyle: nil,
+            seenIndicatorStyle: nil,
+            startPosition: nil,
+            accessibilityHidden: nil,
+            layoutState: layoutState,
+            eventService: nil
+        )
+        viewModel.updateDataBinding(dataBinding: .value(indicator))
+
+        let firstPages = try TestPlaceHolder(layout: .progressIndicator(viewModel), layoutState: layoutState)
+            .inspect().view(TestPlaceHolder.self)
+            .view(EmbeddedComponent.self)
+            .vStack()[0]
+            .view(LayoutSchemaComponent.self)
+            .view(ProgressIndicatorComponent.self)
+            .actualView()
+            .inspect()
+            .hStack()
+            .forEach(0)
+            .findAll(RichTextComponent.self)
+            .map { try $0.actualView().model }
+
+        guard firstPages.count == 2 else {
+            return XCTFail("Expected 2 initial page models, got \(firstPages.count)")
+        }
+        let rendered = expectation(description: "Initial HTML rendered")
+        DispatchQueue.main.async { rendered.fulfill() }
+        wait(for: [rendered], timeout: 2)
+        XCTAssertEqual(firstPages.map(\.attributedString.string), ["•", "•"])
+
+        let secondPages = try TestPlaceHolder(layout: .progressIndicator(viewModel), layoutState: layoutState)
+            .inspect().view(TestPlaceHolder.self)
+            .view(EmbeddedComponent.self)
+            .vStack()[0]
+            .view(LayoutSchemaComponent.self)
+            .view(ProgressIndicatorComponent.self)
+            .actualView()
+            .inspect()
+            .hStack()
+            .forEach(0)
+            .findAll(RichTextComponent.self)
+            .map { try $0.actualView().model }
+
+        guard secondPages.count == 2 else {
+            return XCTFail("Expected 2 re-rendered page models, got \(secondPages.count)")
+        }
+        XCTAssertTrue(firstPages[0] === secondPages[0])
+        XCTAssertTrue(firstPages[1] === secondPages[1])
+        XCTAssertEqual(secondPages.map(\.attributedString.string), ["•", "•"])
+    }
+
+    private final class HostedProgressState: ObservableObject {
+        @Published var currentPage: Int
+        @Published var viewable: Int
+        @Published var isMounted: Bool
+
+        init(currentPage: Int = 0, viewable: Int = 1, isMounted: Bool = true) {
+            self.currentPage = currentPage
+            self.viewable = viewable
+            self.isMounted = isMounted
+        }
+    }
+
+    private struct HostedProgressIndicator: View {
+        @ObservedObject var state: HostedProgressState
+        let viewModel: ProgressIndicatorViewModel
+        let screenSize: GlobalScreenSize
+
+        var body: some View {
+            Group {
+                if state.isMounted {
+                    ProgressIndicatorComponent(
+                        config: ComponentConfig(parent: .root, position: 0),
+                        model: viewModel,
+                        parentWidth: .constant(nil),
+                        parentHeight: .constant(nil),
+                        parentOverride: nil
+                    )
+                } else {
+                    EmptyView()
+                }
+            }
+            .environmentObject(screenSize)
+        }
+    }
+
+    private func makeIndicatorTextStyle(fontSize: Float) -> TextStylingProperties {
+        TextStylingProperties(
+            textColor: nil,
+            fontSize: fontSize,
+            fontFamily: nil,
+            fontWeight: nil,
+            lineHeight: nil,
+            horizontalTextAlign: nil,
+            baselineTextAlign: nil,
+            fontStyle: nil,
+            textTransform: nil,
+            letterSpacing: nil,
+            textDecoration: nil,
+            lineLimit: nil
+        )
+    }
+
+    private func renderedFontPointSize(of model: RichTextViewModel) -> CGFloat? {
+        guard model.attributedString.length > 0,
+              let font = model.attributedString.attribute(.font, at: 0, effectiveRange: nil) as? UIFont
+        else { return nil }
+        return font.pointSize
+    }
+
+    @MainActor
+    func test_progress_indicator_updates_role_style_and_prunes_removed_pages() throws {
+        let state = HostedProgressState(currentPage: 0, viewable: 1, isMounted: true)
+        let screenSize = GlobalScreenSize()
+        screenSize.width = 400
+
+        let layoutState = LayoutState()
+        layoutState.items[LayoutState.totalItemsKey] = 3
+        layoutState.items[LayoutState.viewableItemsKey] = Binding<Int>.constant(state.viewable)
+        layoutState.items[LayoutState.currentProgressKey] = Binding<Int>.constant(state.currentPage)
+        layoutState.items[LayoutState.breakPointsSharedKey] = ["wide": Float(320)]
+
+        let inactiveStyle = IndicatorStyles(
+            container: nil,
+            background: nil,
+            border: nil,
+            dimension: nil,
+            flexChild: nil,
+            spacing: SpacingStylingProperties(padding: "2", margin: nil, offset: nil),
+            text: makeIndicatorTextStyle(fontSize: 12)
+        )
+        let activeCompactStyle = IndicatorStyles(
+            container: nil,
+            background: nil,
+            border: nil,
+            dimension: nil,
+            flexChild: nil,
+            spacing: SpacingStylingProperties(padding: "2", margin: nil, offset: nil),
+            text: makeIndicatorTextStyle(fontSize: 16)
+        )
+        let activeWideStyle = IndicatorStyles(
+            container: nil,
+            background: nil,
+            border: nil,
+            dimension: nil,
+            flexChild: nil,
+            spacing: SpacingStylingProperties(padding: "24", margin: nil, offset: nil),
+            text: makeIndicatorTextStyle(fontSize: 28)
+        )
+        let seenStyle = IndicatorStyles(
+            container: nil,
+            background: nil,
+            border: nil,
+            dimension: nil,
+            flexChild: nil,
+            spacing: SpacingStylingProperties(padding: "4", margin: nil, offset: nil),
+            text: makeIndicatorTextStyle(fontSize: 14)
+        )
+
+        let expectedInactiveSize = try XCTUnwrap(inactiveStyle.text?.styledUIFont?.pointSize)
+        let expectedActiveWideFont = try XCTUnwrap(activeWideStyle.text?.styledUIFont)
+        let expectedActiveWideSize = expectedActiveWideFont.pointSize
+        let expectedSeenSize = try XCTUnwrap(seenStyle.text?.styledUIFont?.pointSize)
+
+        let budget = BNFPlacementTextBudget(limit: 20)
+        let indicator = "<b>••</b>"
+        let viewModel = ProgressIndicatorViewModel(
+            indicator: indicator,
+            defaultStyle: nil,
+            indicatorStyle: [inactiveStyle],
+            activeIndicatorStyle: [activeCompactStyle, activeWideStyle],
+            seenIndicatorStyle: [seenStyle],
+            startPosition: nil,
+            accessibilityHidden: nil,
+            layoutState: layoutState,
+            eventService: nil,
+            textBudget: budget
+        )
+        viewModel.updateDataBinding(dataBinding: .value(indicator))
+
+        let host = UIHostingController(rootView: HostedProgressIndicator(
+            state: state,
+            viewModel: viewModel,
+            screenSize: screenSize
+        ))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 400, height: 200))
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.rootViewController = nil
+            window.isHidden = true
+        }
+        host.view.layoutIfNeeded()
+
+        func updateProgress(currentPage: Int, viewable: Int? = nil) {
+            let nextViewable = viewable ?? state.viewable
+            layoutState.items[LayoutState.viewableItemsKey] = Binding<Int>.constant(nextViewable)
+            layoutState.items[LayoutState.currentProgressKey] = Binding<Int>.constant(currentPage)
+            state.viewable = nextViewable
+            state.currentPage = currentPage
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+        }
+
+        let mountedWide = expectation(for: NSPredicate { _, _ in
+            host.sizeThatFits(in: CGSize(width: 400, height: 200)).height >= expectedActiveWideFont.lineHeight + 40
+        }, evaluatedWith: nil)
+        wait(for: [mountedWide], timeout: 3)
+
+        let firstPage: RichTextViewModel
+        weak var droppedPage: RichTextViewModel?
+        do {
+            let initialModels = viewModel.resolvePageTextModels(for: 0..<3, currentIndex: 0)
+            guard initialModels.count == 3 else {
+                return XCTFail("Expected 3 initial page models, got \(initialModels.count)")
+            }
+            let initialRendered = expectation(for: NSPredicate { _, _ in
+                initialModels[0].breakpointIndex == 1 &&
+                    self.renderedFontPointSize(of: initialModels[0]) == expectedActiveWideSize &&
+                    self.renderedFontPointSize(of: initialModels[1]) == expectedInactiveSize &&
+                    self.renderedFontPointSize(of: initialModels[2]) == expectedInactiveSize
+            }, evaluatedWith: nil)
+            wait(for: [initialRendered], timeout: 3)
+
+            let initialVersion0 = initialModels[0].styleVersion
+            let initialVersion1 = initialModels[1].styleVersion
+
+            updateProgress(currentPage: 1)
+
+            let advancedRendered = expectation(for: NSPredicate { _, _ in
+                initialModels[0].styleVersion > initialVersion0 &&
+                    initialModels[1].styleVersion > initialVersion1 &&
+                    initialModels[0].breakpointIndex == 0 &&
+                    initialModels[1].breakpointIndex == 1 &&
+                    self.renderedFontPointSize(of: initialModels[0]) == expectedSeenSize &&
+                    self.renderedFontPointSize(of: initialModels[1]) == expectedActiveWideSize &&
+                    self.renderedFontPointSize(of: initialModels[2]) == expectedInactiveSize
+            }, evaluatedWith: nil)
+            wait(for: [advancedRendered], timeout: 3)
+
+            let advancedWideSpacing = expectation(for: NSPredicate { _, _ in
+                host.view.setNeedsLayout()
+                host.view.layoutIfNeeded()
+                return host.sizeThatFits(in: CGSize(width: 400, height: 200)).height >= expectedActiveWideFont.lineHeight + 40
+            }, evaluatedWith: nil)
+            wait(for: [advancedWideSpacing], timeout: 3)
+
+            let advancedModels = viewModel.resolvePageTextModels(for: 0..<3, currentIndex: 1)
+            guard advancedModels.count == 3 else {
+                return XCTFail("Expected 3 advanced page models, got \(advancedModels.count)")
+            }
+            XCTAssertTrue(initialModels[0] === advancedModels[0])
+            XCTAssertTrue(initialModels[1] === advancedModels[1])
+            XCTAssertTrue(initialModels[2] === advancedModels[2])
+
+            firstPage = initialModels[0]
+            droppedPage = initialModels[2]
+        }
+
+        XCTAssertNotNil(droppedPage)
+        updateProgress(currentPage: 0, viewable: 3)
+
+        let pruned = expectation(for: NSPredicate { _, _ in
+            droppedPage == nil
+        }, evaluatedWith: nil)
+        wait(for: [pruned], timeout: 3)
+        XCTAssertNil(droppedPage)
+
+        let shrunkPages = viewModel.resolvePageTextModels(for: 0..<1, currentIndex: 0)
+        guard shrunkPages.count == 1 else {
+            return XCTFail("Expected 1 shrunk page model, got \(shrunkPages.count)")
+        }
+        XCTAssertTrue(firstPage === shrunkPages[0])
+
+        viewModel.updateDataBinding(dataBinding: .value("<b>•</b>"))
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        let reboundPages = viewModel.resolvePageTextModels(for: 0..<1, currentIndex: 0)
+        guard reboundPages.count == 1 else {
+            return XCTFail("Expected 1 rebound page model, got \(reboundPages.count)")
+        }
+        XCTAssertFalse(firstPage === reboundPages[0])
+        XCTAssertEqual(reboundPages[0].boundValue, "<b>•</b>")
+    }
+
+    @MainActor
+    func test_progress_indicator_hosted_removal_clears_cached_pages_and_refunds_budget() throws {
+        let state = HostedProgressState(currentPage: 0, viewable: 1, isMounted: true)
+        let screenSize = GlobalScreenSize()
+        screenSize.width = 320
+
+        let layoutState = LayoutState()
+        layoutState.items[LayoutState.totalItemsKey] = 1
+        layoutState.items[LayoutState.viewableItemsKey] = Binding(get: { state.viewable }, set: { state.viewable = $0 })
+        layoutState.items[LayoutState.currentProgressKey] = Binding(get: { state.currentPage }, set: { state.currentPage = $0 })
+
+        let budget = BNFPlacementTextBudget(limit: 10)
+        let indicator = String(repeating: "a", count: 10)
+        let viewModel = ProgressIndicatorViewModel(
+            indicator: indicator,
+            defaultStyle: nil,
+            indicatorStyle: nil,
+            activeIndicatorStyle: nil,
+            seenIndicatorStyle: nil,
+            startPosition: nil,
+            accessibilityHidden: nil,
+            layoutState: layoutState,
+            eventService: nil,
+            textBudget: budget
+        )
+        viewModel.updateDataBinding(dataBinding: .value(indicator))
+
+        let host = UIHostingController(rootView: HostedProgressIndicator(
+            state: state,
+            viewModel: viewModel,
+            screenSize: screenSize
+        ))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.rootViewController = nil
+            window.isHidden = true
+        }
+        host.view.layoutIfNeeded()
+
+        let mounted = expectation(for: NSPredicate { _, _ in
+            host.sizeThatFits(in: CGSize(width: 320, height: 120)).height > 0
+        }, evaluatedWith: nil)
+        wait(for: [mounted], timeout: 3)
+
+        weak var cachedPage: RichTextViewModel?
+        do {
+            let pages = viewModel.resolvePageTextModels(for: 0..<1, currentIndex: 0)
+            guard pages.count == 1 else {
+                return XCTFail("Expected 1 cached page model, got \(pages.count)")
+            }
+            cachedPage = pages[0]
+        }
+        XCTAssertNotNil(cachedPage)
+
+        let probe = BNFPlacementTextBudget.Reservation(budget)
+        XCTAssertFalse(probe.retainDisplay(length: 2, baseLength: 0))
+
+        state.isMounted = false
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+
+        let released = expectation(for: NSPredicate { _, _ in
+            cachedPage == nil
+        }, evaluatedWith: nil)
+        wait(for: [released], timeout: 3)
+
+        XCTAssertNil(cachedPage)
+        XCTAssertTrue(probe.retainDisplay(length: 10, baseLength: 0))
+        XCTAssertEqual(viewModel.indicator, indicator)
+    }
+
+    @MainActor
+    func test_progress_indicator_unmount_clears_cached_pages_and_refunds_budget() throws {
+        let layoutState = LayoutState()
+        layoutState.items[LayoutState.totalItemsKey] = 1
+        layoutState.items[LayoutState.viewableItemsKey] = Binding<Int>.constant(1)
+        layoutState.items[LayoutState.currentProgressKey] = Binding<Int>.constant(0)
+        let budget = BNFPlacementTextBudget(limit: 10)
+        let indicator = String(repeating: "a", count: 10)
+        let viewModel = ProgressIndicatorViewModel(
+            indicator: indicator,
+            defaultStyle: nil,
+            indicatorStyle: nil,
+            activeIndicatorStyle: nil,
+            seenIndicatorStyle: nil,
+            startPosition: nil,
+            accessibilityHidden: nil,
+            layoutState: layoutState,
+            eventService: nil,
+            textBudget: budget
+        )
+        viewModel.updateDataBinding(dataBinding: .value(indicator))
+
+        weak var cachedPage: RichTextViewModel?
+        do {
+            let pages = viewModel.resolvePageTextModels(for: 0..<1, currentIndex: 0)
+            guard pages.count == 1 else {
+                return XCTFail("Expected 1 cached page model, got \(pages.count)")
+            }
+            cachedPage = pages[0]
+        }
+
+        let probe = BNFPlacementTextBudget.Reservation(budget)
+        XCTAssertFalse(probe.retainDisplay(length: 2, baseLength: 0))
+
+        viewModel.clearPageModels()
+        let drained = expectation(description: "Cleared page released")
+        DispatchQueue.main.async { drained.fulfill() }
+        wait(for: [drained], timeout: 2)
+
+        XCTAssertNil(cachedPage)
+        XCTAssertTrue(probe.retainDisplay(length: 10, baseLength: 0))
+    }
+
     func get_model(model: ProgressIndicatorModel<WhenPredicate>) throws -> ProgressIndicatorViewModel {
         let transformer = LayoutTransformer(layoutPlugin: get_mock_layout_plugin())
         return try transformer.getProgressIndicatorUIModel(model, context: .outer([]))

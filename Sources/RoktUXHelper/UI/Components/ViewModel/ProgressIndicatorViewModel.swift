@@ -4,6 +4,17 @@ import Combine
 
 @available(iOS 15, *)
 class ProgressIndicatorViewModel: Identifiable, Hashable, ObservableObject {
+    enum IndicatorRole: Equatable {
+        case seen
+        case active
+        case inactive
+    }
+
+    private struct PageTextEntry {
+        var role: IndicatorRole
+        let model: RichTextViewModel
+    }
+
     let id: UUID = UUID()
 
     let indicator: String
@@ -23,6 +34,7 @@ class ProgressIndicatorViewModel: Identifiable, Hashable, ObservableObject {
     private var refusedMappingLimit: Int?
     private var retryableValueResolver: ((Int) -> BNFExpander.Result)?
     private var hasReportedTruncation = false
+    private var pageModels: [Int: PageTextEntry] = [:]
     var imageLoader: RoktUXImageLoader? {
         layoutState?.imageLoader
     }
@@ -82,6 +94,7 @@ class ProgressIndicatorViewModel: Identifiable, Hashable, ObservableObject {
             refusedMappingLimit = nil
             retryableValueResolver = nil
             updateBudgetRefundObserver()
+            pageModels.removeAll()
             _ = textExpansion?.retainDisplay(length: 0, baseLength: 0)
             self.dataBinding = dataBinding
         case .value(let rawText):
@@ -94,6 +107,8 @@ class ProgressIndicatorViewModel: Identifiable, Hashable, ObservableObject {
     }
 
     private func applyValueBinding(_ resolve: @escaping (Int) -> BNFExpander.Result) {
+        budgetRefundObserver = nil
+        pageModels.removeAll()
         var attemptLimit: Int?
         let expansion = expandMappedText { limit in
             attemptLimit = limit
@@ -151,11 +166,145 @@ class ProgressIndicatorViewModel: Identifiable, Hashable, ObservableObject {
         BNFExpander.reportTruncation(truncation, to: eventService)
     }
 
+    func indicatorStyles(for role: IndicatorRole) -> [IndicatorStyles]? {
+        switch role {
+        case .seen:
+            return seenIndicatorStyle
+        case .active:
+            return activeIndicatorStyle
+        case .inactive:
+            return indicatorStyle
+        }
+    }
+
+    func clearPageModels() {
+        guard !pageModels.isEmpty else { return }
+        let removed = Array(pageModels.values)
+        pageModels.removeAll()
+        // Release outside SwiftUI body evaluation so budget refunds never publish mid-update.
+        DispatchQueue.main.async { _ = removed }
+    }
+
+    func resolvePageTextModels(
+        for range: Range<Int>,
+        currentIndex: Int,
+        screenWidth: CGFloat? = nil
+    ) -> [RichTextViewModel] {
+        if !pageModels.isEmpty {
+            let removed = pageModels.filter { !range.contains($0.key) }.map(\.value)
+            if !removed.isEmpty {
+                pageModels = pageModels.filter { range.contains($0.key) }
+                // Release outside SwiftUI body evaluation so budget refunds never publish mid-update.
+                DispatchQueue.main.async { _ = removed }
+            }
+        }
+
+        var authoredMarkupVisibleLength: Int?
+        var computedAuthoredMarkupLength = false
+
+        return range.map { index in
+            let role: IndicatorRole = index < currentIndex ? .seen : (index == currentIndex ? .active : .inactive)
+            if var existing = pageModels[index] {
+                if existing.role != role {
+                    existing.role = role
+                    existing.model.updateDefaultStyle(
+                        Self.toTextStyleModel(indicatorStyles(for: role)),
+                        screenWidth: screenWidth
+                    )
+                    pageModels[index] = existing
+                }
+                return existing.model
+            }
+
+            if !computedAuthoredMarkupLength {
+                computedAuthoredMarkupLength = true
+                if textBudget != nil,
+                   case .value(let text) = dataBinding,
+                   text.utf8.elementsEqual(indicator.utf8),
+                   RichTextViewModel.mightContainMarkup(text) {
+                    authoredMarkupVisibleLength = LightweightHTMLParser.parse(html: text, baseFont: nil).length
+                }
+            }
+
+            let created = Self.createAndBindRichTextUIModel(
+                value: "\(index)",
+                dataBinding: dataBinding,
+                defaultStyle: indicatorStyles(for: role),
+                layoutState: layoutState,
+                eventService: eventService,
+                textBudget: textBudget,
+                parentReservation: textExpansion,
+                authoredMarkupVisibleLength: authoredMarkupVisibleLength
+            )
+            pageModels[index] = PageTextEntry(role: role, model: created)
+            return created
+        }
+    }
+
     static func performDataExpansion(value: String?) -> String? {
         guard let value,
               let valueAsInt = Int(value)
         else { return value }
 
         return "\(valueAsInt + 1)"
+    }
+
+    private static func createAndBindRichTextUIModel(
+        value: String?,
+        dataBinding: DataBinding<String>,
+        defaultStyle: [IndicatorStyles]?,
+        layoutState: (any LayoutStateRepresenting)?,
+        eventService: EventDiagnosticServicing?,
+        textBudget: BNFPlacementTextBudget?,
+        parentReservation: BNFPlacementTextBudget.Reservation?,
+        authoredMarkupVisibleLength: Int?
+    ) -> RichTextViewModel {
+        let model = RichTextViewModel(
+            value: value,
+            defaultStyle: toTextStyleModel(defaultStyle),
+            linkStyle: nil,
+            openLinks: nil,
+            stateDataExpansionClosure: ProgressIndicatorViewModel.performDataExpansion,
+            layoutState: layoutState,
+            eventService: eventService,
+            textBudget: textBudget
+        )
+
+        switch dataBinding {
+        case .value(let text):
+            model.applyMappedText(transferring: parentReservation) { _, limit in
+                if let authoredMarkupVisibleLength {
+                    guard authoredMarkupVisibleLength <= limit else {
+                        return BNFExpander.Result(text: "", truncation: .expandedLength)
+                    }
+                    return BNFExpander.Result(
+                        text: text,
+                        truncation: nil,
+                        chargedLength: authoredMarkupVisibleLength
+                    )
+                }
+                guard BNFExpander.fits(text, maxLength: limit) else {
+                    return BNFExpander.Result(text: "", truncation: .expandedLength)
+                }
+                return BNFExpander.Result(text: text, truncation: nil)
+            }
+        case .state:
+            model.updateDataBinding(dataBinding: dataBinding)
+        }
+
+        return model
+    }
+
+    private static func toTextStyleModel(_ styles: [IndicatorStyles]?) -> [RichTextStyle]? {
+        guard let styles else { return nil }
+        return styles.map { style in
+            RichTextStyle(
+                dimension: style.dimension,
+                flexChild: style.flexChild,
+                spacing: style.spacing,
+                background: style.background,
+                text: style.text
+            )
+        }
     }
 }

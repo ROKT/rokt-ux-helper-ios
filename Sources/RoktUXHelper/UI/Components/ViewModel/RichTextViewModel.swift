@@ -37,7 +37,7 @@ class RichTextViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAda
     private weak var eventService: EventDiagnosticServicing?
 
     let id: UUID = UUID()
-    let defaultStyle: [RichTextStyle]?
+    private(set) var defaultStyle: [RichTextStyle]?
     let linkStyle: [InLineTextStyle]?
     let openLinks: LinkOpenTarget?
     weak var layoutState: (any LayoutStateRepresenting)?
@@ -49,6 +49,7 @@ class RichTextViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAda
     @LazyPublished var attributedString = NSAttributedString("")
     /// Cached plain-text fallback shown while waiting for the attributed render.
     @LazyPublished private(set) var stateReplacedText = ""
+    @LazyPublished private(set) var styleVersion = 0
 
     var imageLoader: RoktUXImageLoader? {
         layoutState?.imageLoader
@@ -148,7 +149,9 @@ class RichTextViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAda
     }
 
     private func breakpointDefaultStyle(at index: Int) -> RichTextStyle? {
-        (defaultStyle?.count ?? -1 > index) ? defaultStyle?[index] : nil
+        guard let defaultStyle, !defaultStyle.isEmpty else { return nil }
+        let clampedIndex = min(index, defaultStyle.count - 1)
+        return clampedIndex >= 0 ? defaultStyle[clampedIndex] : nil
     }
 
     private var breakpointDefaultStyle: RichTextStyle? {
@@ -583,6 +586,21 @@ class RichTextViewModel: Hashable, Identifiable, ObservableObject, ScreenSizeAda
     /// Breakpoint callbacks are deferred and must not restore an older color scheme.
     func refreshAttributedString() {
         transformValueToAttributedString()
+    }
+
+    func updateDefaultStyle(_ defaultStyle: [RichTextStyle]?, screenWidth: CGFloat? = nil) {
+        let bothNil = self.defaultStyle == nil && defaultStyle == nil
+        self.defaultStyle = defaultStyle
+        guard !bothNil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if let screenWidth {
+                self.breakpointIndex = self.updateBreakpointIndex(for: screenWidth)
+            }
+            self.styleVersion &+= 1
+            self.refreshPlainTextIfNeeded()
+            self.refreshAttributedString()
+        }
     }
 
     func validateFont(textStyle: TextStylingProperties?) {
