@@ -90,6 +90,7 @@ struct DataImageCarouselComponent: View {
 
     // Carousel specific states
     @State private var currentImage = 0
+    @State private var previousFadeImage: Int?
     @State private var page = 0
     @State private var isAutoScrolling = true
     @State private var availableWidth: CGFloat?
@@ -126,12 +127,21 @@ struct DataImageCarouselComponent: View {
             ) {
                 switch model.transition {
                 case let .slideInOut(duration):
+                    let activeIndices = activeSlidePageIndices
                     imageView(for: model.images[0]).opacity(0.0)
                     HSPageView(page: $page) {
                         ForEach(0..<model.images.count, id: \.self) { index in
-                            imageView(for: model.images[index]).tag(index)
+                            imageView(
+                                for: model.images[index],
+                                defersInlineBase64Decode: !activeIndices.contains(index)
+                            )
+                            .tag(index)
                         }
-                        imageView(for: model.images[0]).tag(model.images.count)
+                        imageView(
+                            for: model.images[0],
+                            defersInlineBase64Decode: !activeIndices.contains(model.images.count)
+                        )
+                        .tag(model.images.count)
                     }
                     .disabled(true)
                     .tabViewStyle(PageTabViewStyle(indexDisplayMode: .never))
@@ -153,13 +163,18 @@ struct DataImageCarouselComponent: View {
                         }
                     }
                 case let .fadeInOut(duration):
+                    let activeIndices = activeFadeSlideIndices
                     ForEach(0..<model.images.count, id: \.self) { index in
-                        imageView(for: model.images[index])
-                            .opacity(index == currentImage ? 1 : 0)
+                        imageView(
+                            for: model.images[index],
+                            defersInlineBase64Decode: !activeIndices.contains(index)
+                        )
+                        .opacity(index == currentImage ? 1 : 0)
                     }
                     .onReceive(model.$currentProgress.dropFirst()) { currentProgress in
                         let newPosition = max(currentProgress - 1, 0)
                         guard newPosition != currentImage, model.images.indices.contains(newPosition) else { return }
+                        previousFadeImage = currentImage
                         withAnimation(.easeInOut(duration: duration/1000.0)) {
                             currentImage = newPosition
                         }
@@ -226,13 +241,44 @@ struct DataImageCarouselComponent: View {
         }
     }
 
-    private func imageView(for image: CreativeImage) -> some View {
+    private var activeSlidePageIndices: Set<Int> {
+        let count = model.images.count
+        guard count > 3 else { return Set(0...count) }
+        let current = min(max(page, 0), count)
+        var indices: Set<Int> = [current]
+        if current > 0 {
+            indices.insert(current - 1)
+        }
+        if current < count {
+            indices.insert(current + 1)
+        }
+        if current == count {
+            indices.insert(0)
+            indices.insert(1)
+        }
+        return indices
+    }
+
+    private var activeFadeSlideIndices: Set<Int> {
+        let count = model.images.count
+        guard count > 3 else { return Set(0..<count) }
+        let active = min(max(currentImage, 0), count - 1)
+        let next = (active + 1) % count
+        var indices: Set<Int> = [active, next]
+        if let previous = previousFadeImage, model.images.indices.contains(previous) {
+            indices.insert(previous)
+        }
+        return indices
+    }
+
+    private func imageView(for image: CreativeImage, defersInlineBase64Decode: Bool = false) -> some View {
         AsyncImageView(
             imageUrl: ThemeUrl(light: image.light ?? "", dark: image.dark ?? ""),
             scale: .fit,
             alt: image.accessibilityAltText,
             imageLoader: model.imageLoader,
-            isImageValid: .constant(true)
+            isImageValid: .constant(true),
+            defersInlineBase64Decode: defersInlineBase64Decode
         )
         .frame(maxWidth: .infinity)
         .aspectRatio(contentMode: .fit)

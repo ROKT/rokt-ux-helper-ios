@@ -181,6 +181,123 @@ final class TestDataImageCarouselComponent: XCTestCase {
         XCTAssertNotNil(try? vStack[0].find(ViewType.Spacer.self))
         XCTAssertNotNil(try? vStack[1].find(ImageCarouselIndicator.self))
     }
+
+    func test_fadeCarousel_defersInlineBase64DecodeForOffWindowSlides() throws {
+        Base64Image.clearDecodeCache()
+        let tinyPNG = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAADklEQVR42mP4/5/h/38AC/oD/f1NxGYAAAAASUVORK5CYII="
+        let images = (0..<20).map { index in
+            let uri = "data:image/png;base64,\(tinyPNG)\(String(repeating: " ", count: index))"
+            return CreativeImage.mock(light: uri, dark: uri)
+        }
+        let view = TestPlaceHolder(layout: LayoutSchemaViewModel.dataImageCarousel(
+            .mock(images: images, transition: .fadeInOut(0.3))
+        ))
+
+        let zStack = try view.inspectComponent(DataImageCarouselComponent.self)
+            .zStack()
+
+        let mountedImages = zStack.findAll(AsyncImageView.self)
+        XCTAssertEqual(mountedImages.count, 20)
+        var renderedIndices: [Int] = []
+        for (index, inspected) in mountedImages.enumerated() where (try? inspected.find(Base64Image.self)) != nil {
+            renderedIndices.append(index)
+        }
+        XCTAssertEqual(renderedIndices, [0, 1])
+    }
+
+    private func makeSolidPNGDataURI(width: Int, height: Int) throws -> String {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+        var bytes = [UInt8](repeating: 255, count: width * height * 4)
+        let cgImage: CGImage = try bytes.withUnsafeMutableBytes { rawBuffer in
+            let context = try XCTUnwrap(
+                CGContext(
+                    data: rawBuffer.baseAddress,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo
+                )
+            )
+            return try XCTUnwrap(context.makeImage())
+        }
+        let encoded = try XCTUnwrap(UIImage(cgImage: cgImage).pngData()).base64EncodedString()
+        return "data:image/png;base64,\(encoded)"
+    }
+
+    @MainActor
+    func test_fadeCarousel_mixedAspectRatioDeferredInlineSlides_keepsHeightStableAcrossRotations() async throws {
+        Base64Image.clearDecodeCache()
+        Base64Image.clearResidentDecodedImages()
+        defer {
+            Base64Image.clearResidentDecodedImages()
+        }
+
+        let wideURI = try makeSolidPNGDataURI(width: 100, height: 50)
+        let tallURI = try makeSolidPNGDataURI(width: 100, height: 200)
+        let tallPayload = try XCTUnwrap(tallURI.split(separator: ",", maxSplits: 1).last)
+        let images: [CreativeImage] = [
+            .mock(light: wideURI, dark: wideURI),
+            .mock(light: wideURI, dark: wideURI),
+            .mock(light: wideURI, dark: wideURI),
+            .mock(light: tallURI, dark: tallURI),
+            .mock(light: wideURI, dark: wideURI)
+        ]
+        let model = DataImageCarouselViewModel.mock(images: images, transition: .fadeInOut(0.05))
+        var measuredHeight: CGFloat = 0
+        let rootView = VStack(spacing: 0) {
+            TestPlaceHolder(layout: LayoutSchemaViewModel.dataImageCarousel(model))
+                .background(
+                    GeometryReader { proxy in
+                        Color.clear
+                            .onAppear { measuredHeight = proxy.size.height }
+                            .onChange(of: proxy.size.height) { measuredHeight = $0 }
+                    }
+                )
+            Spacer(minLength: 0)
+        }
+
+        let host = UIHostingController(rootView: rootView)
+        host.view.frame = CGRect(x: 0, y: 0, width: 200, height: 600)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 600))
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.layoutIfNeeded()
+
+        let deadline = Date().addingTimeInterval(3)
+        while measuredHeight < 300 && Date() < deadline {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let baselineHeight = measuredHeight
+        XCTAssertGreaterThanOrEqual(baselineHeight, 350)
+        XCTAssertNil(Base64Image.cachedDecodeResult(base64Payload: tallPayload))
+
+        for progress in [2, 3, 4, 5, 1] {
+            model.currentProgress = progress
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 30_000_000)
+            host.view.layoutIfNeeded()
+            XCTAssertEqual(
+                measuredHeight,
+                baselineHeight,
+                accuracy: 1.0,
+                "Carousel height shifted at progress \(progress)"
+            )
+        }
+        let decodeDeadline = Date().addingTimeInterval(3)
+        while Base64Image.cachedDecodeResult(base64Payload: tallPayload) == nil && Date() < decodeDeadline {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertNotNil(Base64Image.cachedDecodeResult(base64Payload: tallPayload))
+    }
 }
 
 @available(iOS 15.0, *)

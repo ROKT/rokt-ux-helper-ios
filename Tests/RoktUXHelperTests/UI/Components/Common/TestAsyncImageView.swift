@@ -1756,20 +1756,10 @@ final class TestAsyncImageView: XCTestCase {
 
     func test_distinctLightAndDarkBase64Payloads_decodeIndependently() throws {
         Base64Image.clearDecodeCache()
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 1.0
-        let lightPNG = try XCTUnwrap(
-            UIGraphicsImageRenderer(size: CGSize(width: 2, height: 2), format: format).image { ctx in
-                UIColor.white.setFill()
-                ctx.fill(CGRect(x: 0, y: 0, width: 2, height: 2))
-            }.pngData()
-        ).base64EncodedString()
-        let darkPNG = try XCTUnwrap(
-            UIGraphicsImageRenderer(size: CGSize(width: 3, height: 3), format: format).image { ctx in
-                UIColor.black.setFill()
-                ctx.fill(CGRect(x: 0, y: 0, width: 3, height: 3))
-            }.pngData()
-        ).base64EncodedString()
+        // Minimal 2x2 white and 3x3 black PNGs without an embedded ICC profile so they stay under
+        // the synchronous decode byte threshold.
+        let lightPNG = "iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAAAAABX3VL4AAAADklEQVR42mP4/5/h/38AC/oD/f1NxGYAAAAASUVORK5CYII="
+        let darkPNG = "iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAAAAABzQ+pjAAAAC0lEQVR42mNgQAAAAAwAAe/oMyUAAAAASUVORK5CYII="
 
         let view = AsyncImageView(
             imageUrl: ThemeUrl(light: "data:image/png;base64,\(lightPNG)",
@@ -1780,13 +1770,13 @@ final class TestAsyncImageView: XCTestCase {
             isImageValid: .constant(true)
         )
 
-        XCTAssertFalse(view.hasDecodedLightBase64)
-        XCTAssertFalse(view.hasDecodedDarkBase64)
+        XCTAssertNil(Base64Image.cachedDecodeResult(base64Payload: lightPNG[...]))
+        XCTAssertNil(Base64Image.cachedDecodeResult(base64Payload: darkPNG[...]))
 
         let rendered = try view.inspect().find(Base64Image.self).actualView().base64Image
         XCTAssertEqual(rendered.size, CGSize(width: 2, height: 2))
-        XCTAssertTrue(view.hasDecodedLightBase64)
-        XCTAssertFalse(view.hasDecodedDarkBase64)
+        XCTAssertNotNil(Base64Image.cachedDecodeResult(base64Payload: lightPNG[...]))
+        XCTAssertNil(Base64Image.cachedDecodeResult(base64Payload: darkPNG[...]))
 
         let darkRendered = try view.environment(\.colorScheme, .dark)
             .inspect()
@@ -1794,6 +1784,564 @@ final class TestAsyncImageView: XCTestCase {
             .actualView()
             .base64Image
         XCTAssertEqual(darkRendered.size, CGSize(width: 3, height: 3))
-        XCTAssertTrue(view.hasDecodedDarkBase64)
+        XCTAssertNotNil(Base64Image.cachedDecodeResult(base64Payload: darkPNG[...]))
+    }
+
+    func test_largeBase64PayloadOrPixelArea_defersSyncDecodeWithoutPopulatingCache() throws {
+        Base64Image.clearDecodeCache()
+        // Exceeds maxSyncDecodeTotalPixels (64x64 = 4,096) even though compressed PNG is small.
+        let largePixelPNG = try makeRemoteTestPNG(width: 100, height: 100).base64EncodedString()
+        if case .needsAsyncDecode = Base64Image.syncDecodeResultIfSmall(base64Payload: largePixelPNG[...]) {
+            // Expected: large pixel area defers off the main thread.
+        } else {
+            XCTFail("Expected large pixel-area PNG to defer off main thread")
+        }
+        XCTAssertNil(Base64Image.cachedDecodeResult(base64Payload: largePixelPNG[...]))
+
+        // Exceeds maxSyncDecodePayloadBytes (4,096) in encoded size.
+        let oversizedForSync = String(repeating: "A", count: Base64Image.maxSyncDecodePayloadBytes + 4)
+        if case .needsAsyncDecode = Base64Image.syncDecodeResultIfSmall(base64Payload: oversizedForSync[...]) {
+            // Expected: large base64 payload defers off the main thread.
+        } else {
+            XCTFail("Expected large base64 payload to defer off main thread")
+        }
+        XCTAssertNil(Base64Image.cachedDecodeResult(base64Payload: oversizedForSync[...]))
+    }
+
+    private final class TickHarness: ObservableObject {
+        @Published var tick = 0
+    }
+
+    private struct TickHostView: View {
+        @ObservedObject var harness: TickHarness
+        let imageURL: String
+        let onSizeChange: (CGSize) -> Void
+
+        var body: some View {
+            // Pass tick into alt so SwiftUI re-evaluates AsyncImageView.body on every tick.
+            AsyncImageView(
+                imageUrl: ThemeUrl(light: imageURL, dark: imageURL),
+                scale: nil,
+                alt: "tick-\(harness.tick)",
+                imageLoader: nil,
+                isImageValid: .constant(true)
+            )
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { onSizeChange(proxy.size) }
+                        .onChange(of: proxy.size) { onSizeChange($0) }
+                }
+            )
+        }
+    }
+
+    private final class ThreadObservationBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [Bool] = []
+
+        func record(_ isMainThread: Bool) {
+            lock.lock()
+            values.append(isMainThread)
+            lock.unlock()
+        }
+
+        var snapshot: [Bool] {
+            lock.lock()
+            defer { lock.unlock() }
+            return values
+        }
+    }
+
+    @MainActor
+    func test_largeUncachedBase64Image_decodesOffMainThreadAndRetainsStateAcrossCacheThrash() async throws {
+        Base64Image.clearDecodeCache()
+        Base64Image.clearResidentDecodedImages()
+        let threadObservations = ThreadObservationBox()
+        Base64Image.setDecodeThreadObserver { isMain in
+            threadObservations.record(isMain)
+        }
+        defer {
+            Base64Image.setDecodeThreadObserver(nil)
+            Base64Image.clearResidentDecodedImages()
+        }
+
+        let pngBase64 = try makeRemoteTestPNG(width: 100, height: 100).base64EncodedString()
+        let dataURI = "data:image/png;base64,\(pngBase64)"
+
+        // Synchronous body evaluation on a cache miss must not decode large images on the main thread.
+        let unhosted = sut(dataURI)
+        XCTAssertThrowsError(try unhosted.inspect().find(Base64Image.self))
+        XCTAssertNil(Base64Image.cachedDecodeResult(base64Payload: pngBase64[...]))
+        XCTAssertTrue(threadObservations.snapshot.isEmpty)
+
+        let harness = TickHarness()
+        var latestSize = CGSize.zero
+        let host = UIHostingController(
+            rootView: TickHostView(harness: harness, imageURL: dataURI) { latestSize = $0 }
+        )
+        host.view.frame = CGRect(x: 0, y: 0, width: 120, height: 120)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 120, height: 120))
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.layoutIfNeeded()
+
+        let decodeDeadline = Date().addingTimeInterval(5)
+        while (latestSize.width < 50 || Base64Image.cachedDecodeResult(base64Payload: pngBase64[...]) == nil)
+            && Date() < decodeDeadline {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertGreaterThanOrEqual(latestSize.width, 50)
+        XCTAssertNotNil(Base64Image.cachedDecodeResult(base64Payload: pngBase64[...]))
+        XCTAssertEqual(threadObservations.snapshot, [false])
+
+        // Evict the shared cache and force multiple parent body re-evaluations (as in a fade carousel).
+        Base64Image.clearDecodeCache()
+        XCTAssertNil(Base64Image.cachedDecodeResult(base64Payload: pngBase64[...]))
+
+        for step in 1...3 {
+            harness.tick = step
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        // Retained @State keeps the image rendered without re-decoding into the evicted cache.
+        XCTAssertGreaterThanOrEqual(latestSize.width, 50)
+        XCTAssertNil(Base64Image.cachedDecodeResult(base64Payload: pngBase64[...]))
+        XCTAssertEqual(threadObservations.snapshot, [false])
+    }
+
+    private func makeLargeBase64PNGPayload(width: Int, height: Int) throws -> String {
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        var state: UInt32 = 0x1234_5678
+        for idx in stride(from: 0, to: bytes.count, by: 4) {
+            state = state &* 1_664_525 &+ 1_013_904_223
+            bytes[idx] = UInt8((state >> 24) & 0xff)
+            bytes[idx + 1] = UInt8((state >> 16) & 0xff)
+            bytes[idx + 2] = UInt8((state >> 8) & 0xff)
+            bytes[idx + 3] = 255
+        }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+        let cgImage: CGImage = try bytes.withUnsafeMutableBytes { rawBuffer in
+            let context = try XCTUnwrap(
+                CGContext(
+                    data: rawBuffer.baseAddress,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo
+                )
+            )
+            return try XCTUnwrap(context.makeImage())
+        }
+        return try XCTUnwrap(UIImage(cgImage: cgImage).pngData()).base64EncodedString()
+    }
+
+    @MainActor
+    func test_largeCachedBase64Payload_rendersSynchronouslyOnFirstFrame() async throws {
+        Base64Image.clearDecodeCache()
+        let largePayload = try makeLargeBase64PNGPayload(width: 64, height: 64)
+        XCTAssertGreaterThan(largePayload.utf8.count, Base64Image.maxSyncDecodePayloadBytes)
+        let dataURI = "data:image/png;base64,\(largePayload)"
+
+        guard case .needsAsyncDecode = Base64Image.syncDecodeResultIfSmall(base64Payload: largePayload[...]) else {
+            XCTFail("Expected uncached large base64 payload to defer off main thread")
+            return
+        }
+        XCTAssertThrowsError(try sut(dataURI).inspect().find(Base64Image.self))
+
+        let asyncResult = await Base64Image.decodeResultAsync(base64String: largePayload)
+        guard case .decoded(let decodedImage) = asyncResult else {
+            XCTFail("Expected async decode to succeed for large PNG payload")
+            return
+        }
+        XCTAssertEqual(decodedImage.size, CGSize(width: 64, height: 64))
+
+        guard case .resolved(.decoded(let syncImage)) = Base64Image.syncDecodeResultIfSmall(
+            base64Payload: largePayload[...]
+        ) else {
+            XCTFail("Expected cached large base64 payload to resolve synchronously")
+            return
+        }
+        XCTAssertEqual(syncImage.size, CGSize(width: 64, height: 64))
+
+        let remountedImage = try sut(dataURI).inspect().find(Base64Image.self).actualView().base64Image
+        XCTAssertEqual(remountedImage.size, CGSize(width: 64, height: 64))
+    }
+
+    func test_residentDecodedBitmapBudget_boundsTotalRetainedBytes() throws {
+        Base64Image.clearDecodeCache()
+        Base64Image.clearResidentDecodedImages()
+        let firstPayload = try makeRemoteTestPNG(width: 100, height: 100).base64EncodedString()
+        let firstResult = Base64Image.decodeResult(base64String: firstPayload)
+        let perImageBytes = Base64Image.bitmapByteCost(of: firstResult)
+        XCTAssertGreaterThan(perImageBytes, 0)
+
+        let byteLimit = perImageBytes * 2
+        Base64Image.setResidentDecodedByteLimitForTesting(byteLimit)
+        defer {
+            Base64Image.clearResidentDecodedImages()
+            Base64Image.setResidentDecodedByteLimitForTesting(Base64Image.maxResidentDecodedBytes)
+        }
+
+        var handles: [Base64Image.RetainedDecodeHandle] = []
+        for step in 0..<8 {
+            let payload = try makeRemoteTestPNG(width: 100, height: 100).base64EncodedString()
+            let decoded = Base64Image.decodeResult(base64String: payload)
+            handles.append(Base64Image.retainDecodedResult(decoded))
+            XCTAssertLessThanOrEqual(
+                Base64Image.residentDecodedBytes,
+                byteLimit,
+                "Resident decoded bytes exceeded limit at step \(step)"
+            )
+        }
+
+        XCTAssertNil(handles[0].result)
+        XCTAssertNil(handles[5].result)
+        XCTAssertNotNil(handles[6].result)
+        XCTAssertNotNil(handles[7].result)
+
+        for handle in handles {
+            handle.release()
+        }
+        XCTAssertEqual(Base64Image.residentDecodedBytes, 0)
+    }
+
+    func test_cancelledPendingAsyncDecode_removedImmediatelyBehindOccupiedWorkers() async throws {
+        Base64Image.clearDecodeCache()
+        let payload1 = try makeLargeBase64PNGPayload(width: 64, height: 64)
+        let payload2 = try makeLargeBase64PNGPayload(width: 65, height: 64)
+        let payload3 = try makeLargeBase64PNGPayload(width: 66, height: 64)
+
+        let entered = DispatchSemaphore(value: 0)
+        let releaseWorkers = DispatchSemaphore(value: 0)
+        Base64Image.setDecodeThreadObserver { _ in
+            entered.signal()
+            releaseWorkers.wait()
+        }
+        defer {
+            releaseWorkers.signal()
+            releaseWorkers.signal()
+            releaseWorkers.signal()
+            Base64Image.setDecodeThreadObserver(nil)
+        }
+
+        let worker1 = Task { await Base64Image.decodeResultAsync(base64String: payload1) }
+        let worker2 = Task { await Base64Image.decodeResultAsync(base64String: payload2) }
+
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+        XCTAssertEqual(entered.wait(timeout: .now() + 5), .success)
+
+        let pendingTask = Task { await Base64Image.decodeResultAsync(base64String: payload3) }
+        let queueDeadline = Date().addingTimeInterval(5)
+        while Base64Image.pendingAsyncDecodeCount < 1 && Date() < queueDeadline {
+            try await Task.sleep(nanoseconds: 5_000_000)
+        }
+        XCTAssertEqual(Base64Image.pendingAsyncDecodeCount, 1)
+
+        pendingTask.cancel()
+        let cancelCompleted = DispatchSemaphore(value: 0)
+        let awaiter = Task<Base64Image.DecodeResult, Never> {
+            let result = await pendingTask.value
+            cancelCompleted.signal()
+            return result
+        }
+        let waitResult = cancelCompleted.wait(timeout: .now() + 2)
+        if waitResult != .success {
+            releaseWorkers.signal()
+            releaseWorkers.signal()
+            _ = await awaiter.value
+            XCTFail("Cancelled pending async decode did not resume immediately while workers were blocked")
+            return
+        }
+        let cancelledResult = await awaiter.value
+        if case .rejected = cancelledResult {
+            // Expected: cancelled pending work resumes immediately with .rejected while workers remain blocked.
+        } else {
+            XCTFail("Expected cancelled pending async decode to return .rejected")
+        }
+        XCTAssertEqual(Base64Image.pendingAsyncDecodeCount, 0)
+
+        releaseWorkers.signal()
+        releaseWorkers.signal()
+        let result1 = await worker1.value
+        let result2 = await worker2.value
+        if case .decoded = result1, case .decoded = result2 {
+            // Expected: active workers complete cleanly after being released.
+        } else {
+            XCTFail("Expected active workers to complete with decoded images")
+        }
+    }
+
+    func test_residentDecodedBitmapBudget_neverEvictsNonEvictableHandles() throws {
+        Base64Image.clearDecodeCache()
+        Base64Image.clearResidentDecodedImages()
+        let payload = try makeRemoteTestPNG(width: 100, height: 100).base64EncodedString()
+        let decoded = Base64Image.decodeResult(base64String: payload)
+        let perImageBytes = Base64Image.bitmapByteCost(of: decoded)
+        XCTAssertGreaterThan(perImageBytes, 0)
+
+        let byteLimit = perImageBytes * 2
+        Base64Image.setResidentDecodedByteLimitForTesting(byteLimit)
+        defer {
+            Base64Image.clearResidentDecodedImages()
+            Base64Image.setResidentDecodedByteLimitForTesting(Base64Image.maxResidentDecodedBytes)
+        }
+
+        let evictableHandle = Base64Image.retainDecodedResult(decoded, evictable: true)
+        let pinned1 = Base64Image.retainDecodedResult(decoded, evictable: false)
+        let pinned2 = Base64Image.retainDecodedResult(decoded, evictable: false)
+        let pinned3 = Base64Image.retainDecodedResult(decoded, evictable: false)
+        let rejectedEvictable = Base64Image.retainDecodedResult(decoded, evictable: true)
+
+        XCTAssertNil(evictableHandle.result)
+        XCTAssertNil(rejectedEvictable.result)
+        XCTAssertNotNil(pinned1.result)
+        XCTAssertNotNil(pinned2.result)
+        XCTAssertNotNil(pinned3.result)
+        XCTAssertEqual(Base64Image.residentDecodedBytes, perImageBytes * 3)
+
+        evictableHandle.release()
+        rejectedEvictable.release()
+        pinned1.release()
+        pinned2.release()
+        pinned3.release()
+        XCTAssertEqual(Base64Image.residentDecodedBytes, 0)
+    }
+
+    private struct MultiImageTickHostView: View {
+        @ObservedObject var harness: TickHarness
+        let imageURLs: [String]
+        let onSizeChange: (Int, CGSize) -> Void
+
+        var body: some View {
+            HStack(spacing: 0) {
+                ForEach(Array(imageURLs.enumerated()), id: \.offset) { index, imageURL in
+                    AsyncImageView(
+                        imageUrl: ThemeUrl(light: imageURL, dark: imageURL),
+                        scale: .fit,
+                        alt: "tick-\(harness.tick)-\(index)",
+                        imageLoader: nil,
+                        isImageValid: .constant(true)
+                    )
+                    .background(
+                        GeometryReader { proxy in
+                            Color.clear
+                                .onAppear { onSizeChange(index, proxy.size) }
+                                .onChange(of: proxy.size) { onSizeChange(index, $0) }
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    @MainActor
+    func test_onScreenBase64ImagesExceedingResidentBudget_stayRenderedWithoutReDecoding() async throws {
+        Base64Image.clearDecodeCache()
+        Base64Image.clearResidentDecodedImages()
+
+        let payloads = try [
+            makeLargeBase64PNGPayload(width: 80, height: 80),
+            makeLargeBase64PNGPayload(width: 82, height: 80),
+            makeLargeBase64PNGPayload(width: 84, height: 80)
+        ]
+        let sampleResult = Base64Image.decodeResult(base64String: payloads[0])
+        let perImageBytes = Base64Image.bitmapByteCost(of: sampleResult)
+        Base64Image.clearDecodeCache()
+
+        let threadObservations = ThreadObservationBox()
+        Base64Image.setDecodeThreadObserver { isMain in
+            threadObservations.record(isMain)
+        }
+        Base64Image.setResidentDecodedByteLimitForTesting(perImageBytes * 2)
+        defer {
+            Base64Image.setDecodeThreadObserver(nil)
+            Base64Image.clearResidentDecodedImages()
+            Base64Image.setResidentDecodedByteLimitForTesting(Base64Image.maxResidentDecodedBytes)
+        }
+
+        let dataURIs = payloads.map { "data:image/png;base64,\($0)" }
+        let harness = TickHarness()
+        var latestSizes: [Int: CGSize] = [:]
+        let host = UIHostingController(
+            rootView: MultiImageTickHostView(harness: harness, imageURLs: dataURIs) { index, size in
+                latestSizes[index] = size
+            }
+        )
+        host.view.frame = CGRect(x: 0, y: 0, width: 300, height: 200)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 300, height: 200))
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.layoutIfNeeded()
+
+        let decodeDeadline = Date().addingTimeInterval(5)
+        while (payloads.contains { Base64Image.cachedDecodeResult(base64Payload: $0[...]) == nil }
+               || latestSizes.count < 3
+               || latestSizes.values.contains { $0.width < 50 })
+            && Date() < decodeDeadline {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(threadObservations.snapshot, [false, false, false])
+
+        Base64Image.clearDecodeCache()
+        for step in 1...3 {
+            harness.tick = step
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+
+        for index in 0..<3 {
+            XCTAssertGreaterThanOrEqual(latestSizes[index]?.width ?? 0, 50)
+        }
+        XCTAssertEqual(threadObservations.snapshot, [false, false, false])
+    }
+
+    func test_headerPixelSize_readsLargePayloadWithoutPopulatingDecodeCache() throws {
+        Base64Image.clearDecodeCache()
+        let threadObservations = ThreadObservationBox()
+        Base64Image.setDecodeThreadObserver { isMain in
+            threadObservations.record(isMain)
+        }
+        defer {
+            Base64Image.setDecodeThreadObserver(nil)
+        }
+
+        let tallPayload = try makeLargeBase64PNGPayload(width: 80, height: 160)
+        XCTAssertGreaterThan(tallPayload.utf8.count, Base64Image.maxSyncDecodePayloadBytes)
+
+        let headerSize = Base64Image.headerPixelSize(base64Payload: tallPayload[...])
+        XCTAssertEqual(headerSize, CGSize(width: 80, height: 160))
+        XCTAssertNil(Base64Image.cachedDecodeResult(base64Payload: tallPayload[...]))
+        XCTAssertTrue(threadObservations.snapshot.isEmpty)
+
+        XCTAssertNil(Base64Image.headerPixelSize(base64Payload: "not-valid-base64%%%"[...]))
+        let oversized = String(repeating: "A", count: Base64Image.maxBase64PayloadBytes + 4)
+        XCTAssertNil(Base64Image.headerPixelSize(base64Payload: oversized[...]))
+    }
+
+    func test_headerPixelSize_handlesPercentEncodedUnicodeWhitespaceLikeFullDecode() throws {
+        Base64Image.clearDecodeCache()
+        let rawPayload = try makeLargeBase64PNGPayload(width: 80, height: 160)
+        let split1 = rawPayload.index(rawPayload.startIndex, offsetBy: 8)
+        let split2 = rawPayload.index(rawPayload.startIndex, offsetBy: 16)
+        let payloadWithPercentWhitespace =
+            String(rawPayload[..<split1])
+            + "%C2%A0"
+            + String(rawPayload[split1..<split2])
+            + "%E2%80%83"
+            + String(rawPayload[split2...])
+
+        let probedSize = Base64Image.headerPixelSize(base64Payload: payloadWithPercentWhitespace[...])
+        XCTAssertEqual(probedSize, CGSize(width: 80, height: 160))
+
+        if case .decoded(let image) = Base64Image.decodeResult(base64String: payloadWithPercentWhitespace) {
+            XCTAssertEqual(image.size, CGSize(width: 80, height: 160))
+        } else {
+            XCTFail("Expected full decode to succeed with percent-encoded Unicode whitespace")
+        }
+
+        let payloadWithNonWhitespaceUTF8 = String(rawPayload[..<split1]) + "%C3%A9" + String(rawPayload[split1...])
+        XCTAssertNil(Base64Image.headerPixelSize(base64Payload: payloadWithNonWhitespaceUTF8[...]))
+        let payloadWithInvalidUTF8 = String(rawPayload[..<split1]) + "%C2%20" + String(rawPayload[split1...])
+        XCTAssertNil(Base64Image.headerPixelSize(base64Payload: payloadWithInvalidUTF8[...]))
+    }
+
+    func test_headerPixelSize_doesNotCollideForEqualLengthLateHeaderImagesWithMatchingPrefix() throws {
+        Base64Image.clearDecodeCache()
+        defer {
+            Base64Image.clearDecodeCache()
+        }
+
+        let jpegA = try makeSolidJPEGData(width: 100, height: 180)
+        let jpegB = try makeSolidJPEGData(width: 220, height: 90)
+        let maxJPEGCount = max(jpegA.count, jpegB.count)
+        let payloadA = makePaddedLateSOFBase64JPEG(from: jpegA, targetJPEGCount: maxJPEGCount)
+        let payloadB = makePaddedLateSOFBase64JPEG(from: jpegB, targetJPEGCount: maxJPEGCount)
+
+        XCTAssertEqual(payloadA.utf8.count, payloadB.utf8.count)
+        XCTAssertGreaterThan(payloadA.utf8.count, 65_536)
+        XCTAssertEqual(payloadA.prefix(65_536), payloadB.prefix(65_536))
+        XCTAssertNotEqual(payloadA, payloadB)
+
+        XCTAssertNil(Base64Image.headerPixelSize(base64Payload: payloadA[...]))
+        XCTAssertNil(Base64Image.headerPixelSize(base64Payload: payloadB[...]))
+
+        if case .decoded(let imageA) = Base64Image.decodeResult(base64String: payloadA) {
+            XCTAssertEqual(imageA.size, CGSize(width: 100, height: 180))
+        } else {
+            XCTFail("Expected late-header JPEG A to decode")
+        }
+
+        XCTAssertEqual(Base64Image.headerPixelSize(base64Payload: payloadA[...]), CGSize(width: 100, height: 180))
+        XCTAssertEqual(Base64Image.estimatedBitmapByteCost(base64Payload: payloadA[...]), 100 * 180 * 4)
+        XCTAssertNil(Base64Image.headerPixelSize(base64Payload: payloadB[...]))
+        XCTAssertEqual(Base64Image.estimatedBitmapByteCost(base64Payload: payloadB[...]), 0)
+
+        if case .decoded(let imageB) = Base64Image.decodeResult(base64String: payloadB) {
+            XCTAssertEqual(imageB.size, CGSize(width: 220, height: 90))
+        } else {
+            XCTFail("Expected late-header JPEG B to decode")
+        }
+
+        XCTAssertEqual(Base64Image.headerPixelSize(base64Payload: payloadA[...]), CGSize(width: 100, height: 180))
+        XCTAssertEqual(Base64Image.estimatedBitmapByteCost(base64Payload: payloadA[...]), 100 * 180 * 4)
+        XCTAssertEqual(Base64Image.headerPixelSize(base64Payload: payloadB[...]), CGSize(width: 220, height: 90))
+        XCTAssertEqual(Base64Image.estimatedBitmapByteCost(base64Payload: payloadB[...]), 220 * 90 * 4)
+    }
+
+    private func makeSolidJPEGData(width: Int, height: Int) throws -> Data {
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        for idx in stride(from: 0, to: bytes.count, by: 4) {
+            bytes[idx] = 0x5A
+            bytes[idx + 1] = 0x3C
+            bytes[idx + 2] = 0x96
+            bytes[idx + 3] = 0xFF
+        }
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+        let cgImage: CGImage = try bytes.withUnsafeMutableBytes { rawBuffer in
+            let context = try XCTUnwrap(
+                CGContext(
+                    data: rawBuffer.baseAddress,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo
+                )
+            )
+            return try XCTUnwrap(context.makeImage())
+        }
+        let data = try XCTUnwrap(UIImage(cgImage: cgImage).jpegData(compressionQuality: 0.9))
+        XCTAssertGreaterThan(data.count, 2)
+        XCTAssertEqual(data[0], 0xFF)
+        XCTAssertEqual(data[1], 0xD8)
+        return data
+    }
+
+    private func makePaddedLateSOFBase64JPEG(from jpegData: Data, targetJPEGCount: Int) -> String {
+        let paddingBodyCount = targetJPEGCount - jpegData.count
+        let secondSegmentLength = UInt16(paddingBodyCount + 2)
+        var padded = Data([0xFF, 0xD8, 0xFF, 0xFE, 0xD0, 0x00])
+        padded.append(Data(repeating: 0x41, count: 0xD000 - 2))
+        padded.append(contentsOf: [0xFF, 0xFE, UInt8(secondSegmentLength >> 8), UInt8(secondSegmentLength & 0xFF)])
+        padded.append(Data(repeating: 0x42, count: paddingBodyCount))
+        padded.append(jpegData.dropFirst(2))
+        return padded.base64EncodedString()
     }
 }

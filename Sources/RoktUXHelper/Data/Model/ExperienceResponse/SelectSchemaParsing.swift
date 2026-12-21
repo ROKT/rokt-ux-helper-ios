@@ -129,9 +129,23 @@ enum SelectSchemaParsing {
 
     /// A text-bearing node's structural charge covers its first 256 UTF-8 bytes.
     fileprivate static let textUnitSize = 256
+    fileprivate static let inlineImageUnitSize = 4_096
 
     fileprivate static func textUnits(bytes: Int) -> Int {
         max(bytes - 1, 0)/textUnitSize
+    }
+
+    fileprivate static func inlineImageUnits(for urlString: String?) -> Int {
+        let whitespace = CharacterSet.whitespacesAndNewlines
+        guard let urlString,
+              let start = urlString.unicodeScalars.firstIndex(where: { !whitespace.contains($0) }),
+              SelectDecodeLimits.asciiCaseInsensitivePrefixEnd(
+                  in: urlString[start...].utf8,
+                  matching: SelectDecodeLimits.dataImagePrefixUTF8
+              ) != nil
+        else { return 0 }
+        let bytes = urlString.utf8.count
+        return 1 + max(bytes - 1, 0)/inlineImageUnitSize
     }
 
     /// Decodes and validates an outer layout before decoding slot variants so callers know
@@ -1655,8 +1669,34 @@ private struct LayoutNodeCounter {
         expandedContentCost = SelectDecodeLimits.expandedCost(expandedContentCost, units: units, weight: weight.text)
     }
 
+    private static func inlineImageUnits(light: String?, dark: String?) -> Int {
+        let lightUnits = SelectSchemaParsing.inlineImageUnits(for: light)
+        if let light, let dark, light == dark {
+            return lightUnits
+        }
+        let darkUnits = SelectSchemaParsing.inlineImageUnits(for: dark)
+        return SelectDecodeLimits.expandedCost(lightUnits, units: darkUnits)
+    }
+
+    private static func inlineImageUnits(for image: SelectImage?) -> Int {
+        guard let image else { return 0 }
+        return inlineImageUnits(light: image.light, dark: image.dark)
+    }
+
+    private mutating func chargeInlineImage(light: String?, dark: String?) {
+        guard weight.renders, weight.text > 0 else { return }
+        let units = Self.inlineImageUnits(light: light, dark: dark)
+        guard units > 0 else { return }
+        expandedContentCost = SelectDecodeLimits.expandedCost(expandedContentCost, units: units, weight: weight.text)
+    }
+
+    private mutating func chargeInlineImage(_ image: SelectImage?) {
+        chargeInlineImage(light: image?.light, dark: image?.dark)
+    }
+
     private mutating func chargeStaticImage<Predicates: Decodable>(_ image: StaticImageModel<Predicates>) {
         if image.accessibilityHidden != true { chargeText(image.alt) }
+        chargeInlineImage(light: image.url.light, dark: image.url.dark)
     }
 
     private static func parsedImageKeys(for key: String) -> [String] {
@@ -1693,20 +1733,34 @@ private struct LayoutNodeCounter {
             let imageKeys = Self.parsedImageKeys(for: image.imageKey)
             let matched = try findImage(for: imageKeys, in: creativeImages)
             if chargesAltText { chargeText(matched?.alt) }
+            chargeInlineImage(matched)
         case .catalogCombined:
             guard catalogItemsWithImagesCount > 0 else { return }
             let imageKeys = Self.parsedImageKeys(for: image.imageKey)
+            let chargesInlineImages = weight.renders && weight.text > 0
             var maxBytes = 0
+            var maxInlineImageUnits = 0
             for item in catalogItems {
-                if let alt = try findImage(for: imageKeys, in: item.images)?.alt, chargesAltText {
-                    maxBytes = max(maxBytes, alt.utf8.count)
+                if let matched = try findImage(for: imageKeys, in: item.images) {
+                    if chargesAltText, let alt = matched.alt {
+                        maxBytes = max(maxBytes, alt.utf8.count)
+                    }
+                    if chargesInlineImages {
+                        maxInlineImageUnits = max(maxInlineImageUnits, Self.inlineImageUnits(for: matched))
+                    }
                 }
             }
             if chargesAltText { chargeText(bytes: maxBytes) }
+            if chargesInlineImages, maxInlineImageUnits > 0 {
+                expandedContentCost = SelectDecodeLimits.expandedCost(
+                    expandedContentCost, units: maxInlineImageUnits, weight: weight.text
+                )
+            }
         case .catalogPerItem:
             guard renderableCatalogItemCount > 0, catalogItemsWithImagesCount > 0 else { return }
             let imageKeys = Self.parsedImageKeys(for: image.imageKey)
-            let outerWeight = chargesAltText ? max(weight.text/renderableCatalogItemCount, 1) : 0
+            let chargesInlineImages = weight.renders && weight.text > 0
+            let outerWeight = (chargesAltText || chargesInlineImages) ? max(weight.text/renderableCatalogItemCount, 1) : 0
             var units = 0
             for item in catalogItems {
                 let matched = try findImage(for: imageKeys, in: item.images)
@@ -1715,8 +1769,11 @@ private struct LayoutNodeCounter {
                         units, units: SelectSchemaParsing.textUnits(bytes: alt.utf8.count)
                     )
                 }
+                if chargesInlineImages, let matched {
+                    units = SelectDecodeLimits.expandedCost(units, units: Self.inlineImageUnits(for: matched))
+                }
             }
-            if chargesAltText {
+            if outerWeight > 0, units > 0 {
                 expandedContentCost = SelectDecodeLimits.expandedCost(
                     expandedContentCost, units: units, weight: outerWeight
                 )
@@ -1724,14 +1781,50 @@ private struct LayoutNodeCounter {
         }
     }
 
-    private mutating func chargeCatalogImageGalleryAltText() {
+    private mutating func chargeCatalogImageGalleryNavigationIcons(
+        backwardLight: String?,
+        backwardDark: String?,
+        forwardLight: String?,
+        forwardDark: String?
+    ) {
+        guard weight.renders, weight.text > 0 else { return }
+        let backwardUnits = Self.inlineImageUnits(light: backwardLight, dark: backwardDark)
+        let forwardUnits = Self.inlineImageUnits(light: forwardLight, dark: forwardDark)
+        let arrowUnits = SelectDecodeLimits.expandedCost(backwardUnits, units: forwardUnits)
+        guard arrowUnits > 0 else { return }
+        switch weight.imageSource {
+        case .creative:
+            guard (catalogItems.first?.images?.count ?? 0) > 1 else { return }
+            expandedContentCost = SelectDecodeLimits.expandedCost(
+                expandedContentCost, units: arrowUnits, weight: weight.text
+            )
+        case .catalogCombined:
+            guard maxCatalogImages > 1 else { return }
+            expandedContentCost = SelectDecodeLimits.expandedCost(
+                expandedContentCost, units: arrowUnits, weight: weight.text
+            )
+        case .catalogPerItem:
+            guard renderableCatalogItemCount > 0 else { return }
+            let multiImageCount = catalogItems.filter { ($0.images?.count ?? 0) > 1 }.count
+            guard multiImageCount > 0 else { return }
+            let outerWeight = max(weight.text/renderableCatalogItemCount, 1)
+            let totalArrowUnits = SelectDecodeLimits.expandedCost(0, units: arrowUnits, weight: multiImageCount)
+            expandedContentCost = SelectDecodeLimits.expandedCost(
+                expandedContentCost, units: totalArrowUnits, weight: outerWeight
+            )
+        }
+    }
+
+    private mutating func chargeCatalogImageGalleryContent() {
         guard weight.text > 0 else { return }
+        let chargesInlineImages = weight.renders
         func itemUnits(_ item: SelectCatalogItem) -> Int {
             guard let images = item.images else { return 0 }
             return images.values.reduce(0) { total, image in
-                SelectDecodeLimits.expandedCost(
-                    total, units: SelectSchemaParsing.textUnits(bytes: image.alt?.utf8.count ?? 0)
-                )
+                let altUnits = SelectSchemaParsing.textUnits(bytes: image.alt?.utf8.count ?? 0)
+                let imageUnits = chargesInlineImages ? Self.inlineImageUnits(for: image) : 0
+                let combined = SelectDecodeLimits.expandedCost(altUnits, units: imageUnits)
+                return SelectDecodeLimits.expandedCost(total, units: combined)
             }
         }
         switch weight.imageSource {
@@ -2084,7 +2177,13 @@ private struct LayoutNodeCounter {
             }
             if hasRenderableOffer {
                 chargeText(model.a11yLabel)
-                chargeCatalogImageGalleryAltText()
+                chargeCatalogImageGalleryNavigationIcons(
+                    backwardLight: model.backwardImage?.light,
+                    backwardDark: model.backwardImage?.dark,
+                    forwardLight: model.forwardImage?.light,
+                    forwardDark: model.forwardImage?.dark
+                )
+                chargeCatalogImageGalleryContent()
             }
         case .dataImageCarousel(let model):
             try chargeStyleBlocks(model.styles)
@@ -2100,6 +2199,7 @@ private struct LayoutNodeCounter {
                 }
                 for (key, image) in creativeImages where imageKeys.contains(where: { key.contains($0) }) {
                     chargeText(image.alt)
+                    chargeInlineImage(image)
                 }
             }
         case .richText(let model):

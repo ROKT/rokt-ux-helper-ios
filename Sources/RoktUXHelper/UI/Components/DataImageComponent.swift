@@ -47,6 +47,10 @@ struct DataImageViewComponent: View {
     let parentOverride: ComponentParentOverride?
 
     let expandsToContainerOnSelfAlign: Bool
+    var defersInlineBase64Decode: Bool = false
+    var deferredPlaceholderSize: CGSize?
+    var resolvesDeferredSizingWhenHeaderMissing: Bool = false
+    var onBase64DecodedSize: ((CGSize) -> Void)?
 
     var verticalAlignment: VerticalAlignmentProperty {
         parentOverride?.parentVerticalAlignment?.asVerticalAlignmentProperty ?? .center
@@ -104,7 +108,11 @@ struct DataImageViewComponent: View {
             imageLoader: model.imageLoader,
             isImageValid: Binding(get: { failedImageURL != url }, set: { valid in
                 if !valid { failedImageURL = url }
-            })
+            }),
+            defersInlineBase64Decode: defersInlineBase64Decode,
+            deferredPlaceholderSize: deferredPlaceholderSize,
+            resolvesDeferredSizingWhenHeaderMissing: resolvesDeferredSizingWhenHeaderMissing,
+            onBase64DecodedSize: onBase64DecodedSize
         )
     }
 }

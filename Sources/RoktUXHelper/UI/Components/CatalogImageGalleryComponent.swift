@@ -299,6 +299,18 @@ struct CatalogImageGalleryComponent: View {
     @State private var pagerWidth: CGFloat?
     @State private var pagerHeight: CGFloat?
     @State private var counterTransitionApplied = false
+    private struct FirstImageDecodedSize: Equatable {
+        let url: String
+        let size: CGSize
+    }
+
+    private struct FirstImageURLPair: Equatable {
+        let light: String?
+        let dark: String?
+    }
+
+    @State private var firstImageLightDecodedSize: FirstImageDecodedSize?
+    @State private var firstImageDarkDecodedSize: FirstImageDecodedSize?
 
     private var style: CatalogImageGalleryStyles? {
         model.defaultStyle?[safe: breakpointIndex]
@@ -397,8 +409,20 @@ struct CatalogImageGalleryComponent: View {
             if model.images.isEmpty {
                 EmptyView()
             } else {
+                let activeIndices = activePageIndices
+                let firstImageURL = activeImageURL(for: model.images[0])
+                let firstImageKnownSize = knownFirstImageDecodedSize(for: firstImageURL)
                 ZStack {
-                    imageViewComponent(for: model.images[0]).opacity(0.0)
+                    imageViewComponent(
+                        for: model.images[0],
+                        defersInlineBase64Decode: true,
+                        deferredPlaceholderSize: firstImageKnownSize,
+                        resolvesDeferredSizingWhenHeaderMissing: true,
+                        onBase64DecodedSize: { size in
+                            recordFirstImageDecodedSize(size, for: firstImageURL)
+                        }
+                    )
+                    .opacity(0.0)
                     CatalogHSPageView(
                         page: $page,
                         pages: model.images.count,
@@ -421,7 +445,13 @@ struct CatalogImageGalleryComponent: View {
                         },
                         content: {
                             ForEach(0..<model.images.count, id: \.self) { index in
-                                imageViewComponent(for: model.images[index])
+                                imageViewComponent(
+                                    for: model.images[index],
+                                    defersInlineBase64Decode: !activeIndices.contains(index),
+                                    onBase64DecodedSize: index == 0 ? { size in
+                                        recordFirstImageDecodedSize(size, for: firstImageURL)
+                                    } : nil
+                                )
                             }
                         }
                     )
@@ -458,13 +488,81 @@ struct CatalogImageGalleryComponent: View {
             if isEmpty {
                 pagerWidth = nil
                 pagerHeight = nil
+                firstImageLightDecodedSize = nil
+                firstImageDarkDecodedSize = nil
+            }
+        }
+        .onChange(of: firstImageURLPair) { pair in
+            if firstImageLightDecodedSize?.url != pair.light {
+                firstImageLightDecodedSize = nil
+            }
+            if firstImageDarkDecodedSize?.url != pair.dark {
+                firstImageDarkDecodedSize = nil
             }
         }
     }
 
     @State private var imageStyleState: StyleState = .default
 
-    private func imageViewComponent(for viewModel: DataImageViewModel) -> some View {
+    private var firstImageURLPair: FirstImageURLPair {
+        FirstImageURLPair(
+            light: model.images.first?.image?.light,
+            dark: model.images.first?.image?.dark
+        )
+    }
+
+    private func knownFirstImageDecodedSize(for url: String) -> CGSize? {
+        let entry = colorScheme == .dark ? firstImageDarkDecodedSize : firstImageLightDecodedSize
+        return entry?.url == url ? entry?.size : nil
+    }
+
+    private func recordFirstImageDecodedSize(_ size: CGSize, for url: String) {
+        let resolved = FirstImageDecodedSize(url: url, size: size)
+        if colorScheme == .dark {
+            if firstImageDarkDecodedSize != resolved {
+                firstImageDarkDecodedSize = resolved
+            }
+        } else if firstImageLightDecodedSize != resolved {
+            firstImageLightDecodedSize = resolved
+        }
+    }
+
+    private func activeImageURL(for viewModel: DataImageViewModel) -> String {
+        (colorScheme == .dark ? viewModel.image?.dark : viewModel.image?.light) ?? ""
+    }
+
+    private func estimatedInlineBitmapBytes(at index: Int) -> Int {
+        guard model.images.indices.contains(index) else { return 0 }
+        let url = activeImageURL(for: model.images[index])
+        guard let payload = AsyncImageView.base64PayloadSlice(from: url) else { return 0 }
+        return Base64Image.estimatedBitmapByteCost(base64Payload: payload)
+    }
+
+    private var activePageIndices: Set<Int> {
+        let count = model.images.count
+        guard count > 0 else { return [] }
+        let current = min(max(page, 0), count - 1)
+        var indices: Set<Int> = [current]
+        let budget = Base64Image.residentDecodedByteLimit
+        var usedBytes = estimatedInlineBitmapBytes(at: current)
+        for neighbor in [current + 1, current - 1] where neighbor >= 0 && neighbor < count {
+            let cost = estimatedInlineBitmapBytes(at: neighbor)
+            let (projected, overflow) = usedBytes.addingReportingOverflow(cost)
+            if !overflow && projected <= budget {
+                indices.insert(neighbor)
+                usedBytes = projected
+            }
+        }
+        return indices
+    }
+
+    private func imageViewComponent(
+        for viewModel: DataImageViewModel,
+        defersInlineBase64Decode: Bool = false,
+        deferredPlaceholderSize: CGSize? = nil,
+        resolvesDeferredSizingWhenHeaderMissing: Bool = false,
+        onBase64DecodedSize: ((CGSize) -> Void)? = nil
+    ) -> some View {
         DataImageViewComponent(
             config: config.updateParent(.column),
             model: viewModel,
@@ -477,7 +575,11 @@ struct CatalogImageGalleryComponent: View {
                 parentBackgroundStyle: passableBackgroundStyle,
                 stretchChildren: false
             ),
-            expandsToContainerOnSelfAlign: false
+            expandsToContainerOnSelfAlign: false,
+            defersInlineBase64Decode: defersInlineBase64Decode,
+            deferredPlaceholderSize: deferredPlaceholderSize,
+            resolvesDeferredSizingWhenHeaderMissing: resolvesDeferredSizingWhenHeaderMissing,
+            onBase64DecodedSize: onBase64DecodedSize
         )
     }
 

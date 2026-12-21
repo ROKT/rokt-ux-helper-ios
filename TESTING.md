@@ -357,7 +357,7 @@ This spins the main run loop until `model.attributedString.string` is non-empty 
 
 Components that load images asynchronously (e.g. `AsyncImageView`) will render blank in snapshot tests when given remote URLs, because network requests don't complete during the synchronous snapshot capture.
 
-To work around this, use **base64 data URIs** for image sources in snapshot factories. `AsyncImageView` already supports `data:image/...;base64,...` URIs and renders them synchronously via `Base64Image`. See `TestCatalogImageGalleryComponent.swift` for an example that defines small solid-color PNGs and arrow icons as static data URI constants.
+To work around this, use **base64 data URIs** for image sources in snapshot factories. `AsyncImageView` supports `data:image/...;base64,...` URIs and renders small ones (at most 4 KiB encoded and 4,096 pixels in area, such as 64x64) synchronously via `Base64Image`, while deferring larger uncached payloads to a background decode queue. See `TestCatalogImageGalleryComponent.swift` for an example that defines small solid-color PNGs and arrow icons as static data URI constants.
 
 **ARGB hex format:** The `UIColor(hexString:)` initializer uses **ARGB** byte order for 8-character hex values, not RGBA. For example, 60% opaque black is `#99000000` (not `#00000099`, which would be fully transparent).
 

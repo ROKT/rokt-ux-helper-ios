@@ -2133,6 +2133,83 @@ final class SelectResponseTests: XCTestCase {
         XCTAssertEqual(try slotCost(grouped), 6)
     }
 
+    func test_inline_data_uri_images_charge_expanded_layout_budget() throws {
+        // 16,384 bytes total => 1 + (16,384 - 1) / 4,096 = 4 units per inline image URI.
+        let prefix = "data:image/png;base64,"
+        let inlineURI = prefix + String(repeating: "A", count: 16_384 - prefix.count)
+        let remoteURI = "https://example.test/hero.png"
+        let dataImage: [String: Any] = ["type": "DataImage", "node": ["imageKey": "hero"]]
+        let hiddenDataImage: [String: Any] = [
+            "type": "DataImage",
+            "node": ["imageKey": "hero", "accessibilityHidden": true]
+        ]
+        let carousel: [String: Any] = ["type": "DataImageCarousel", "node": ["imageKey": "hero", "duration": 1000]]
+        let staticInline: [String: Any] = [
+            "type": "StaticImage",
+            "node": ["url": ["light": inlineURI, "dark": remoteURI]]
+        ]
+        let galleryWithInlineArrows: [String: Any] = [
+            "type": "CatalogImageGallery",
+            "node": [
+                "backwardImage": ["light": inlineURI, "dark": remoteURI],
+                "forwardImage": ["light": inlineURI, "dark": remoteURI]
+            ]
+        ]
+
+        func slotCost(_ layout: [String: Any], offer: [String: Any]) throws -> Int {
+            var slot = try layoutVariantSlot(layout)
+            slot["offer"] = offer
+            let decoded = try decoder.decode(SelectSlot.self, from: JSONSerialization.data(withJSONObject: slot))
+            return try XCTUnwrap(decoded.layoutVariant?.layoutVariantCost)
+        }
+
+        let remoteOffer: [String: Any] = ["creative": ["images": ["hero": ["light": remoteURI, "dark": remoteURI]]]]
+        let identicalInlineOffer: [String: Any] = ["creative": ["images": ["hero": ["light": inlineURI, "dark": inlineURI]]]]
+        let distinctDarkURI = prefix + String(repeating: "B", count: 16_384 - prefix.count)
+        let distinctInlineOffer: [String: Any] = ["creative": ["images": ["hero": ["light": inlineURI, "dark": distinctDarkURI]]]]
+        let emptyGalleryOffer: [String: Any] = ["creative": [String: Any]()]
+        let singleImageGalleryOffer: [String: Any] = [
+            "creative": [String: Any](),
+            "catalog_items": [["images": ["front": ["light": remoteURI]]]]
+        ]
+        let multiImageGalleryOffer: [String: Any] = [
+            "creative": [String: Any](),
+            "catalog_items": [["images": ["front": ["light": remoteURI], "side": ["light": remoteURI]]]]
+        ]
+
+        // Remote URLs add no inline image cost; identical light/dark charge once (4 units), distinct charge both (8 units).
+        XCTAssertEqual(try slotCost(dataImage, offer: remoteOffer), 1)
+        XCTAssertEqual(try slotCost(dataImage, offer: identicalInlineOffer), 5)
+        XCTAssertEqual(try slotCost(dataImage, offer: distinctInlineOffer), 9)
+        XCTAssertEqual(try slotCost(hiddenDataImage, offer: distinctInlineOffer), 9)
+        XCTAssertEqual(try slotCost(carousel, offer: distinctInlineOffer), 10)
+        XCTAssertEqual(try slotCost(staticInline, offer: remoteOffer), 5)
+        // Gallery navigation arrows charge only when the gallery has multiple images to navigate.
+        XCTAssertEqual(try slotCost(galleryWithInlineArrows, offer: emptyGalleryOffer), 1)
+        XCTAssertEqual(try slotCost(galleryWithInlineArrows, offer: singleImageGalleryOffer), 2)
+        XCTAssertEqual(try slotCost(galleryWithInlineArrows, offer: multiImageGalleryOffer), 11)
+
+        // Repeated DataImage nodes referencing a large inline image exceed the expanded layout budget.
+        let largeInlineURI = prefix + String(repeating: "B", count: 524_288 - prefix.count)
+        let largeOffer: [String: Any] = ["creative": ["images": ["hero": ["light": largeInlineURI]]]]
+        let repeatedImages: [String: Any] = [
+            "type": "Column",
+            "node": ["children": Array(repeating: dataImage, count: 40)]
+        ]
+        var heavySlot = try layoutVariantSlot(repeatedImages)
+        heavySlot["offer"] = largeOffer
+        let heavyPlacement = try placement(
+            "heavy-inline",
+            slots: [heavySlot],
+            outerLayout: distribution("OneByOneDistribution")
+        )
+        let decoded = try decodePlacements([heavyPlacement, try placement("valid")])
+        XCTAssertEqual(decoded.plugins?.compactMap { $0.plugin?.id }, ["valid"])
+        guard case .expandedLayoutNodes? = decoded.rejectedPlacements.first else {
+            return XCTFail("Expected heavy inline image placement to be rejected by expanded layout budget")
+        }
+    }
+
     func test_data_image_charges_catalog_alt_text_across_collections() throws {
         let longAlt = String(repeating: "c", count: 1_024)
         let dataImage: [String: Any] = ["type": "DataImage", "node": ["imageKey": "thumb"]]

@@ -85,6 +85,359 @@ final class TestCatalogImageGalleryComponent: XCTestCase {
         XCTAssertFalse(mockEventService.cartItemUserInteractionCalled)
     }
 
+    private final class StubGalleryImageLoader: RoktUXImageLoader {
+        private let image: UIImage
+
+        init(image: UIImage) {
+            self.image = image
+        }
+
+        func loadImage(urlString _: String, completion: @escaping (Result<UIImage?, Error>) -> Void) {
+            DispatchQueue.main.async {
+                completion(.success(self.image))
+            }
+        }
+    }
+
+    private func makeSolidUIImage(width: Int, height: Int, seed: UInt8) throws -> UIImage {
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGImageAlphaInfo.premultipliedLast.rawValue
+        var bytes = [UInt8](repeating: 0, count: width * height * 4)
+        for pixel in 0..<(width * height) {
+            let offset = pixel * 4
+            bytes[offset] = seed
+            bytes[offset + 1] = UInt8(pixel & 0xFF)
+            bytes[offset + 2] = UInt8((pixel >> 4) & 0xFF)
+            bytes[offset + 3] = 255
+        }
+        let cgImage: CGImage = try bytes.withUnsafeMutableBytes { rawBuffer in
+            let context = try XCTUnwrap(
+                CGContext(
+                    data: rawBuffer.baseAddress,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: width * 4,
+                    space: colorSpace,
+                    bitmapInfo: bitmapInfo
+                )
+            )
+            return try XCTUnwrap(context.makeImage())
+        }
+        return UIImage(cgImage: cgImage)
+    }
+
+    private func makeDistinctBase64PNGPayload(width: Int, height: Int, seed: UInt8) throws -> String {
+        let image = try makeSolidUIImage(width: width, height: height, seed: seed)
+        return try XCTUnwrap(image.pngData()).base64EncodedString()
+    }
+
+    private func makeLateSOFBase64JPEGPayload(width: Int, height: Int) throws -> String {
+        let image = try makeSolidUIImage(width: width, height: height, seed: 90)
+        let jpegData = try XCTUnwrap(image.jpegData(compressionQuality: 0.9))
+        XCTAssertGreaterThan(jpegData.count, 2)
+        XCTAssertEqual(jpegData[0], 0xFF)
+        XCTAssertEqual(jpegData[1], 0xD8)
+
+        // Insert a 52 KiB JPEG comment segment right after SOI so the SOF marker sits past the 64 KiB base64 probe.
+        var padded = Data([0xFF, 0xD8, 0xFF, 0xFE, 0xD0, 0x00])
+        padded.append(Data(repeating: 0x41, count: 0xD000 - 2))
+        padded.append(jpegData.dropFirst(2))
+        return padded.base64EncodedString()
+    }
+
+    @MainActor
+    func test_catalogImageGallery_boundedInlineBase64RetentionReleasesOffWindowPages() async throws {
+        Base64Image.clearDecodeCache()
+        Base64Image.clearResidentDecodedImages()
+
+        let payloads = try (0..<5).map { index in
+            try makeDistinctBase64PNGPayload(width: 80, height: 80, seed: UInt8(40 + index * 30))
+        }
+        let sampleResult = Base64Image.decodeResult(base64String: payloads[0])
+        let perImageBytes = Base64Image.bitmapByteCost(of: sampleResult)
+        XCTAssertGreaterThan(perImageBytes, 0)
+        Base64Image.clearDecodeCache()
+
+        let byteLimit = perImageBytes * 2
+        Base64Image.setResidentDecodedByteLimitForTesting(byteLimit)
+        defer {
+            Base64Image.clearDecodeCache()
+            Base64Image.clearResidentDecodedImages()
+            Base64Image.setResidentDecodedByteLimitForTesting(Base64Image.maxResidentDecodedBytes)
+        }
+
+        let layoutState = LayoutState()
+        let imageViewModels = payloads.map { payload in
+            let uri = "data:image/png;base64,\(payload)"
+            return DataImageViewModel(
+                image: CreativeImage(light: uri, dark: uri, alt: nil, title: nil),
+                defaultStyle: nil,
+                pressedStyle: nil,
+                hoveredStyle: nil,
+                disabledStyle: nil,
+                layoutState: layoutState
+            )
+        }
+        let vm = CatalogImageGalleryViewModel(
+            images: imageViewModels,
+            defaultStyle: nil,
+            mainImageStyles: nil,
+            controlButtonStyles: nil,
+            indicatorStyle: nil,
+            activeIndicatorStyle: nil,
+            seenIndicatorStyle: nil,
+            progressIndicatorContainer: nil,
+            showIndicators: false,
+            backwardImage: nil,
+            forwardImage: nil,
+            a11yLabel: nil,
+            layoutState: layoutState,
+            eventService: MockEventService()
+        )
+
+        let rootView = CatalogImageGalleryComponent(
+            model: vm,
+            config: .init(parent: .column, position: 1),
+            parentWidth: .constant(300),
+            parentHeight: .constant(300),
+            styleState: .constant(.default),
+            parentOverride: nil
+        ).environmentObject(GlobalScreenSize())
+
+        let host = UIHostingController(rootView: rootView)
+        host.view.frame = CGRect(x: 0, y: 0, width: 300, height: 400)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 300, height: 400))
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.layoutIfNeeded()
+
+        let initialDeadline = Date().addingTimeInterval(5)
+        while (Base64Image.cachedDecodeResult(base64Payload: payloads[0][...]) == nil
+               || Base64Image.cachedDecodeResult(base64Payload: payloads[1][...]) == nil
+               || Base64Image.residentDecodedBytes != perImageBytes * 2)
+            && Date() < initialDeadline {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertNotNil(Base64Image.cachedDecodeResult(base64Payload: payloads[0][...]))
+        XCTAssertNotNil(Base64Image.cachedDecodeResult(base64Payload: payloads[1][...]))
+        XCTAssertEqual(Base64Image.residentDecodedBytes, perImageBytes * 2)
+        XCTAssertLessThanOrEqual(Base64Image.residentDecodedBytes, byteLimit)
+        XCTAssertNil(Base64Image.cachedDecodeResult(base64Payload: payloads[2][...]))
+        XCTAssertNil(Base64Image.cachedDecodeResult(base64Payload: payloads[3][...]))
+        XCTAssertNil(Base64Image.cachedDecodeResult(base64Payload: payloads[4][...]))
+
+        Base64Image.clearDecodeCache()
+        vm.selectImage(at: 2)
+        let movedDeadline = Date().addingTimeInterval(5)
+        while (Base64Image.cachedDecodeResult(base64Payload: payloads[2][...]) == nil
+               || Base64Image.cachedDecodeResult(base64Payload: payloads[3][...]) == nil
+               || Base64Image.residentDecodedBytes != perImageBytes * 2)
+            && Date() < movedDeadline {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertNotNil(Base64Image.cachedDecodeResult(base64Payload: payloads[2][...]))
+        XCTAssertNotNil(Base64Image.cachedDecodeResult(base64Payload: payloads[3][...]))
+        XCTAssertNil(Base64Image.cachedDecodeResult(base64Payload: payloads[0][...]))
+        XCTAssertNil(Base64Image.cachedDecodeResult(base64Payload: payloads[1][...]))
+        XCTAssertNil(Base64Image.cachedDecodeResult(base64Payload: payloads[4][...]))
+        XCTAssertEqual(Base64Image.residentDecodedBytes, perImageBytes * 2)
+        XCTAssertLessThanOrEqual(Base64Image.residentDecodedBytes, byteLimit)
+    }
+
+    @MainActor
+    func test_catalogImageGallery_firstImageUnsupportedBase64Format_reservesHeightViaImageLoader() async throws {
+        Base64Image.clearDecodeCache()
+        Base64Image.clearResidentDecodedImages()
+        defer {
+            Base64Image.clearDecodeCache()
+            Base64Image.clearResidentDecodedImages()
+        }
+
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"180\"></svg>"
+        let svgURI = "data:image/svg+xml;base64,\(Data(svg.utf8).base64EncodedString())"
+        let otherURIs = try (0..<3).map { index in
+            "data:image/png;base64,\(try makeDistinctBase64PNGPayload(width: 80, height: 80, seed: UInt8(50 + index * 30)))"
+        }
+
+        let imageLoader = StubGalleryImageLoader(image: try makeSolidUIImage(width: 100, height: 180, seed: 70))
+        let layoutState = LayoutState(config: RoktUXConfig.Builder().imageLoader(imageLoader).build())
+        let imageViewModels = ([svgURI] + otherURIs).map { uri in
+            DataImageViewModel(
+                image: CreativeImage(light: uri, dark: uri, alt: nil, title: nil),
+                defaultStyle: nil,
+                pressedStyle: nil,
+                hoveredStyle: nil,
+                disabledStyle: nil,
+                layoutState: layoutState
+            )
+        }
+        let vm = CatalogImageGalleryViewModel(
+            images: imageViewModels,
+            defaultStyle: nil,
+            mainImageStyles: nil,
+            controlButtonStyles: nil,
+            indicatorStyle: nil,
+            activeIndicatorStyle: nil,
+            seenIndicatorStyle: nil,
+            progressIndicatorContainer: nil,
+            showIndicators: false,
+            backwardImage: nil,
+            forwardImage: nil,
+            a11yLabel: nil,
+            layoutState: layoutState,
+            eventService: MockEventService()
+        )
+
+        var measuredHeight: CGFloat = 0
+        let rootView = VStack(spacing: 0) {
+            CatalogImageGalleryComponent(
+                model: vm,
+                config: .init(parent: .column, position: 1),
+                parentWidth: .constant(200),
+                parentHeight: .constant(400),
+                styleState: .constant(.default),
+                parentOverride: nil
+            )
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { measuredHeight = proxy.size.height }
+                        .onChange(of: proxy.size.height) { measuredHeight = $0 }
+                }
+            )
+            Spacer(minLength: 0)
+        }
+        .environmentObject(GlobalScreenSize())
+
+        let host = UIHostingController(rootView: rootView)
+        host.view.frame = CGRect(x: 0, y: 0, width: 200, height: 500)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 500))
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.layoutIfNeeded()
+
+        let deadline = Date().addingTimeInterval(5)
+        while measuredHeight < 150 && Date() < deadline {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let baselineHeight = measuredHeight
+        XCTAssertGreaterThanOrEqual(baselineHeight, 150)
+
+        Base64Image.clearDecodeCache()
+        vm.selectImage(at: 2)
+        for _ in 0..<5 {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(measuredHeight, baselineHeight, accuracy: 1.0)
+    }
+
+    @MainActor
+    func test_catalogImageGallery_firstImageLateSOFJPEG_retainsReservedHeightAfterCacheEviction() async throws {
+        Base64Image.clearDecodeCache()
+        Base64Image.clearResidentDecodedImages()
+        defer {
+            Base64Image.clearDecodeCache()
+            Base64Image.clearResidentDecodedImages()
+        }
+
+        let lateSOFPayload = try makeLateSOFBase64JPEGPayload(width: 100, height: 180)
+        XCTAssertNil(Base64Image.headerPixelSize(base64Payload: lateSOFPayload[...]))
+        let firstURI = "data:image/jpeg;base64,\(lateSOFPayload)"
+        let otherURIs = try (0..<3).map { index in
+            "data:image/png;base64,\(try makeDistinctBase64PNGPayload(width: 80, height: 80, seed: UInt8(20 + index * 30)))"
+        }
+
+        let layoutState = LayoutState()
+        let imageViewModels = ([firstURI] + otherURIs).map { uri in
+            DataImageViewModel(
+                image: CreativeImage(light: uri, dark: uri, alt: nil, title: nil),
+                defaultStyle: nil,
+                pressedStyle: nil,
+                hoveredStyle: nil,
+                disabledStyle: nil,
+                layoutState: layoutState
+            )
+        }
+        let vm = CatalogImageGalleryViewModel(
+            images: imageViewModels,
+            defaultStyle: nil,
+            mainImageStyles: nil,
+            controlButtonStyles: nil,
+            indicatorStyle: nil,
+            activeIndicatorStyle: nil,
+            seenIndicatorStyle: nil,
+            progressIndicatorContainer: nil,
+            showIndicators: false,
+            backwardImage: nil,
+            forwardImage: nil,
+            a11yLabel: nil,
+            layoutState: layoutState,
+            eventService: MockEventService()
+        )
+
+        var measuredHeight: CGFloat = 0
+        let rootView = VStack(spacing: 0) {
+            CatalogImageGalleryComponent(
+                model: vm,
+                config: .init(parent: .column, position: 1),
+                parentWidth: .constant(200),
+                parentHeight: .constant(400),
+                styleState: .constant(.default),
+                parentOverride: nil
+            )
+            .background(
+                GeometryReader { proxy in
+                    Color.clear
+                        .onAppear { measuredHeight = proxy.size.height }
+                        .onChange(of: proxy.size.height) { measuredHeight = $0 }
+                }
+            )
+            Spacer(minLength: 0)
+        }
+        .environmentObject(GlobalScreenSize())
+
+        let host = UIHostingController(rootView: rootView)
+        host.view.frame = CGRect(x: 0, y: 0, width: 200, height: 500)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 200, height: 500))
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.layoutIfNeeded()
+
+        let deadline = Date().addingTimeInterval(5)
+        while measuredHeight < 150 && Date() < deadline {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let baselineHeight = measuredHeight
+        XCTAssertGreaterThanOrEqual(baselineHeight, 150)
+
+        // Evict both decodeCache and headerSizeCache, then move off page 0 so page 0 is deferred.
+        Base64Image.clearDecodeCache()
+        vm.selectImage(at: 2)
+        for _ in 0..<5 {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertEqual(measuredHeight, baselineHeight, accuracy: 1.0)
+    }
+
     // MARK: - Snapshots
 
     func testSnapshot_fullFeatured() throws {
