@@ -51,9 +51,14 @@ struct CatalogCarouselGeometry: Equatable {
     }
 
     func leadingIndex(at offset: CGFloat) -> Int {
-        guard itemCount > 0, stride > 0 else { return 0 }
+        let maxIndex = max(0, itemCount - viewableItems)
+        guard itemCount > 0, maxIndex > 0, stride.isFinite, stride > 0 else { return 0 }
         let adjustedOffset = clampedOffset(offset) + (peek > 0 ? peek + gap : 0)
-        return min(max(0, Int((adjustedOffset/stride).rounded())), itemCount - viewableItems)
+        let rawIndex = (adjustedOffset/stride).rounded()
+        guard rawIndex.isFinite else { return rawIndex == .infinity ? maxIndex : 0 }
+        if rawIndex <= 0 { return 0 }
+        if rawIndex >= CGFloat(maxIndex) { return maxIndex }
+        return min(Int(rawIndex), maxIndex)
     }
 
     func snappedOffset(proposedOffset: CGFloat) -> CGFloat {

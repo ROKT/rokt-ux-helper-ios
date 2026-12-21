@@ -87,6 +87,45 @@ final class CatalogCarouselGeometryTests: XCTestCase {
         XCTAssertLessThanOrEqual(geometry.itemWidth * 4 + geometry.gap * 5 + geometry.peek * 2, 20)
     }
 
+    func test_veryWideViewportClampsLeadingIndexWithoutTrapping() {
+        let wide = CatalogCarouselGeometry(viewportWidth: 1.9e19, itemCount: 5, viewableItems: 2, gap: 1, peek: 1e19)
+        XCTAssertEqual(wide.itemWidth, 0)
+        XCTAssertEqual(wide.leadingIndex(at: 0), 3)
+        XCTAssertEqual(wide.leadingIndex(at: .nan), 3)
+        XCTAssertEqual(wide.leadingIndex(at: .infinity), 3)
+
+        let overflow = CatalogCarouselGeometry(viewportWidth: .greatestFiniteMagnitude, itemCount: 5, viewableItems: 2,
+                                               gap: 0.001, peek: .greatestFiniteMagnitude)
+        XCTAssertEqual(overflow.leadingIndex(at: 0), 3)
+
+        let infiniteStride = CatalogCarouselGeometry(viewportWidth: .greatestFiniteMagnitude, itemCount: 5,
+                                                     viewableItems: 1, gap: .greatestFiniteMagnitude, peek: 0)
+        XCTAssertEqual(infiniteStride.leadingIndex(at: 0), 0)
+    }
+
+    func test_leadingIndexCoversOrdinaryOffsetsHalfStrideBoundariesAndSingleItem() {
+        let noPeek = CatalogCarouselGeometry(viewportWidth: 100, itemCount: 4, viewableItems: 1, gap: 0, peek: 0)
+        XCTAssertEqual(noPeek.leadingIndex(at: -50), 0)
+        XCTAssertEqual(noPeek.leadingIndex(at: 0), 0)
+        XCTAssertEqual(noPeek.leadingIndex(at: 49.99), 0)
+        XCTAssertEqual(noPeek.leadingIndex(at: 50), 1)
+        XCTAssertEqual(noPeek.leadingIndex(at: 149.99), 1)
+        XCTAssertEqual(noPeek.leadingIndex(at: 150), 2)
+        XCTAssertEqual(noPeek.leadingIndex(at: 300), 3)
+
+        let withPeek = CatalogCarouselGeometry(viewportWidth: 340, itemCount: 5, viewableItems: 2, gap: 10, peek: 20)
+        XCTAssertEqual(withPeek.leadingIndex(at: -10), 0)
+        XCTAssertEqual(withPeek.leadingIndex(at: 42), 0)
+        XCTAssertEqual(withPeek.leadingIndex(at: 42.5), 1)
+        XCTAssertEqual(withPeek.leadingIndex(at: 187), 1)
+        XCTAssertEqual(withPeek.leadingIndex(at: 187.5), 2)
+
+        let single = CatalogCarouselGeometry(viewportWidth: 300, itemCount: 1, viewableItems: 1, gap: 10, peek: 20)
+        XCTAssertEqual(single.leadingIndex(at: -10), 0)
+        XCTAssertEqual(single.leadingIndex(at: 0), 0)
+        XCTAssertEqual(single.leadingIndex(at: 150), 0)
+    }
+
     func test_scrollTrackingRequiresInteractionAndOnlyReportsNewHigherIndexes() {
         var tracker = CatalogCarouselScrollTracker()
         XCTAssertEqual(tracker.newlyReachedIndexes(visibleIndexes: [0, 1]), [])
