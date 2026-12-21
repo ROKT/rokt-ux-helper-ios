@@ -145,7 +145,14 @@ enum SelectSchemaParsing {
         guard let layout = model.layout else {
             return DecodedOuterLayoutDraft(schema: model, counter: nil)
         }
-        var counter = LayoutNodeCounter(isOuter: true, limit: limit)
+        let includedStyleBlocksPerElement = SelectDecodeLimits.includedStyleBlocksPerElement(
+            breakpointCount: model.breakpoints?.count ?? 0
+        )
+        var counter = LayoutNodeCounter(
+            isOuter: true,
+            limit: limit,
+            includedStyleBlocksPerElement: includedStyleBlocksPerElement
+        )
         try counter.validate(layout)
         return DecodedOuterLayoutDraft(schema: model, counter: counter)
     }
@@ -202,16 +209,21 @@ enum SelectSchemaParsing {
         offer: SelectOffer?,
         limit: Int,
         budget: inout SelectDecodeLimits.SchemaByteBudget,
-        checkExpandedLimit: Bool = true
+        checkExpandedLimit: Bool = true,
+        breakpointCount: Int = 0
     ) throws -> DecodedSlotLayout? {
         guard let schema, !schema.isEmpty else { return nil }
         let model = try JSONDecoder().decode(LayoutSchemaModel.self, from: Data(schema.utf8))
+        let includedStyleBlocksPerElement = SelectDecodeLimits.includedStyleBlocksPerElement(
+            breakpointCount: breakpointCount
+        )
         var counter = LayoutNodeCounter(
             offer: offer,
             limit: limit,
             checkExpandedLimit: checkExpandedLimit,
             imageKeyLookupLimit: budget.remainingImageKeyLookups,
-            placementImageKeyLookupLimit: budget.imageKeyLookupLimit
+            placementImageKeyLookupLimit: budget.imageKeyLookupLimit,
+            includedStyleBlocksPerElement: includedStyleBlocksPerElement
         )
         try counter.validate(model)
         try budget.chargeImageKeyLookups(counter.imageKeyLookupWork)
@@ -1494,6 +1506,7 @@ private struct LayoutNodeCounter {
 
     private var remaining = SelectDecodeLimits.maxLayoutNodeCount
     private var predicateBudget = SelectDecodeLimits.maxLayoutNodeCount
+    private var styleBlockBudget = SelectDecodeLimits.maxLayoutStyleBlockCount
     private var pending: [PendingNode] = []
     private var nextCombinedDropdownIndices: [Int] = []
     // Node weight is bounded before each visit; text weight never exceeds it.
@@ -1533,6 +1546,7 @@ private struct LayoutNodeCounter {
     private let checkExpandedLimit: Bool
     private let imageKeyLookupLimit: Int
     private let placementImageKeyLookupLimit: Int
+    private let includedStyleBlocksPerElement: Int
     /// Distribution nodes are counted as one node here; the caller charges their slot expansion.
     private(set) var distributionCount = 0
     private(set) var distributions: [LayoutDistribution] = []
@@ -1565,7 +1579,8 @@ private struct LayoutNodeCounter {
         limit: Int,
         checkExpandedLimit: Bool = true,
         imageKeyLookupLimit: Int = SelectDecodeLimits.maxImageKeyLookupWork,
-        placementImageKeyLookupLimit: Int = SelectDecodeLimits.maxImageKeyLookupWork
+        placementImageKeyLookupLimit: Int = SelectDecodeLimits.maxImageKeyLookupWork,
+        includedStyleBlocksPerElement: Int = 1
     ) {
         self.isOuter = isOuter
         catalogItems = offer?.catalogItems ?? []
@@ -1584,6 +1599,7 @@ private struct LayoutNodeCounter {
         }
         self.imageKeyLookupLimit = imageKeyLookupLimit
         self.placementImageKeyLookupLimit = placementImageKeyLookupLimit
+        self.includedStyleBlocksPerElement = max(includedStyleBlocksPerElement, 1)
     }
 
     private static func availableResponseKeys(_ options: [String: SelectResponseOption]?) -> Set<String> {
@@ -1763,11 +1779,25 @@ private struct LayoutNodeCounter {
         try chargePredicates(count ?? 0, nodeWeight: nodeWeight, requiresBuiltNode: true)
     }
 
+    private mutating func chargeStyleBlocks<Elements: StyleBlockCounting, Transitions>(
+        _ styles: LayoutStyle<Elements, Transitions>?
+    ) throws {
+        guard let extra = styles?.elements?.extraStyleBlockCount(
+            allowedPerSlot: includedStyleBlocksPerElement
+        ), extra > 0 else { return }
+        guard extra <= styleBlockBudget else {
+            throw SelectDecodeLimits.Exceeded.layoutStyleBlocks
+        }
+        styleBlockBudget -= extra
+        try chargeExpandedNodes(extra)
+    }
+
     private mutating func chargeInlineText(_ children: [NonInteractableInlineChildren]) throws {
         try charge(children.count)
         for child in children {
             switch child {
             case .basicText(let model):
+                try chargeStyleBlocks(model.styles)
                 try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
                 chargeText(model.value)
             }
@@ -1779,6 +1809,7 @@ private struct LayoutNodeCounter {
         for child in children {
             switch child {
             case .basicText(let model):
+                try chargeStyleBlocks(model.styles)
                 try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
                 chargeText(model.value)
             }
@@ -1858,16 +1889,28 @@ private struct LayoutNodeCounter {
     private mutating func visitLayout(_ node: LayoutSchemaModel) throws {
         switch node {
         case .row(let model):
+            try chargeStyleBlocks(model.styles)
             try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
             try enqueue(model.children, as: Node.layout)
-        case .column(let model): try enqueue(model.children, as: Node.layout)
+        case .column(let model):
+            try chargeStyleBlocks(model.styles)
+            try enqueue(model.children, as: Node.layout)
         case .scrollableRow(let model):
+            try chargeStyleBlocks(model.styles)
             try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
             try enqueue(model.children, as: Node.layout)
-        case .scrollableColumn(let model): try enqueue(model.children, as: Node.layout)
-        case .zStack(let model): try enqueue(model.children, as: Node.layout)
-        case .overlay(let model): try enqueue(model.children, as: Node.layout)
-        case .bottomSheet(let model): try enqueue(model.children, as: Node.layout)
+        case .scrollableColumn(let model):
+            try chargeStyleBlocks(model.styles)
+            try enqueue(model.children, as: Node.layout)
+        case .zStack(let model):
+            try chargeStyleBlocks(model.styles)
+            try enqueue(model.children, as: Node.layout)
+        case .overlay(let model):
+            try chargeStyleBlocks(model.styles)
+            try enqueue(model.children, as: Node.layout)
+        case .bottomSheet(let model):
+            try chargeStyleBlocks(model.styles)
+            try enqueue(model.children, as: Node.layout)
         case .when(let model):
             try chargePredicates(model.predicates.count, includedInNode: 1)
             let fadesOut = Self.hasFadeOut(model.transition)
@@ -1880,27 +1923,37 @@ private struct LayoutNodeCounter {
             predicateNode = predicatePool.append(tracked, parent: predicateNode)
             try enqueue(model.children, as: Node.layout)
         case .staticLink(let model):
+            try chargeStyleBlocks(model.styles)
             chargeText(model.a11yLabel)
             try enqueue(model.children, as: Node.layout)
-        case .closeButton(let model): try enqueue(model.children, as: Node.layout)
-        case .progressControl(let model): try enqueue(model.children, as: Node.layout)
+        case .closeButton(let model):
+            try chargeStyleBlocks(model.styles)
+            try enqueue(model.children, as: Node.layout)
+        case .progressControl(let model):
+            try chargeStyleBlocks(model.styles)
+            try enqueue(model.children, as: Node.layout)
         case .creativeResponse(let model):
+            try chargeStyleBlocks(model.styles)
             if !weight.allowsCreativeResponse || weight.text == 0 || !creativeResponseKeys.contains(model.responseKey) {
                 weight.text = 0
             }
             weight.allowsCreativeResponse = false
             try enqueue(model.children, as: Node.layout)
         case .toggleButtonStateTrigger(let model):
+            try chargeStyleBlocks(model.styles)
             chargeText(model.a11yLabel)
             try enqueue(model.children, as: Node.layout)
         case .catalogResponseButton(let model):
+            try chargeStyleBlocks(model.styles)
             chargeText(model.a11yLabel)
             try enqueue(model.children, as: Node.layout)
         case .catalogDevicePayButton(let model):
+            try chargeStyleBlocks(model.styles)
             // The renderer builds the children but does not use the button's authored label.
             try enqueue(model.children, as: Node.layout)
         case .accessibilityGrouped(let model): try enqueue([model.child], as: Node.accessibility)
         case .catalogStackedCollection(let model):
+            try chargeStyleBlocks(model.styles)
             if checkExpandedLimit {
                 weight.nodes *= max(catalogItemCount, 1)
                 weight.text *= renderableCatalogItemCount
@@ -1914,11 +1967,15 @@ private struct LayoutNodeCounter {
             try charge(1) // Template root.
             switch model.template {
             case .row(let row):
+                try chargeStyleBlocks(row.styles)
                 try chargeTransitionPredicates(row.styles?.conditionalTransitions?.predicates.count)
                 try enqueue(row.children, as: Node.layout)
-            case .column(let column): try enqueue(column.children, as: Node.layout)
+            case .column(let column):
+                try chargeStyleBlocks(column.styles)
+                try enqueue(column.children, as: Node.layout)
             }
         case .catalogCombinedCollection(let model):
+            try chargeStyleBlocks(model.styles)
             // Combined collections write the fallback offer only in a generic slot context.
             if weight.allowsCreativeResponse && weight.canUseScopedDropdownOffer {
                 canSetFallbackDropdownOffer = true
@@ -1935,11 +1992,15 @@ private struct LayoutNodeCounter {
             }
             switch model.template {
             case .row(let row):
+                try chargeStyleBlocks(row.styles)
                 try chargeTransitionPredicates(row.styles?.conditionalTransitions?.predicates.count)
                 try enqueue(row.children, as: Node.layout)
-            case .column(let column): try enqueue(column.children, as: Node.layout)
+            case .column(let column):
+                try chargeStyleBlocks(column.styles)
+                try enqueue(column.children, as: Node.layout)
             }
         case .catalogCarouselCollection(let model):
+            try chargeStyleBlocks(model.styles)
             try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
             // Adaptation counts as structural work; only the rendered cards carry text.
             if checkExpandedLimit {
@@ -1950,36 +2011,47 @@ private struct LayoutNodeCounter {
             try charge(1)
             switch model.template {
             case .row(let row):
+                try chargeStyleBlocks(row.styles)
                 try chargeTransitionPredicates(row.styles?.conditionalTransitions?.predicates.count)
                 try enqueue(row.children, as: Node.catalogCard)
-            case .column(let column): try enqueue(column.children, as: Node.catalogCard)
+            case .column(let column):
+                try chargeStyleBlocks(column.styles)
+                try enqueue(column.children, as: Node.catalogCard)
             }
         case .inlineContainer(let model):
+            try chargeStyleBlocks(model.styles)
             try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
             chargeText(model.a11yLabel)
             try charge(model.children.count)
             for child in model.children {
                 switch child {
                 case .basicText(let text):
+                    try chargeStyleBlocks(text.styles)
                     try chargeTransitionPredicates(text.styles?.conditionalTransitions?.predicates.count)
                     chargeText(text.value)
                 case .staticLink(let link):
+                    try chargeStyleBlocks(link.styles)
                     try chargeTransitionPredicates(link.styles?.conditionalTransitions?.predicates.count)
                     chargeText(link.a11yLabel)
                     try chargeInlineText(link.children)
                 case .toggleButtonStateTrigger(let toggle):
+                    try chargeStyleBlocks(toggle.styles)
                     try chargeTransitionPredicates(toggle.styles?.conditionalTransitions?.predicates.count)
                     chargeText(toggle.a11yLabel)
                     try chargeInlineText(toggle.children)
                 }
             }
-        case .oneByOneDistribution:
+        case .oneByOneDistribution(let model):
+            try chargeStyleBlocks(model.styles)
             recordDistribution(.oneByOne)
         case .groupedDistribution(let model):
+            try chargeStyleBlocks(model.styles)
             recordDistribution(.grouped(model.viewableItems))
         case .carouselDistribution(let model):
+            try chargeStyleBlocks(model.styles)
             recordDistribution(.carousel(model.viewableItems))
         case .catalogImageGallery(let model):
+            try chargeStyleBlocks(model.styles)
             let images = maxCatalogImages
             if model.showIndicators == true,
                (model.indicatorType ?? .dots) == .counter,
@@ -2015,6 +2087,7 @@ private struct LayoutNodeCounter {
                 chargeCatalogImageGalleryAltText()
             }
         case .dataImageCarousel(let model):
+            try chargeStyleBlocks(model.styles)
             guard model.imageKey.utf8.count <= SelectDecodeLimits.maxImageKeyLength,
                   !hasOversizedCreativeImageKey
             else { throw SelectDecodeLimits.Exceeded.imageKey }
@@ -2029,9 +2102,14 @@ private struct LayoutNodeCounter {
                     chargeText(image.alt)
                 }
             }
-        case .richText(let model): chargeText(model.value)
-        case .basicText(let model): chargeText(model.value)
+        case .richText(let model):
+            try chargeStyleBlocks(model.styles)
+            chargeText(model.value)
+        case .basicText(let model):
+            try chargeStyleBlocks(model.styles)
+            chargeText(model.value)
         case .catalogDropdown(let model):
+            try chargeStyleBlocks(model.styles)
             let usesAttributeLabel = model.placeholderValue == nil
             guard let offer = dropdownOfferCost(usesAttributeLabel: usesAttributeLabel), weight.text > 0 else { return }
             var textBytes = 0
@@ -2052,15 +2130,32 @@ private struct LayoutNodeCounter {
             } else {
                 fallbackDropdowns.append(dropdown)
             }
-        case .staticImage(let model): chargeStaticImage(model)
-        case .dataImage(let model): try chargeDataImage(model)
+        case .staticImage(let model):
+            try chargeStyleBlocks(model.styles)
+            chargeStaticImage(model)
+        case .dataImage(let model):
+            try chargeStyleBlocks(model.styles)
+            try chargeDataImage(model)
         case .progressIndicator(let model):
+            try chargeStyleBlocks(model.styles)
             let startIndex = max(1, Int(model.startPosition ?? 1)) - 1
             if weight.renders, startIndex < SelectDecodeLimits.maxSlotCount {
+                let styleUnits = model.styles?.elements?.maxPerPageExtraStyleBlockCount(
+                    allowedPerSlot: includedStyleBlocksPerElement
+                ) ?? 0
+                let nodeAndStyleWeight = SelectDecodeLimits.expandedCost(
+                    weight.nodes,
+                    units: styleUnits,
+                    weight: weight.nodes
+                )
                 let textUnits = weight.text > 0 && !model.indicator.isEmpty
                     ? SelectSchemaParsing.textUnits(bytes: model.indicator.utf8.count)
                     : 0
-                let rawWeight = SelectDecodeLimits.expandedCost(weight.nodes, units: textUnits, weight: weight.text)
+                let rawWeight = SelectDecodeLimits.expandedCost(
+                    nodeAndStyleWeight,
+                    units: textUnits,
+                    weight: weight.text
+                )
                 let pageWeight = min(rawWeight, limit + 1)
                 progressIndicators.append(ProgressIndicatorEntry(
                     startIndex: startIndex,
@@ -2074,92 +2169,377 @@ private struct LayoutNodeCounter {
     private mutating func visitAccessibility(_ node: AccessibilityGroupedLayoutChildren) throws {
         switch node {
         case .row(let model):
+            try chargeStyleBlocks(model.styles)
             try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
             try enqueue(model.children, as: Node.accessibilityContent)
-        case .column(let model): try enqueue(model.children, as: Node.accessibilityContent)
-        case .zStack(let model): try enqueue(model.children, as: Node.accessibilityContent)
+        case .column(let model):
+            try chargeStyleBlocks(model.styles)
+            try enqueue(model.children, as: Node.accessibilityContent)
+        case .zStack(let model):
+            try chargeStyleBlocks(model.styles)
+            try enqueue(model.children, as: Node.accessibilityContent)
         }
     }
 
     private mutating func visitAccessibilityContent(_ node: AccessibilityGroupedContentChildren) throws {
         switch node {
         case .row(let model):
+            try chargeStyleBlocks(model.styles)
             try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
             try enqueue(model.children, as: Node.accessibilityContent)
-        case .column(let model): try enqueue(model.children, as: Node.accessibilityContent)
-        case .zStack(let model): try enqueue(model.children, as: Node.accessibilityContent)
+        case .column(let model):
+            try chargeStyleBlocks(model.styles)
+            try enqueue(model.children, as: Node.accessibilityContent)
+        case .zStack(let model):
+            try chargeStyleBlocks(model.styles)
+            try enqueue(model.children, as: Node.accessibilityContent)
         case .when(let model):
             try chargePredicates(model.predicates.count, includedInNode: 1)
             try enqueue(model.children, as: Node.accessibilityContent)
-        case .basicText(let model): chargeText(model.value)
-        case .staticImage(let model): chargeStaticImage(model)
-        case .dataImage(let model): try chargeDataImage(model)
+        case .basicText(let model):
+            try chargeStyleBlocks(model.styles)
+            chargeText(model.value)
+        case .staticImage(let model):
+            try chargeStyleBlocks(model.styles)
+            chargeStaticImage(model)
+        case .dataImage(let model):
+            try chargeStyleBlocks(model.styles)
+            try chargeDataImage(model)
         }
     }
 
     private mutating func visitCatalogCard(_ node: CatalogCarouselCollectionTemplateNodeChildren) throws {
         switch node {
         case .row(let model):
+            try chargeStyleBlocks(model.styles)
             try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
             try enqueue(model.children, as: Node.catalogCard)
-        case .column(let model): try enqueue(model.children, as: Node.catalogCard)
-        case .zStack(let model): try enqueue(model.children, as: Node.catalogCard)
+        case .column(let model):
+            try chargeStyleBlocks(model.styles)
+            try enqueue(model.children, as: Node.catalogCard)
+        case .zStack(let model):
+            try chargeStyleBlocks(model.styles)
+            try enqueue(model.children, as: Node.catalogCard)
         case .when(let model):
             try chargePredicates(model.predicates.count, includedInNode: 1)
             try enqueue(model.children, as: Node.catalogCard)
         case .staticLink(let model):
+            try chargeStyleBlocks(model.styles)
             chargeText(model.a11yLabel)
             try enqueue(model.children, as: Node.catalogAction)
         case .toggleButtonStateTrigger(let model):
+            try chargeStyleBlocks(model.styles)
             chargeText(model.a11yLabel)
             try enqueue(model.children, as: Node.catalogAction)
         case .catalogResponseButton(let model):
+            try chargeStyleBlocks(model.styles)
             chargeText(model.a11yLabel)
             try enqueue(model.children, as: Node.catalogAction)
         case .inlineContainer(let model):
+            try chargeStyleBlocks(model.styles)
             try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
             chargeText(model.a11yLabel)
             try charge(model.children.count)
             for child in model.children {
                 switch child {
                 case .basicText(let text):
+                    try chargeStyleBlocks(text.styles)
                     try chargeTransitionPredicates(text.styles?.conditionalTransitions?.predicates.count)
                     chargeText(text.value)
                 case .staticLink(let link):
+                    try chargeStyleBlocks(link.styles)
                     try chargeTransitionPredicates(link.styles?.conditionalTransitions?.predicates.count)
                     chargeText(link.a11yLabel)
                     try chargeInlineText(link.children)
                 case .toggleButtonStateTrigger(let toggle):
+                    try chargeStyleBlocks(toggle.styles)
                     try chargeTransitionPredicates(toggle.styles?.conditionalTransitions?.predicates.count)
                     chargeText(toggle.a11yLabel)
                     try chargeInlineText(toggle.children)
                 }
             }
-        case .richText(let model): chargeText(model.value)
-        case .basicText(let model): chargeText(model.value)
-        case .staticImage(let model): chargeStaticImage(model)
-        case .dataImage(let model): try chargeDataImage(model)
+        case .richText(let model):
+            try chargeStyleBlocks(model.styles)
+            chargeText(model.value)
+        case .basicText(let model):
+            try chargeStyleBlocks(model.styles)
+            chargeText(model.value)
+        case .staticImage(let model):
+            try chargeStyleBlocks(model.styles)
+            chargeStaticImage(model)
+        case .dataImage(let model):
+            try chargeStyleBlocks(model.styles)
+            try chargeDataImage(model)
         }
     }
 
     private mutating func visitCatalogAction(_ node: CatalogCarouselCollectionNonInteractableChildren) throws {
         switch node {
         case .row(let model):
+            try chargeStyleBlocks(model.styles)
             try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
             try enqueue(model.children, as: Node.catalogAction)
-        case .column(let model): try enqueue(model.children, as: Node.catalogAction)
-        case .zStack(let model): try enqueue(model.children, as: Node.catalogAction)
+        case .column(let model):
+            try chargeStyleBlocks(model.styles)
+            try enqueue(model.children, as: Node.catalogAction)
+        case .zStack(let model):
+            try chargeStyleBlocks(model.styles)
+            try enqueue(model.children, as: Node.catalogAction)
         case .when(let model):
             try chargePredicates(model.predicates.count, includedInNode: 1)
             try enqueue(model.children, as: Node.catalogAction)
         case .inlineContainer(let model):
+            try chargeStyleBlocks(model.styles)
             try chargeTransitionPredicates(model.styles?.conditionalTransitions?.predicates.count)
             chargeText(model.a11yLabel)
             try chargeInlineText(model.children)
-        case .richText(let model): chargeText(model.value)
-        case .basicText(let model): chargeText(model.value)
-        case .staticImage(let model): chargeStaticImage(model)
-        case .dataImage(let model): try chargeDataImage(model)
+        case .richText(let model):
+            try chargeStyleBlocks(model.styles)
+            chargeText(model.value)
+        case .basicText(let model):
+            try chargeStyleBlocks(model.styles)
+            chargeText(model.value)
+        case .staticImage(let model):
+            try chargeStyleBlocks(model.styles)
+            chargeStaticImage(model)
+        case .dataImage(let model):
+            try chargeStyleBlocks(model.styles)
+            try chargeDataImage(model)
         }
+    }
+}
+
+private func extraStyleBlocks(_ count: Int?, allowedPerSlot: Int) -> Int {
+    guard let count else { return 0 }
+    return max(count - allowedPerSlot, 0)
+}
+
+private protocol StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int
+}
+
+extension BasicTextElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension BottomSheetElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+            + extraStyleBlocks(wrapper.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension CarouselDistributionElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension CatalogCarouselCollectionElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension CatalogCombinedCollectionElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension CatalogDevicePayButtonElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension CatalogDropdownElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        var total = extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(head?.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(icon?.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(optionList?.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(option?.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(error?.count, allowedPerSlot: allowedPerSlot)
+        return total
+    }
+}
+
+extension CatalogImageGalleryElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        var total = extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(mainImage?.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(controlButton?.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(indicator?.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(activeIndicator?.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(seenIndicator?.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(progressIndicatorContainer?.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(counterIndicator?.count, allowedPerSlot: allowedPerSlot)
+        return total
+    }
+}
+
+extension CatalogResponseButtonElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension CatalogStackedCollectionElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension CloseButtonElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension ColumnElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension CreativeResponseElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension DataImageCarouselElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        var total = extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(indicator?.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(activeIndicator?.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(seenIndicator?.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(progressIndicatorContainer?.count, allowedPerSlot: allowedPerSlot)
+        return total
+    }
+}
+
+extension DataImageElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension GroupedDistributionElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension InlineBasicTextElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension InlineContainerElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension InlineStaticLinkElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension InlineToggleButtonStateTriggerElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension OneByOneDistributionElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension OverlayElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+            + extraStyleBlocks(wrapper.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension ProgressControlElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension ProgressIndicatorElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        var total = extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(indicator.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(activeIndicator?.count, allowedPerSlot: allowedPerSlot)
+        total += extraStyleBlocks(seenIndicator?.count, allowedPerSlot: allowedPerSlot)
+        return total
+    }
+
+    func maxPerPageExtraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        max(
+            extraStyleBlocks(indicator.count, allowedPerSlot: allowedPerSlot),
+            extraStyleBlocks(activeIndicator?.count, allowedPerSlot: allowedPerSlot),
+            extraStyleBlocks(seenIndicator?.count, allowedPerSlot: allowedPerSlot)
+        )
+    }
+}
+
+extension RichTextElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+            + extraStyleBlocks(link?.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension RowElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension ScrollableColumnElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension ScrollableRowElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension StaticImageElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension StaticLinkElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension ToggleButtonStateTriggerElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
+    }
+}
+
+extension ZStackElements: StyleBlockCounting {
+    func extraStyleBlockCount(allowedPerSlot: Int) -> Int {
+        extraStyleBlocks(own.count, allowedPerSlot: allowedPerSlot)
     }
 }

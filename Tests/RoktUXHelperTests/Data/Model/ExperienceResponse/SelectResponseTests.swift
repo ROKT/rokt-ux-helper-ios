@@ -3028,6 +3028,418 @@ final class SelectResponseTests: XCTestCase {
         }
     }
 
+    func test_charges_style_block_arrays_across_catalog_items_and_distributions() throws {
+        func styleBlocks(_ count: Int) -> [[String: Any]] {
+            Array(repeating: ["default": [String: Any]()], count: count)
+        }
+
+        // A single default style block is included in the node's own unit cost; additional blocks charge expanded cost.
+        let singleStyledRow: [String: Any] = [
+            "type": "Row",
+            "node": ["children": [] as [String], "styles": ["elements": ["own": styleBlocks(1)]]]
+        ]
+        let multiStyledRow: [String: Any] = [
+            "type": "Row",
+            "node": ["children": [] as [String], "styles": ["elements": ["own": styleBlocks(6)]]]
+        ]
+        XCTAssertEqual(try variantCost(singleStyledRow), 1)
+        XCTAssertEqual(try variantCost(multiStyledRow), 6)
+
+        // Stacked catalog collections multiply template style-block cost by catalog item count,
+        // and outer distributions multiply slot style-block cost by the distribution count.
+        let stackedTemplate: [String: Any] = [
+            "type": "Row",
+            "node": [
+                "children": [multiStyledRow],
+                "styles": ["elements": ["own": styleBlocks(3)]]
+            ]
+        ]
+        let stacked = catalog("CatalogStackedCollection", template: stackedTemplate)
+        var slot = try layoutVariantSlot(stacked)
+        var offer = catalogOffer(itemCount: 4)
+        offer["creative"] = [String: Any]()
+        slot["offer"] = offer
+        let outer: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [distribution("OneByOneDistribution"), distribution("OneByOneDistribution")]]
+        ]
+        // Outer (3) + 2 distributions * (collection (1) + 4 * (template row (1 + 2 extra) + child row (1 + 5 extra)))
+        // = 3 + 2 * (1 + 4 * 9) = 77.
+        let expected = 77
+        let candidate = try placement("progress", slots: [slot], outerLayout: outer)
+        try assertPlacementBudget(candidate, expected: expected, distributions: 2)
+    }
+
+    func test_charges_multi_element_style_arrays_and_rejects_oversized_unused_slots() throws {
+        func styleBlocks(_ count: Int) -> [[String: Any]] {
+            Array(repeating: ["default": [String: Any]()], count: count)
+        }
+
+        // Single-breakpoint multi-element nodes include one style block per element slot in the node's unit cost.
+        let singleBreakpointDropdown: [String: Any] = [
+            "type": "CatalogDropdown",
+            "node": [
+                "styles": [
+                    "elements": [
+                        "own": styleBlocks(1),
+                        "head": styleBlocks(1),
+                        "icon": styleBlocks(1),
+                        "optionList": styleBlocks(1),
+                        "option": styleBlocks(1),
+                        "error": styleBlocks(1)
+                    ]
+                ]
+            ]
+        ]
+        XCTAssertEqual(try variantCost(singleBreakpointDropdown), 1)
+
+        let dropdown: [String: Any] = [
+            "type": "CatalogDropdown",
+            "node": [
+                "styles": [
+                    "elements": [
+                        "own": styleBlocks(1),
+                        "head": styleBlocks(2),
+                        "icon": styleBlocks(1),
+                        "optionList": styleBlocks(2),
+                        "option": styleBlocks(1),
+                        "error": styleBlocks(3)
+                    ]
+                ]
+            ]
+        ]
+        // 1 node + (0 + 1 + 0 + 1 + 0 + 2) extra style blocks = 5, even with no catalog offer or dropdown text.
+        XCTAssertEqual(try variantCost(dropdown), 5)
+
+        let singleBreakpointGallery: [String: Any] = [
+            "type": "CatalogImageGallery",
+            "node": [
+                "styles": [
+                    "elements": [
+                        "own": styleBlocks(1),
+                        "mainImage": styleBlocks(1),
+                        "controlButton": styleBlocks(1),
+                        "indicator": styleBlocks(1),
+                        "activeIndicator": styleBlocks(1),
+                        "seenIndicator": styleBlocks(1),
+                        "progressIndicatorContainer": styleBlocks(1),
+                        "counterIndicator": styleBlocks(1)
+                    ]
+                ]
+            ]
+        ]
+        XCTAssertEqual(try variantCost(singleBreakpointGallery), 1)
+
+        let gallery: [String: Any] = [
+            "type": "CatalogImageGallery",
+            "node": [
+                "styles": [
+                    "elements": [
+                        "own": styleBlocks(1),
+                        "mainImage": styleBlocks(1),
+                        "controlButton": styleBlocks(1),
+                        "indicator": styleBlocks(2),
+                        "activeIndicator": styleBlocks(1),
+                        "seenIndicator": styleBlocks(1),
+                        "progressIndicatorContainer": styleBlocks(1),
+                        "counterIndicator": styleBlocks(2)
+                    ]
+                ]
+            ]
+        ]
+        // 1 node + (indicator: 1 + counterIndicator: 1) extra style blocks = 3.
+        XCTAssertEqual(try variantCost(gallery), 3)
+
+        let singleBreakpointOverlay: [String: Any] = [
+            "type": "Overlay",
+            "node": [
+                "allowBackdropToClose": true,
+                "children": [] as [String],
+                "styles": [
+                    "elements": [
+                        "own": styleBlocks(1),
+                        "wrapper": styleBlocks(1)
+                    ]
+                ]
+            ]
+        ]
+        XCTAssertEqual(try variantCost(singleBreakpointOverlay), 1)
+
+        let overlay: [String: Any] = [
+            "type": "Overlay",
+            "node": [
+                "allowBackdropToClose": true,
+                "children": [] as [String],
+                "styles": [
+                    "elements": [
+                        "own": styleBlocks(2),
+                        "wrapper": styleBlocks(4)
+                    ]
+                ]
+            ]
+        ]
+        // 1 node + (own: 1 + wrapper: 3) extra style blocks = 5.
+        XCTAssertEqual(try variantCost(overlay), 5)
+
+        // An unused slot on a static outer layout still enforces the raw extra style-block budget.
+        let oversizedRow: [String: Any] = [
+            "type": "Row",
+            "node": [
+                "children": [] as [String],
+                "styles": ["elements": ["own": styleBlocks(SelectDecodeLimits.maxLayoutNodeCount + 2)]]
+            ]
+        ]
+        let unusedOversized = try placement("oversized-unused", slots: [try layoutVariantSlot(oversizedRow)])
+        let response = try decodePlacements([unusedOversized, try placement("valid")])
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["valid"])
+        XCTAssertEqual(response.rejectedPlacements, [.layoutStyleBlocks])
+        XCTAssertEqual(
+            response.rejectedPlacements.first?.description,
+            "a layout schema over \(SelectDecodeLimits.maxLayoutStyleBlockCount) extra style blocks"
+        )
+    }
+
+    func test_allows_responsive_breakpoint_style_blocks_per_slot_and_caps_allowance() throws {
+        func styleBlocks(_ count: Int) -> [[String: Any]] {
+            Array(repeating: ["default": [String: Any]()], count: count)
+        }
+
+        // Two breakpoint thresholds define three breakpoint buckets (allowedPerSlot = 3).
+        let breakpoints = ["sm": 320, "md": 768]
+        let responsiveOuter: [String: Any] = [
+            "type": "Overlay",
+            "node": [
+                "allowBackdropToClose": true,
+                "children": [distribution("OneByOneDistribution"), distribution("OneByOneDistribution")],
+                "styles": ["elements": ["own": styleBlocks(3), "wrapper": styleBlocks(3)]]
+            ]
+        ]
+        let responsiveChild: [String: Any] = [
+            "type": "Row",
+            "node": ["children": [] as [String], "styles": ["elements": ["own": styleBlocks(3)]]]
+        ]
+        let responsiveTemplate: [String: Any] = [
+            "type": "Row",
+            "node": ["children": [responsiveChild], "styles": ["elements": ["own": styleBlocks(3)]]]
+        ]
+        var responsiveSlot = try layoutVariantSlot(catalog("CatalogStackedCollection", template: responsiveTemplate))
+        var offer = catalogOffer(itemCount: 4)
+        offer["creative"] = [String: Any]()
+        responsiveSlot["offer"] = offer
+        let responsivePlacement = try placement(
+            "progress",
+            slots: [responsiveSlot],
+            outerLayout: responsiveOuter,
+            breakpoints: breakpoints
+        )
+        // Outer (3) + 2 distributions * (collection (1) + 4 * (template row (1) + child row (1))) = 21.
+        try assertPlacementBudget(responsivePlacement, expected: 21, distributions: 2)
+
+        // Style blocks beyond the declared breakpoint allowance are charged per catalog item and distribution.
+        let excessChild: [String: Any] = [
+            "type": "Row",
+            "node": ["children": [] as [String], "styles": ["elements": ["own": styleBlocks(5)]]]
+        ]
+        let excessTemplate: [String: Any] = [
+            "type": "Row",
+            "node": ["children": [excessChild], "styles": ["elements": ["own": styleBlocks(3)]]]
+        ]
+        var excessSlot = try layoutVariantSlot(catalog("CatalogStackedCollection", template: excessTemplate))
+        excessSlot["offer"] = offer
+        let excessPlacement = try placement(
+            "progress",
+            slots: [excessSlot],
+            outerLayout: responsiveOuter,
+            breakpoints: breakpoints
+        )
+        // Outer (3) + 2 distributions * (collection (1) + 4 * (template row (1) + excess child (1 + 2))) = 37.
+        try assertPlacementBudget(excessPlacement, expected: 37, distributions: 2)
+
+        // Adversarial breakpoint dictionaries cap the per-slot allowance at maxIncludedStyleBlocksPerElement (8).
+        let manyBreakpoints = Dictionary(uniqueKeysWithValues: (0..<32).map { ("bp\($0)", $0 * 50) })
+        let cappedRow: [String: Any] = [
+            "type": "Row",
+            "node": ["children": [] as [String], "styles": ["elements": ["own": styleBlocks(10)]]]
+        ]
+        let singleDistOuter: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [distribution("OneByOneDistribution")]]
+        ]
+        let cappedPlacement = try placement(
+            "progress",
+            slots: [try layoutVariantSlot(cappedRow)],
+            outerLayout: singleDistOuter,
+            breakpoints: manyBreakpoints
+        )
+        // Outer (2) + 1 distribution * (row (1) + (10 - 8) extra) = 5.
+        try assertPlacementBudget(cappedPlacement, expected: 5, distributions: 1)
+    }
+
+    func test_charges_style_block_arrays_in_inline_accessibility_and_carousel_card_walkers() throws {
+        func styleBlocks(_ count: Int) -> [[String: Any]] {
+            Array(repeating: ["default": [String: Any]()], count: count)
+        }
+
+        let inlineText: [String: Any] = [
+            "type": "BasicText",
+            "node": ["value": "Hi", "styles": ["elements": ["own": styleBlocks(3)]]]
+        ]
+        let inlineContainer: [String: Any] = [
+            "type": "InlineContainer",
+            "node": [
+                "children": [inlineText],
+                "styles": ["elements": ["own": styleBlocks(4)]]
+            ]
+        ]
+        // InlineContainer (1 + 3 extra) + inline BasicText (1 + 2 extra) = 7.
+        XCTAssertEqual(try variantCost(inlineContainer), 7)
+
+        let accessible: [String: Any] = [
+            "type": "AccessibilityGrouped",
+            "node": [
+                "child": [
+                    "type": "Column",
+                    "node": [
+                        "children": [
+                            [
+                                "type": "BasicText",
+                                "node": ["value": "Hi", "styles": ["elements": ["own": styleBlocks(3)]]]
+                            ]
+                        ],
+                        "styles": ["elements": ["own": styleBlocks(2)]]
+                    ]
+                ]
+            ]
+        ]
+        // AccessibilityGrouped (1) + Column (1 + 1 extra) + BasicText (1 + 2 extra) = 6.
+        XCTAssertEqual(try variantCost(accessible), 6)
+
+        let carouselTemplate: [String: Any] = [
+            "type": "Column",
+            "node": [
+                "children": [
+                    [
+                        "type": "BasicText",
+                        "node": ["value": "Card", "styles": ["elements": ["own": styleBlocks(5)]]]
+                    ]
+                ],
+                "styles": ["elements": ["own": styleBlocks(2)]]
+            ]
+        ]
+        let carousel = catalog("CatalogCarouselCollection", template: carouselTemplate)
+        // Collection (1) + (2 items + 1 adaptation) * (Column (1 + 1 extra) + BasicText (1 + 4 extra)) = 1 + 3 * 7 = 22.
+        XCTAssertEqual(try variantCost(carousel, itemCount: 2), 22)
+    }
+
+    func test_charges_progress_indicator_style_blocks_per_page_and_rejects_overflow() throws {
+        func styleBlocks(_ count: Int) -> [[String: Any]] {
+            Array(repeating: ["default": [String: Any]()], count: count)
+        }
+
+        let smallIndicator: [String: Any] = [
+            "type": "ProgressIndicator",
+            "node": [
+                "indicator": "",
+                "startPosition": 1,
+                "styles": [
+                    "elements": [
+                        "own": styleBlocks(1),
+                        "indicator": styleBlocks(4),
+                        "seenIndicator": styleBlocks(2),
+                        "activeIndicator": styleBlocks(1)
+                    ]
+                ]
+            ]
+        ]
+        let smallOuter: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [smallIndicator, distribution("OneByOneDistribution")]]
+        ]
+        let threeSlots = try (0..<3).map { _ in try layoutVariantSlot(column(childCount: 0)) }
+        // Outer (3) + indicator extra styles (3 + 1) + 3 slots (3) + 3 pages * (1 + max(3, 1, 0)) = 22.
+        let smallPlacement = try placement("progress", slots: threeSlots, outerLayout: smallOuter)
+        try assertPlacementBudget(smallPlacement, expected: 22, distributions: 1)
+
+        // Responsive breakpoint-sized indicator arrays incur no extra per-page style charge.
+        let breakpoints = ["sm": 320, "md": 768]
+        let responsiveIndicator: [String: Any] = [
+            "type": "ProgressIndicator",
+            "node": [
+                "indicator": "",
+                "startPosition": 1,
+                "styles": [
+                    "elements": [
+                        "own": styleBlocks(3),
+                        "indicator": styleBlocks(3),
+                        "seenIndicator": styleBlocks(3),
+                        "activeIndicator": styleBlocks(3)
+                    ]
+                ]
+            ]
+        ]
+        let responsiveOuter: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [responsiveIndicator, distribution("OneByOneDistribution")]]
+        ]
+        // Outer (3) + 3 slots (3) + 3 pages * 1 = 9.
+        let responsivePlacement = try placement(
+            "progress",
+            slots: threeSlots,
+            outerLayout: responsiveOuter,
+            breakpoints: breakpoints
+        )
+        try assertPlacementBudget(responsivePlacement, expected: 9, distributions: 1)
+
+        // An outer indicator with 3,000 blocks and 128 one-item pages stays under the raw 4,096 cap
+        // but exceeds the expanded layout budget once per-page style conversion is charged.
+        let oversizedIndicator: [String: Any] = [
+            "type": "ProgressIndicator",
+            "node": [
+                "indicator": "",
+                "startPosition": 1,
+                "styles": [
+                    "elements": [
+                        "own": styleBlocks(1),
+                        "indicator": styleBlocks(3_000)
+                    ]
+                ]
+            ]
+        ]
+        let oversizedSeenIndicator: [String: Any] = [
+            "type": "ProgressIndicator",
+            "node": [
+                "indicator": "",
+                "startPosition": 1,
+                "styles": [
+                    "elements": [
+                        "own": styleBlocks(1),
+                        "indicator": styleBlocks(1),
+                        "seenIndicator": styleBlocks(3_000)
+                    ]
+                ]
+            ]
+        ]
+        let oversizedSlots = try (0..<128).map { _ in try layoutVariantSlot(column(childCount: 0)) }
+        let oversizedOuter: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [oversizedIndicator, distribution("OneByOneDistribution")]]
+        ]
+        let oversizedSeenOuter: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [oversizedSeenIndicator, distribution("OneByOneDistribution")]]
+        ]
+        let response = try decodePlacements([
+            try placement("indicator-style-overflow", slots: oversizedSlots, outerLayout: oversizedOuter),
+            try placement("seen-indicator-style-overflow", slots: oversizedSlots, outerLayout: oversizedSeenOuter),
+            try placement("valid")
+        ])
+        XCTAssertEqual(response.plugins?.compactMap { $0.plugin?.id }, ["valid"])
+        XCTAssertEqual(response.rejectedPlacements, [
+            .expandedLayoutNodes(count: 387_130, distributions: 1),
+            .expandedLayoutNodes(count: 387_130, distributions: 1)
+        ])
+    }
+
     private func placement(
         _ id: String,
         slots: [[String: Any]] = [],

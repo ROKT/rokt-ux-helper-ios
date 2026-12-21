@@ -156,11 +156,19 @@ enum SelectDecodeLimits {
     static let maxCatalogItemGroupAttributeCount = 64
     static let maxCatalogItemGroupOptionCount = maxCatalogItemCount
     static let maxLayoutNodeCount = 4_096
+    static let maxLayoutStyleBlockCount = maxLayoutNodeCount
+    /// Maximum number of responsive breakpoint style blocks included per element slot in a node's unit cost.
+    /// Caps the per-slot free allowance so an adversarial `breakpoints` dictionary cannot inflate it.
+    static let maxIncludedStyleBlocksPerElement = 8
     /// Bounds the outer layout and each distribution's slot layouts, including authored text,
-    /// progress indicator page views, and the structural cost of catalog templates, gallery images,
-    /// and image-key matching.
+    /// progress indicator page views, style-block arrays, and the structural cost of catalog
+    /// templates, gallery images, and image-key matching.
     static let maxExpandedLayoutCost = 4_096
     static let maxExpandedLayoutNodeCount = maxExpandedLayoutCost
+
+    static func includedStyleBlocksPerElement(breakpointCount: Int) -> Int {
+        min(max(breakpointCount, 0) + 1, maxIncludedStyleBlocksPerElement)
+    }
     /// Bounds dropdown option and eligibility work separately from the expanded layout node/text budget.
     static let maxDropdownOptionWork = 131_072
     /// Bounds the UTF-8 length of any single outer or slot layout JSON string before typed decoding.
@@ -290,6 +298,7 @@ enum SelectDecodeLimits {
         case catalogItems
         case catalogItemGroup
         case layoutNodes
+        case layoutStyleBlocks
         case expandedLayoutNodes(count: Int, distributions: Int, limit: Int = SelectDecodeLimits.maxExpandedLayoutCost)
         case dropdownOptionWork(count: Int, distributions: Int, limit: Int)
         case layoutSchemaBytes(limit: Int)
@@ -307,6 +316,8 @@ enum SelectDecodeLimits {
                 return "an offer with an oversized catalog item group"
             case .layoutNodes:
                 return "a layout schema over \(SelectDecodeLimits.maxLayoutNodeCount) nodes"
+            case .layoutStyleBlocks:
+                return "a layout schema over \(SelectDecodeLimits.maxLayoutStyleBlockCount) extra style blocks"
             case let .expandedLayoutNodes(count, distributions, limit):
                 let source = distributions > 0 ? " over \(distributions) distribution nodes" : ""
                 return "\(count) expanded layout units\(source), above \(limit)"
@@ -521,6 +532,7 @@ struct SelectPluginConfig: Decodable {
         let outerSchema = try container.decodeIfPresent(String.self, forKey: .outerLayoutSchema)
         try budget.charge(outerSchema?.utf8.count ?? 0)
         let decodedOuter = try SelectSchemaParsing.decodeOuterLayout(outerSchema, limit: limit)
+        let breakpointCount = decodedOuter?.schema.breakpoints?.count ?? 0
         let rendersSlots = decodedOuter?.rendersSlots ?? false
         let hasStaticOuterLayout = decodedOuter?.hasLayout == true && !rendersSlots
         let checkSlotExpandedLimit = !hasStaticOuterLayout
@@ -538,7 +550,8 @@ struct SelectPluginConfig: Decodable {
                 var slot = try SelectSlot(
                     from: slotsContainer.superDecoder(),
                     budget: &budget,
-                    checkExpandedLimit: checkSlotExpandedLimit
+                    checkExpandedLimit: checkSlotExpandedLimit,
+                    breakpointCount: breakpointCount
                 )
                 if rendersSlots, let expansion = slot.layoutVariant?.layoutExpansion {
                     slotExpansions.append(expansion)
@@ -587,7 +600,8 @@ struct SelectSlot: Decodable {
     init(
         from decoder: Decoder,
         budget: inout SelectDecodeLimits.SchemaByteBudget,
-        checkExpandedLimit: Bool = true
+        checkExpandedLimit: Bool = true,
+        breakpointCount: Int = 0
     ) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         instanceGuid = try container.decodeIfPresent(String.self, forKey: .instanceGuid)
@@ -599,7 +613,8 @@ struct SelectSlot: Decodable {
                 from: layoutDecoder,
                 offer: offer,
                 budget: &budget,
-                checkExpandedLimit: checkExpandedLimit
+                checkExpandedLimit: checkExpandedLimit,
+                breakpointCount: breakpointCount
             )
         } else {
             layoutVariant = nil
@@ -651,7 +666,8 @@ struct SelectLayoutVariant {
         from decoder: Decoder,
         offer: SelectOffer?,
         budget: inout SelectDecodeLimits.SchemaByteBudget,
-        checkExpandedLimit: Bool = true
+        checkExpandedLimit: Bool = true,
+        breakpointCount: Int = 0
     ) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         layoutVariantId = try container.decodeIfPresent(String.self, forKey: .layoutVariantId)
@@ -660,7 +676,12 @@ struct SelectLayoutVariant {
         try budget.charge(schema?.utf8.count ?? 0)
         let limit = SelectDecodeLimits.expandedLayoutCostLimit(from: decoder)
         let variant = try SelectSchemaParsing.decodeLayoutVariantSchema(
-            schema, offer: offer, limit: limit, budget: &budget, checkExpandedLimit: checkExpandedLimit
+            schema,
+            offer: offer,
+            limit: limit,
+            budget: &budget,
+            checkExpandedLimit: checkExpandedLimit,
+            breakpointCount: breakpointCount
         )
         layoutVariantSchema = variant?.schema
         baseCost = variant?.cost ?? 0
