@@ -172,6 +172,7 @@ final class TestAsyncImageView: XCTestCase {
         }
     }
 
+    @MainActor
     func test_undecodableBase64PayloadWithinSizeLimit_withImageLoader_fallsBackToExternalAsyncImage() throws {
         let uri = "data:image/png;base64,not*valid*base64"
         let loader = SpyImageLoader()
@@ -180,8 +181,16 @@ final class TestAsyncImageView: XCTestCase {
         XCTAssertTrue(view.isURLBase64Image)
         XCTAssertNil(view.decodedBase64Image)
         XCTAssertNoThrow(try view.inspect().find(ExternalAsyncImage.self))
-        XCTAssertFalse(loader.requestedURLs.isEmpty)
-        XCTAssertEqual(Set(loader.requestedURLs), [uri])
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(loader.requestedURLs, [uri])
     }
 
     func test_undecodableBase64PayloadWithinSizeLimit_withoutImageLoader_isRejected() {
@@ -194,6 +203,7 @@ final class TestAsyncImageView: XCTestCase {
         XCTAssertThrowsError(try view.inspect().find(BoundedRemoteAsyncImage.self))
     }
 
+    @MainActor
     func test_svgDataURIWithinSizeLimit_withImageLoader_fallsBackToExternalAsyncImage() throws {
         let svgURI = "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4="
         let loader = SpyImageLoader()
@@ -202,8 +212,16 @@ final class TestAsyncImageView: XCTestCase {
         XCTAssertTrue(view.isURLBase64Image)
         XCTAssertNil(view.decodedBase64Image)
         XCTAssertNoThrow(try view.inspect().find(ExternalAsyncImage.self))
-        XCTAssertFalse(loader.requestedURLs.isEmpty)
-        XCTAssertEqual(Set(loader.requestedURLs), [svgURI])
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(loader.requestedURLs, [svgURI])
     }
 
     func test_svgDataURIWithinSizeLimit_withoutImageLoader_isRejectedWithoutAsyncImageFallback() {
@@ -217,6 +235,7 @@ final class TestAsyncImageView: XCTestCase {
         XCTAssertThrowsError(try view.inspect().find(BoundedRemoteAsyncImage.self))
     }
 
+    @MainActor
     func test_nonBase64SVGDataURIWithinSizeLimit_withImageLoader_fallsBackToExternalAsyncImage() throws {
         let svgURIs = [
             "data:image/svg+xml,%3Csvg%20xmlns%3D%22http://www.w3.org/2000/svg%22%3E%3C/svg%3E",
@@ -231,8 +250,16 @@ final class TestAsyncImageView: XCTestCase {
             XCTAssertFalse(view.isURLBase64Image)
             XCTAssertTrue(view.isInLimitNonBase64ImageDataURI)
             XCTAssertNoThrow(try view.inspect().find(ExternalAsyncImage.self))
-            XCTAssertFalse(loader.requestedURLs.isEmpty)
-            XCTAssertEqual(Set(loader.requestedURLs), [svgURI])
+            let host = UIHostingController(rootView: view)
+            let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+            window.rootViewController = host
+            window.isHidden = false
+            defer {
+                window.isHidden = true
+                window.rootViewController = nil
+            }
+            host.view.layoutIfNeeded()
+            XCTAssertEqual(loader.requestedURLs, [svgURI])
         }
     }
 
@@ -2343,5 +2370,864 @@ final class TestAsyncImageView: XCTestCase {
         padded.append(Data(repeating: 0x42, count: paddingBodyCount))
         padded.append(jpegData.dropFirst(2))
         return padded.base64EncodedString()
+    }
+
+    // MARK: - ExternalAsyncImage & ImageDownloader retention and caching
+
+    private final class ControlledImageLoader: RoktUXImageLoader {
+        private let lock = NSLock()
+        private var _requestedURLs: [String] = []
+        private var completions: [(url: String, completion: (Result<UIImage?, Error>) -> Void)] = []
+
+        var requestedURLs: [String] {
+            lock.lock()
+            defer { lock.unlock() }
+            return _requestedURLs
+        }
+
+        func loadImage(urlString: String,
+                       completion: @escaping (Result<UIImage?, Error>) -> Void) {
+            lock.lock()
+            _requestedURLs.append(urlString)
+            completions.append((urlString, completion))
+            lock.unlock()
+        }
+
+        func complete(at index: Int,
+                      with result: Result<UIImage?, Error>,
+                      file: StaticString = #filePath,
+                      line: UInt = #line) {
+            lock.lock()
+            let handler: ((Result<UIImage?, Error>) -> Void)? = index < completions.count
+                ? completions[index].completion
+                : nil
+            lock.unlock()
+            guard let handler else {
+                XCTFail("No completion recorded at index \(index)", file: file, line: line)
+                return
+            }
+            handler(result)
+        }
+    }
+
+    private final class ReevaluationDriver: ObservableObject {
+        @Published var tick = 0
+    }
+
+    private struct ReevaluatingAsyncImageHost: View {
+        @ObservedObject var driver: ReevaluationDriver
+        let urlString: String
+        let loader: RoktUXImageLoader
+        let onEvaluate: (Int) -> Void
+
+        var body: some View {
+            let tick = driver.tick
+            onEvaluate(tick)
+            return AsyncImageView(
+                imageUrl: ThemeUrl(light: urlString, dark: urlString),
+                scale: .fit,
+                alt: "tick-\(tick)",
+                imageLoader: loader,
+                isImageValid: .constant(true)
+            )
+            .opacity(tick.isMultiple(of: 2) ? 1.0 : 0.5)
+        }
+    }
+
+    private final class URLSwitchDriver: ObservableObject {
+        @Published var urlString: String
+
+        init(_ urlString: String) {
+            self.urlString = urlString
+        }
+    }
+
+    private struct URLSwitchingExternalImageHost: View {
+        @ObservedObject var driver: URLSwitchDriver
+        let loader: RoktUXImageLoader
+        var retryBaseDelay: TimeInterval = ImageDownloader.defaultRetryBaseDelaySeconds
+        let onImageChange: (UIImage?) -> Void
+        var onInvalid: (() -> Void)?
+
+        var body: some View {
+            ExternalAsyncImage(
+                urlString: driver.urlString,
+                scale: .fit,
+                altString: "",
+                loader: loader,
+                retryBaseDelay: retryBaseDelay,
+                onImageChange: onImageChange,
+                onInvalid: onInvalid
+            )
+        }
+    }
+
+    private func makeSolidImage(size: CGSize = CGSize(width: 2, height: 2),
+                                color: UIColor = .blue) -> UIImage {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1.0
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            color.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+        }
+    }
+
+    @MainActor
+    func test_externalAsyncImage_retainsDownloaderAcrossParentReevaluations() async throws {
+        let url = "https://example.test/carousel-slide.png"
+        let loader = ControlledImageLoader()
+        let driver = ReevaluationDriver()
+        var evaluatedTicks: [Int] = []
+        let view = ReevaluatingAsyncImageHost(
+            driver: driver,
+            urlString: url,
+            loader: loader,
+            onEvaluate: { evaluatedTicks.append($0) }
+        )
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(loader.requestedURLs, [url])
+
+        // Fail the first request so the cache remains empty; parent ticks must still not recreate the downloader.
+        loader.complete(at: 0, with: .failure(NSError(domain: "test", code: 503)))
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        try await Task.sleep(nanoseconds: 10_000_000)
+
+        for tick in 1...5 {
+            driver.tick = tick
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        XCTAssertTrue(evaluatedTicks.contains(5))
+        XCTAssertEqual(loader.requestedURLs, [url])
+    }
+
+    @MainActor
+    func test_externalAsyncImage_retriesAfterTransientFailureAndRecovers() async throws {
+        let url = "https://example.test/transient-error.png"
+        let loader = ControlledImageLoader()
+        let recoveredImage = makeSolidImage(color: .magenta)
+        var displayedImage: UIImage?
+        let view = ExternalAsyncImage(
+            urlString: url,
+            scale: .fit,
+            altString: "",
+            loader: loader,
+            retryBaseDelay: 0.02,
+            onImageChange: { displayedImage = $0 }
+        )
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(loader.requestedURLs, [url])
+        loader.complete(at: 0, with: .failure(NSError(domain: "test", code: 500)))
+
+        let retryDeadline = Date().addingTimeInterval(2)
+        while loader.requestedURLs.count < 2 && Date() < retryDeadline {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(loader.requestedURLs, [url, url])
+
+        loader.complete(at: 1, with: .success(recoveredImage))
+        let displayDeadline = Date().addingTimeInterval(2)
+        while displayedImage !== recoveredImage && Date() < displayDeadline {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(displayedImage === recoveredImage)
+    }
+
+    @MainActor
+    func test_externalAsyncImage_loadsNewURLOnChangeAndReusesCacheOnReturn() async throws {
+        let urlA = "https://example.test/theme-light.png"
+        let urlB = "https://example.test/theme-dark.png"
+        let loader = ControlledImageLoader()
+        let imageA = makeSolidImage(color: .white)
+        let imageB = makeSolidImage(color: .black)
+        var displayedImage: UIImage?
+        let driver = URLSwitchDriver(urlA)
+        let view = URLSwitchingExternalImageHost(
+            driver: driver,
+            loader: loader,
+            onImageChange: { displayedImage = $0 }
+        )
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(loader.requestedURLs, [urlA])
+        loader.complete(at: 0, with: .success(imageA))
+        let imageADeadline = Date().addingTimeInterval(2)
+        while displayedImage !== imageA && Date() < imageADeadline {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(displayedImage === imageA)
+
+        driver.urlString = urlB
+        let urlBDeadline = Date().addingTimeInterval(2)
+        while loader.requestedURLs.count < 2 && Date() < urlBDeadline {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(loader.requestedURLs, [urlA, urlB])
+        loader.complete(at: 1, with: .success(imageB))
+        let imageBDeadline = Date().addingTimeInterval(2)
+        while displayedImage !== imageB && Date() < imageBDeadline {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(displayedImage === imageB)
+
+        driver.urlString = urlA
+        let returnDeadline = Date().addingTimeInterval(2)
+        while displayedImage !== imageA && Date() < returnDeadline {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(loader.requestedURLs, [urlA, urlB])
+        XCTAssertTrue(displayedImage === imageA)
+    }
+
+    @MainActor
+    func test_imageDownloader_expiresAbandonedInFlightRequestSoLaterMountCanRetry() {
+        let url = "https://example.test/abandoned.png"
+        let loader = ControlledImageLoader()
+        let recoveredImage = makeSolidImage(color: .brown)
+        var currentTime: TimeInterval = 100
+
+        let first = ImageDownloader(
+            urlString: url,
+            loader: loader,
+            inFlightTimeout: 10,
+            clock: { currentTime }
+        )
+        XCTAssertEqual(loader.requestedURLs, [url])
+
+        // Before expiry, a second downloader deduplicates against the active request.
+        currentTime = 105
+        let second = ImageDownloader(
+            urlString: url,
+            loader: loader,
+            inFlightTimeout: 10,
+            clock: { currentTime }
+        )
+        XCTAssertEqual(loader.requestedURLs, [url])
+
+        // After expiry with no callback from the host loader, a new request replaces the abandoned entry.
+        currentTime = 111
+        let third = ImageDownloader(
+            urlString: url,
+            loader: loader,
+            inFlightTimeout: 10,
+            clock: { currentTime }
+        )
+        XCTAssertEqual(loader.requestedURLs, [url, url])
+
+        loader.complete(at: 1, with: .success(recoveredImage))
+        XCTAssertTrue(first.image === recoveredImage)
+        XCTAssertTrue(second.image === recoveredImage)
+        XCTAssertTrue(third.image === recoveredImage)
+    }
+
+    @MainActor
+    func test_externalAsyncImage_recoversFromAbandonedRequestWithoutSecondCaller() async throws {
+        let url = "https://example.test/abandoned-watchdog.png"
+        let loader = ControlledImageLoader()
+        let recoveredImage = makeSolidImage(color: .systemTeal)
+        var displayedImage: UIImage?
+        let view = ExternalAsyncImage(
+            urlString: url,
+            scale: .fit,
+            altString: "",
+            loader: loader,
+            inFlightTimeout: 0.05,
+            retryBaseDelay: 0.02,
+            onImageChange: { displayedImage = $0 }
+        )
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        host.view.layoutIfNeeded()
+        XCTAssertEqual(loader.requestedURLs, [url])
+
+        // Never complete request 0; the watchdog expires it and ExternalAsyncImage retries automatically.
+        let retryDeadline = Date().addingTimeInterval(2)
+        while loader.requestedURLs.count < 2 && Date() < retryDeadline {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(loader.requestedURLs, [url, url])
+
+        loader.complete(at: 1, with: .success(recoveredImage))
+        let displayDeadline = Date().addingTimeInterval(2)
+        while displayedImage !== recoveredImage && Date() < displayDeadline {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(displayedImage === recoveredImage)
+    }
+
+    @MainActor
+    func test_externalAsyncImage_stopsAutomaticRetriesAtCap() async throws {
+        let url = "https://example.test/permanent-error.png"
+        let loader = ControlledImageLoader()
+        var invalidCount = 0
+        let view = ExternalAsyncImage(
+            urlString: url,
+            scale: .fit,
+            altString: "",
+            loader: loader,
+            retryBaseDelay: 0.01,
+            onInvalid: { invalidCount += 1 }
+        )
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        host.view.layoutIfNeeded()
+        let expectedTotalAttempts = 1 + ImageDownloader.maxAutomaticRetries
+        var completed = 0
+        let deadline = Date().addingTimeInterval(2)
+        while completed < expectedTotalAttempts && Date() < deadline {
+            if loader.requestedURLs.count > completed {
+                XCTAssertEqual(invalidCount, 0)
+                let result: Result<UIImage?, Error> = completed == expectedTotalAttempts - 1
+                    ? .success(nil)
+                    : .failure(NSError(domain: "test", code: 500))
+                loader.complete(at: completed, with: result)
+                completed += 1
+            }
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(loader.requestedURLs.count, expectedTotalAttempts)
+
+        let invalidDeadline = Date().addingTimeInterval(2)
+        while invalidCount == 0 && Date() < invalidDeadline {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(invalidCount, 1)
+
+        // Wait past another backoff window to verify automatic retries stop at the cap.
+        try await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(loader.requestedURLs.count, expectedTotalAttempts)
+        XCTAssertEqual(invalidCount, 1)
+    }
+
+    @MainActor
+    func test_externalAsyncImage_urlSwitchAfterTerminalFailureDoesNotInvalidateNewURL() async throws {
+        let failingURL = "https://example.test/terminal-fail.png"
+        let nextURL = "https://example.test/recovered-next.png"
+        let loader = ControlledImageLoader()
+        let nextImage = makeSolidImage(color: .systemPink)
+        let driver = URLSwitchDriver(failingURL)
+        var displayedImage: UIImage?
+        var invalidURLs: [String] = []
+        let view = URLSwitchingExternalImageHost(
+            driver: driver,
+            loader: loader,
+            retryBaseDelay: 0.01,
+            onImageChange: { displayedImage = $0 },
+            onInvalid: { invalidURLs.append(driver.urlString) }
+        )
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        host.view.layoutIfNeeded()
+        let expectedTotalAttempts = 1 + ImageDownloader.maxAutomaticRetries
+        var completed = 0
+        let failDeadline = Date().addingTimeInterval(2)
+        while completed < expectedTotalAttempts && Date() < failDeadline {
+            if loader.requestedURLs.count > completed {
+                loader.complete(at: completed, with: .failure(NSError(domain: "test", code: 500)))
+                completed += 1
+            }
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        let invalidDeadline = Date().addingTimeInterval(2)
+        while invalidURLs.isEmpty && Date() < invalidDeadline {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(invalidURLs, [failingURL])
+
+        driver.urlString = nextURL
+        let nextReqDeadline = Date().addingTimeInterval(2)
+        while loader.requestedURLs.count <= expectedTotalAttempts && Date() < nextReqDeadline {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(loader.requestedURLs.last, nextURL)
+        XCTAssertEqual(invalidURLs, [failingURL])
+
+        loader.complete(at: expectedTotalAttempts, with: .success(nextImage))
+        let displayDeadline = Date().addingTimeInterval(2)
+        while displayedImage !== nextImage && Date() < displayDeadline {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(displayedImage === nextImage)
+        XCTAssertEqual(invalidURLs, [failingURL])
+    }
+
+    @MainActor
+    func test_externalAsyncImage_watchdogExpiryAtRetryCapRemainsRecoverableForLateSuccess() async throws {
+        let url = "https://example.test/slow-watchdog-cap.png"
+        let loader = ControlledImageLoader()
+        let lateImage = makeSolidImage(color: .magenta)
+        var displayedImage: UIImage?
+        var invalidCount = 0
+        let view = ExternalAsyncImage(
+            urlString: url,
+            scale: .fit,
+            altString: "",
+            loader: loader,
+            inFlightTimeout: 0.02,
+            retryBaseDelay: 0.01,
+            onImageChange: { displayedImage = $0 },
+            onInvalid: { invalidCount += 1 }
+        )
+        let host = UIHostingController(rootView: view)
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 100, height: 100))
+        window.rootViewController = host
+        window.isHidden = false
+        defer {
+            window.isHidden = true
+            window.rootViewController = nil
+        }
+
+        host.view.layoutIfNeeded()
+        let expectedTotalAttempts = 1 + ImageDownloader.maxAutomaticRetries
+        let attemptsDeadline = Date().addingTimeInterval(2)
+        while loader.requestedURLs.count < expectedTotalAttempts && Date() < attemptsDeadline {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(loader.requestedURLs.count, expectedTotalAttempts)
+
+        // Let the final watchdog expire too; it must not invalidate the view so a late success still renders.
+        try await Task.sleep(nanoseconds: 120_000_000)
+        host.view.setNeedsLayout()
+        host.view.layoutIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+        XCTAssertEqual(invalidCount, 0)
+
+        loader.complete(at: expectedTotalAttempts - 1, with: .success(lateImage))
+        let displayDeadline = Date().addingTimeInterval(2)
+        while displayedImage !== lateImage && Date() < displayDeadline {
+            host.view.setNeedsLayout()
+            host.view.layoutIfNeeded()
+            RunLoop.main.run(until: Date().addingTimeInterval(0.01))
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(displayedImage === lateImage)
+        XCTAssertEqual(invalidCount, 0)
+    }
+
+    @MainActor
+    func test_asyncImageView_withImageLoader_wiresOnInvalidToIsImageValidAcrossAllBranches() throws {
+        let urls = [
+            "https://example.test/remote-invalid.png",
+            "data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=",
+            "data:image/svg+xml;utf8,<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"
+        ]
+        for url in urls {
+            var isValid = true
+            let binding = Binding(get: { isValid }, set: { isValid = $0 })
+            let view = sut(url, imageLoader: SpyImageLoader(), isImageValid: binding)
+            let externalImage = try view.inspect().find(ExternalAsyncImage.self).actualView()
+            XCTAssertNotNil(externalImage.onInvalid, "Expected onInvalid callback for \(url)")
+            externalImage.onInvalid?()
+            XCTAssertFalse(isValid, "Expected isImageValid to become false for \(url)")
+        }
+    }
+
+    @MainActor
+    func test_imageDownloader_acceptsLateSuccessAfterInFlightTimeout() async throws {
+        let url = "https://example.test/slow-host-loader.png"
+        let loader = ControlledImageLoader()
+        let lateImage = makeSolidImage(color: .systemIndigo)
+
+        let downloader = ImageDownloader(
+            urlString: url,
+            loader: loader,
+            inFlightTimeout: 0.03
+        )
+        XCTAssertEqual(loader.requestedURLs, [url])
+
+        // Wait past the watchdog expiry before the slow host loader calls back.
+        let expiryDeadline = Date().addingTimeInterval(2)
+        while downloader.failedAttempts < 1 && Date() < expiryDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(downloader.failedAttempts, 1)
+
+        // Late host success must still populate the downloader and cache.
+        loader.complete(at: 0, with: .success(lateImage))
+        XCTAssertTrue(downloader.image === lateImage)
+        XCTAssertEqual(downloader.failedAttempts, 0)
+
+        let cachedDownloader = ImageDownloader(urlString: url, loader: loader)
+        XCTAssertEqual(loader.requestedURLs, [url])
+        XCTAssertTrue(cachedDownloader.image === lateImage)
+    }
+
+    @MainActor
+    func test_imageDownloader_deduplicatesInFlightRequestsAndCachesPerLoader() {
+        let url = "https://example.test/shared.png"
+        let loaderA = ControlledImageLoader()
+        let loaderB = ControlledImageLoader()
+        let imageA = makeSolidImage(color: .red)
+        let imageB = makeSolidImage(color: .green)
+
+        let first = ImageDownloader(urlString: url, loader: loaderA)
+        let second = ImageDownloader(urlString: url, loader: loaderA)
+        XCTAssertEqual(loaderA.requestedURLs, [url])
+        XCTAssertNil(first.image)
+        XCTAssertNil(second.image)
+
+        loaderA.complete(at: 0, with: .success(imageA))
+        XCTAssertTrue(first.image === imageA)
+        XCTAssertTrue(second.image === imageA)
+
+        let third = ImageDownloader(urlString: url, loader: loaderA)
+        XCTAssertEqual(loaderA.requestedURLs, [url])
+        XCTAssertTrue(third.image === imageA)
+
+        let otherLoaderDownloader = ImageDownloader(urlString: url, loader: loaderB)
+        XCTAssertEqual(loaderB.requestedURLs, [url])
+        loaderB.complete(at: 0, with: .success(imageB))
+        XCTAssertTrue(otherLoaderDownloader.image === imageB)
+    }
+
+    @MainActor
+    func test_imageDownloader_doesNotCacheFailuresAndIgnoresStaleCompletion() {
+        let urlA = "https://example.test/flaky-a.png"
+        let urlB = "https://example.test/stable-b.png"
+        let loader = ControlledImageLoader()
+        let imageA = makeSolidImage(color: .orange)
+        let imageB = makeSolidImage(color: .purple)
+
+        let failingDownloader = ImageDownloader(urlString: urlA, loader: loader)
+        loader.complete(at: 0, with: .failure(NSError(domain: "test", code: 1)))
+        XCTAssertNil(failingDownloader.image)
+
+        // Calling load again with the same key on the same instance does not loop.
+        failingDownloader.load(urlString: urlA, loader: loader)
+        XCTAssertEqual(loader.requestedURLs, [urlA])
+
+        // A new downloader for urlA can retry because failures are not cached.
+        let switchingDownloader = ImageDownloader(urlString: urlA, loader: loader)
+        XCTAssertEqual(loader.requestedURLs, [urlA, urlA])
+
+        // Switch to urlB before urlA finishes; stale urlA completion must not win.
+        switchingDownloader.load(urlString: urlB, loader: loader)
+        XCTAssertEqual(loader.requestedURLs, [urlA, urlA, urlB])
+        loader.complete(at: 2, with: .success(imageB))
+        XCTAssertTrue(switchingDownloader.image === imageB)
+
+        loader.complete(at: 1, with: .success(imageA))
+        XCTAssertTrue(switchingDownloader.image === imageB)
+    }
+
+    @MainActor
+    func test_imageDownloader_ignoresDuplicateLoaderCompletions() {
+        let url = "https://example.test/double-callback.png"
+        let loader = ControlledImageLoader()
+        let firstImage = makeSolidImage(color: .cyan)
+        let secondImage = makeSolidImage(color: .yellow)
+
+        let downloader = ImageDownloader(urlString: url, loader: loader)
+        loader.complete(at: 0, with: .success(firstImage))
+        loader.complete(at: 0, with: .success(secondImage))
+
+        XCTAssertTrue(downloader.image === firstImage)
+
+        let cachedDownloader = ImageDownloader(urlString: url, loader: loader)
+        XCTAssertEqual(loader.requestedURLs, [url])
+        XCTAssertTrue(cachedDownloader.image === firstImage)
+    }
+
+    @MainActor
+    func test_imageDownloader_ignoresLateExpiredSuccessAfterNewerRetryWins() async throws {
+        let url = "https://example.test/same-url-ordering.png"
+        let loader = ControlledImageLoader()
+        let staleImageA = makeSolidImage(color: .red)
+        let newerImageB = makeSolidImage(color: .green)
+
+        let downloader = ImageDownloader(
+            urlString: url,
+            loader: loader,
+            inFlightTimeout: 0.03,
+            retryBaseDelay: 0
+        )
+        XCTAssertEqual(loader.requestedURLs, [url])
+
+        // Wait for request A to time out via the watchdog.
+        let expiryDeadline = Date().addingTimeInterval(2)
+        while downloader.failedAttempts < 1 && Date() < expiryDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(downloader.failedAttempts, 1)
+
+        // Start retry B for the same URL and complete it successfully.
+        downloader.load(
+            urlString: url,
+            loader: loader,
+            allowRetry: true,
+            bypassRetryCooldown: true
+        )
+        XCTAssertEqual(loader.requestedURLs, [url, url])
+        loader.complete(at: 1, with: .success(newerImageB))
+        XCTAssertTrue(downloader.image === newerImageB)
+
+        // Late completion of expired request A must not overwrite screen or cache.
+        loader.complete(at: 0, with: .success(staleImageA))
+        XCTAssertTrue(downloader.image === newerImageB)
+
+        let cachedDownloader = ImageDownloader(urlString: url, loader: loader)
+        XCTAssertEqual(loader.requestedURLs, [url, url])
+        XCTAssertTrue(cachedDownloader.image === newerImageB)
+    }
+
+    @MainActor
+    func test_imageDownloader_ignoresLateExpiredSuccessAfterSequenceEvictionAndRemount() async throws {
+        let url = "https://example.test/same-url-ordering-after-churn.png"
+        let loader = ControlledImageLoader()
+        let staleImageA = makeSolidImage(color: .red)
+        let newerImageB = makeSolidImage(color: .green)
+        let churnImage = makeSolidImage(color: .blue)
+        let refreshedImageC = makeSolidImage(color: .orange)
+
+        let downloader = ImageDownloader(
+            urlString: url,
+            loader: loader,
+            inFlightTimeout: 0.03,
+            retryBaseDelay: 0
+        )
+        XCTAssertEqual(loader.requestedURLs, [url])
+
+        // Wait for request A to time out via the watchdog.
+        let expiryDeadline = Date().addingTimeInterval(2)
+        while downloader.failedAttempts < 1 && Date() < expiryDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertEqual(downloader.failedAttempts, 1)
+
+        // Start retry B for the same URL and complete it successfully.
+        downloader.load(
+            urlString: url,
+            loader: loader,
+            allowRetry: true,
+            bypassRetryCooldown: true
+        )
+        XCTAssertEqual(loader.requestedURLs, [url, url])
+        loader.complete(at: 1, with: .success(newerImageB))
+        XCTAssertTrue(downloader.image === newerImageB)
+
+        // Evict B's ordering entry (and cached image) by completing 512 other distinct URLs on the same loader.
+        let churnCount = ExternalImageLoaderStore.maxTrackedSequenceEntries
+        for index in 0..<churnCount {
+            let churnURL = "https://example.test/sequence-churn-\(index).png"
+            let churnDownloader = ImageDownloader(urlString: churnURL, loader: loader, inFlightTimeout: 0)
+            loader.complete(at: 2 + index, with: .success(churnImage))
+            XCTAssertTrue(churnDownloader.image === churnImage)
+        }
+
+        // Late completion of expired request A must be rejected by the eviction watermark and must not enter cache.
+        loader.complete(at: 0, with: .success(staleImageA))
+        XCTAssertTrue(downloader.image === newerImageB)
+
+        // A remounted downloader must not receive staleImageA from cache; it must start a fresh load.
+        let remountedDownloader = ImageDownloader(urlString: url, loader: loader)
+        XCTAssertNil(remountedDownloader.image)
+        XCTAssertEqual(loader.requestedURLs.count, 2 + churnCount + 1)
+        XCTAssertEqual(loader.requestedURLs.last, url)
+
+        loader.complete(at: 2 + churnCount, with: .success(refreshedImageC))
+        XCTAssertTrue(remountedDownloader.image === refreshedImageC)
+    }
+
+    @MainActor
+    func test_externalImageLoaderStore_deallocatesAbandonedRequestAndWaiterOnExpiryAndReplacement() async throws {
+        final class DeallocSentinel {}
+        final class LockedFlag {
+            private let lock = NSLock()
+            private var _value = false
+
+            var value: Bool {
+                lock.lock()
+                defer { lock.unlock() }
+                return _value
+            }
+
+            func set() {
+                lock.lock()
+                _value = true
+                lock.unlock()
+            }
+        }
+        final class SelectiveDropImageLoader: RoktUXImageLoader {
+            private let lock = NSLock()
+            private var dropRemaining: Int
+            private var pendingCompletions: [(Result<UIImage?, Error>) -> Void] = []
+
+            init(dropFirst count: Int) {
+                self.dropRemaining = count
+            }
+
+            func loadImage(urlString: String,
+                           completion: @escaping (Result<UIImage?, Error>) -> Void) {
+                lock.lock()
+                if dropRemaining > 0 {
+                    dropRemaining -= 1
+                    lock.unlock()
+                    return
+                }
+                pendingCompletions.append(completion)
+                lock.unlock()
+            }
+
+            func completeFirst(with result: Result<UIImage?, Error>) {
+                lock.lock()
+                let handler = pendingCompletions.isEmpty ? nil : pendingCompletions.removeFirst()
+                lock.unlock()
+                handler?(result)
+            }
+        }
+
+        let store = ExternalImageLoaderStore()
+
+        // 1. Expiry path: abandoned host request must release request and waiter closure after watchdog fires.
+        let expiryURL = "https://example.test/abandoned-expiry.png"
+        let expiryKeyHash = ImageDownloader.cacheKey(for: expiryURL)
+        let expiryLoader = SelectiveDropImageLoader(dropFirst: 1)
+        let timedOut = LockedFlag()
+        weak var weakExpirySentinel: DeallocSentinel?
+        do {
+            let sentinel = DeallocSentinel()
+            weakExpirySentinel = sentinel
+            store.loadImage(
+                urlString: expiryURL,
+                keyHash: expiryKeyHash,
+                loader: expiryLoader,
+                waiterID: UUID(),
+                now: 0,
+                inFlightTimeout: 0.03
+            ) { outcome in
+                _ = sentinel
+                if case .timedOut = outcome {
+                    timedOut.set()
+                }
+            }
+        }
+
+        let expiryDeadline = Date().addingTimeInterval(2)
+        while (!timedOut.value || weakExpirySentinel != nil) && Date() < expiryDeadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        XCTAssertTrue(timedOut.value)
+        XCTAssertNil(weakExpirySentinel)
+
+        // 2. Replacement path: replacing an expired request must release the old request and its watchdog immediately.
+        let replaceURL = "https://example.test/abandoned-replace.png"
+        let replaceKeyHash = ImageDownloader.cacheKey(for: replaceURL)
+        let replaceLoader = SelectiveDropImageLoader(dropFirst: 1)
+        let recoveredImage = makeSolidImage(color: .systemGreen)
+        let receivedRecovered = LockedFlag()
+        weak var weakReplacedSentinel: DeallocSentinel?
+        do {
+            let sentinel = DeallocSentinel()
+            weakReplacedSentinel = sentinel
+            store.loadImage(
+                urlString: replaceURL,
+                keyHash: replaceKeyHash,
+                loader: replaceLoader,
+                waiterID: UUID(),
+                now: 100,
+                inFlightTimeout: 30
+            ) { outcome in
+                _ = sentinel
+                if case .success(let image, _, _) = outcome, image === recoveredImage {
+                    receivedRecovered.set()
+                }
+            }
+        }
+
+        store.loadImage(
+            urlString: replaceURL,
+            keyHash: replaceKeyHash,
+            loader: replaceLoader,
+            waiterID: UUID(),
+            now: 131,
+            inFlightTimeout: 30
+        ) { _ in }
+        replaceLoader.completeFirst(with: .success(recoveredImage))
+
+        XCTAssertTrue(receivedRecovered.value)
+        XCTAssertNil(weakReplacedSentinel)
     }
 }

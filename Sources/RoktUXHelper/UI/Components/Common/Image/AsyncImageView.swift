@@ -349,7 +349,8 @@ struct AsyncImageView: View {
                 ExternalAsyncImage(urlString: imgURL,
                                    scale: scale,
                                    altString: altString,
-                                   loader: imageLoader)
+                                   loader: imageLoader,
+                                   onInvalid: { isImageValid = false })
             } else {
                 let _ = setImageAsInvalid() // swiftlint:disable:this redundant_discardable_let
                 EmptyView()
@@ -367,7 +368,8 @@ struct AsyncImageView: View {
                 ExternalAsyncImage(urlString: imgURL,
                                    scale: scale,
                                    altString: altString,
-                                   loader: imageLoader)
+                                   loader: imageLoader,
+                                   onInvalid: { isImageValid = false })
             } else {
                 let _ = setImageAsInvalid() // swiftlint:disable:this redundant_discardable_let
                 EmptyView()
@@ -379,7 +381,8 @@ struct AsyncImageView: View {
             ExternalAsyncImage(urlString: imgURL,
                                scale: scale,
                                altString: altString,
-                               loader: imageLoader)
+                               loader: imageLoader,
+                               onInvalid: { isImageValid = false })
         } else {
             BoundedRemoteAsyncImage(urlString: imgURL, scale: scale) { isImageValid = false }
                 .accessibilityLabel(altString)
