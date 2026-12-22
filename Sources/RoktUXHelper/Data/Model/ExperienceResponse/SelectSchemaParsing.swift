@@ -237,9 +237,15 @@ enum SelectSchemaParsing {
             checkExpandedLimit: checkExpandedLimit,
             imageKeyLookupLimit: budget.remainingImageKeyLookups,
             placementImageKeyLookupLimit: budget.imageKeyLookupLimit,
+            imageKeyLookupExceeded: budget.imageKeyLookupExceeded,
             includedStyleBlocksPerElement: includedStyleBlocksPerElement
         )
-        try counter.validate(model)
+        do {
+            try counter.validate(model)
+        } catch {
+            budget.recordImageKeyLookups(counter.imageKeyLookupWork)
+            throw error
+        }
         try budget.chargeImageKeyLookups(counter.imageKeyLookupWork)
         return DecodedSlotLayout(
             schema: model,
@@ -1559,7 +1565,7 @@ private struct LayoutNodeCounter {
     private let limit: Int
     private let checkExpandedLimit: Bool
     private let imageKeyLookupLimit: Int
-    private let placementImageKeyLookupLimit: Int
+    private let imageKeyLookupExceeded: SelectDecodeLimits.Exceeded
     private let includedStyleBlocksPerElement: Int
     /// Distribution nodes are counted as one node here; the caller charges their slot expansion.
     private(set) var distributionCount = 0
@@ -1594,6 +1600,7 @@ private struct LayoutNodeCounter {
         checkExpandedLimit: Bool = true,
         imageKeyLookupLimit: Int = SelectDecodeLimits.maxImageKeyLookupWork,
         placementImageKeyLookupLimit: Int = SelectDecodeLimits.maxImageKeyLookupWork,
+        imageKeyLookupExceeded: SelectDecodeLimits.Exceeded? = nil,
         includedStyleBlocksPerElement: Int = 1
     ) {
         self.isOuter = isOuter
@@ -1612,7 +1619,8 @@ private struct LayoutNodeCounter {
             weight.renders = false
         }
         self.imageKeyLookupLimit = imageKeyLookupLimit
-        self.placementImageKeyLookupLimit = placementImageKeyLookupLimit
+        self.imageKeyLookupExceeded = imageKeyLookupExceeded
+            ?? .imageKeyLookupWork(limit: placementImageKeyLookupLimit)
         self.includedStyleBlocksPerElement = max(includedStyleBlocksPerElement, 1)
     }
 
@@ -1717,7 +1725,7 @@ private struct LayoutNodeCounter {
     private mutating func chargeImageKeyLookups(_ count: Int) throws {
         let total = SelectDecodeLimits.expandedCost(imageKeyLookupWork, units: count)
         guard total <= imageKeyLookupLimit else {
-            throw SelectDecodeLimits.Exceeded.imageKeyLookupWork(limit: placementImageKeyLookupLimit)
+            throw imageKeyLookupExceeded
         }
         imageKeyLookupWork = total
     }

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Enforce response-wide placement count (16), aggregate decode, and shared generated-text budgets across selection responses; trailing placements over the cap are omitted and excess generated text is truncated (see `MIGRATING.md`)
+
 ## [2.3.0] - 2026-12-15
 
 ### Breaking Changes

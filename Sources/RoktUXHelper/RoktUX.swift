@@ -59,11 +59,13 @@ public class RoktUX: UXEventsDelegate {
                                                    processor: processor)
 
             if let layoutPlugins = layoutPage.layoutPlugins, !layoutPlugins.isEmpty {
+                let boundedPlugins = cappedLayoutPlugins(layoutPlugins)
                 RoktUXLogger.shared.info(
-                    "Processing \(layoutPlugins.count) layout plugin(s)",
+                    "Processing \(boundedPlugins.count) layout plugin(s)",
                     sessionId: sessionId
                 )
-                for layoutPlugin in layoutPlugins {
+                let textBudget = makeResponseTextBudget()
+                for layoutPlugin in boundedPlugins {
                     let layoutLoader = layoutLoaders?.first { $0.key == layoutPlugin.targetElementSelector }?
                         .value
                     displayLayout(
@@ -73,6 +75,7 @@ public class RoktUX: UXEventsDelegate {
                         responseReceivedDate: layoutPage.responseReceivedDate,
                         layoutLoader: layoutLoader,
                         config: config,
+                        textBudget: textBudget,
                         onLoad: {},
                         onUnload: {},
                         onEmbeddedSizeChange: onEmbeddedSizeChange,
@@ -403,9 +406,9 @@ public class RoktUX: UXEventsDelegate {
         return layoutPage
     }
 
-    /// Displays every layout plugin on the given page (SDK integration shape).
-    /// Shared by `loadLayout(experienceResponse:)` and `loadLayout(pageModel:)` so the
-    /// pre-parsed path renders identically without re-decoding.
+    /// Displays up to `SelectDecodeLimits.maxPlacementCount` layout plugins on the given page
+    /// (SDK integration shape). Shared by `loadLayout(experienceResponse:)` and
+    /// `loadLayout(pageModel:)` so the pre-parsed path renders identically without re-decoding.
     private func displayLayoutPlugins(
         page: RoktUXPageModel,
         startDate: Date,
@@ -421,11 +424,13 @@ public class RoktUX: UXEventsDelegate {
         processor: EventProcessing
     ) {
         if let layoutPlugins = page.layoutPlugins, !layoutPlugins.isEmpty {
+            let boundedPlugins = cappedLayoutPlugins(layoutPlugins)
             RoktUXLogger.shared.info(
-                "Processing \(layoutPlugins.count) layout plugin(s)",
+                "Processing \(boundedPlugins.count) layout plugin(s)",
                 sessionId: sessionId
             )
-            for layoutPlugin in layoutPlugins {
+            let textBudget = makeResponseTextBudget()
+            for layoutPlugin in boundedPlugins {
                 let layoutLoader = defaultLayoutLoader ?? layoutLoaders?
                     .first { $0.key == layoutPlugin.targetElementSelector }?
                     .value
@@ -439,6 +444,7 @@ public class RoktUX: UXEventsDelegate {
                     responseReceivedDate: page.responseReceivedDate,
                     layoutLoader: layoutLoader,
                     config: config,
+                    textBudget: textBudget,
                     onLoad: onLoad,
                     onUnload: onUnload,
                     onEmbeddedSizeChange: onEmbeddedSizeChange,
@@ -454,6 +460,25 @@ public class RoktUX: UXEventsDelegate {
         }
     }
 
+    /// Aggregate generated-text budget shared across all placements in one response.
+    /// Internal seam so unit tests can lower the limit deterministically.
+    var responseTextBudgetLimit: Int = BNFExpansionLimits.maxResponseExpandedLength
+
+    private func makeResponseTextBudget() -> BNFPlacementTextBudget {
+        BNFPlacementTextBudget(limit: max(0, min(responseTextBudgetLimit, BNFExpansionLimits.maxResponseExpandedLength)))
+    }
+
+    private func cappedLayoutPlugins(_ layoutPlugins: [LayoutPlugin]) -> ArraySlice<LayoutPlugin> {
+        let limit = SelectDecodeLimits.maxPlacementCount
+        if layoutPlugins.count > limit {
+            RoktUXLogger.shared.warning(
+                "Capped layout plugins from \(layoutPlugins.count) to \(limit).",
+                sessionId: sessionId
+            )
+        }
+        return layoutPlugins.prefix(limit)
+    }
+
     private func displayLayout(
         page: RoktUXPageModel,
         layoutPlugin: LayoutPlugin,
@@ -462,6 +487,7 @@ public class RoktUX: UXEventsDelegate {
         responseReceivedDate: Date,
         layoutLoader: LayoutLoader?,
         config: RoktUXConfig? = nil,
+        textBudget: BNFPlacementTextBudget = BNFPlacementTextBudget(),
         onLoad: @escaping (() -> Void),
         onUnload: @escaping (() -> Void),
         onEmbeddedSizeChange: @escaping (String, CGFloat) -> Void,
@@ -515,7 +541,8 @@ public class RoktUX: UXEventsDelegate {
 
         let layoutTransformer = LayoutTransformer(layoutPlugin: layoutPlugin,
                                                   layoutState: layoutState,
-                                                  eventService: eventService)
+                                                  eventService: eventService,
+                                                  textBudget: textBudget)
         do {
             if let layoutUIModel = try layoutTransformer.transform() {
                 switch layoutUIModel {
@@ -890,16 +917,40 @@ public class RoktUX: UXEventsDelegate {
                             severity: .warning,
                             processor: processor)
         }
-        let omittedCount = rejections.count - individualCount
-        if omittedCount > 0 {
-            sendDiagnostics(
-                sessionId: sessionId,
-                code: kValidationErrorCode,
-                callStack: "Skipped \(omittedCount) additional oversized placements (\(rejections.count) total)",
-                severity: .warning,
-                processor: processor
-            )
+        let remaining = rejections.dropFirst(individualCount)
+        guard !remaining.isEmpty else { return }
+
+        let unknownTailLimit = remaining.compactMap { rejection -> Int? in
+            if case .placements(let maxPlacements, nil) = rejection {
+                return maxPlacements
+            }
+            return nil
+        }.first
+        let knownRemaining = remaining.compactMap(\.skippedPlacementCount).reduce(0, +)
+        let callStack: String
+        if let unknownTailLimit {
+            if knownRemaining > 0 {
+                let noun = knownRemaining == 1 ? "placement" : "placements"
+                callStack = "Skipped \(knownRemaining) additional oversized \(noun) "
+                    + "plus trailing placements past the \(unknownTailLimit)-placement limit"
+            } else {
+                callStack = "Skipped additional trailing placements past the \(unknownTailLimit)-placement limit"
+            }
+        } else if rejections.contains(where: { $0.skippedPlacementCount == nil }) {
+            let noun = knownRemaining == 1 ? "placement" : "placements"
+            callStack = "Skipped \(knownRemaining) additional oversized \(noun)"
+        } else {
+            let totalSkipped = rejections.compactMap(\.skippedPlacementCount).reduce(0, +)
+            let noun = knownRemaining == 1 ? "placement" : "placements"
+            callStack = "Skipped \(knownRemaining) additional oversized \(noun) (\(totalSkipped) total)"
         }
+        sendDiagnostics(
+            sessionId: sessionId,
+            code: kValidationErrorCode,
+            callStack: callStack,
+            severity: .warning,
+            processor: processor
+        )
     }
 
     private func sendDiagnostics(sessionId: String? = nil,

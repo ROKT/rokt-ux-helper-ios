@@ -2,6 +2,16 @@
 
 This document provides guidance on migrating to newer versions of `rokt-ux-helper-ios`.
 
+## Response-wide placement count, decode, and text budgets
+
+Selection responses now enforce response-wide limits across placements in addition to existing per-placement limits:
+
+- **16-placement ceiling**: at most 16 placements are decoded or rendered per response; trailing placements beyond 16 are omitted.
+- **Aggregate decode budgets**: response-wide ceilings apply across placements for expanded layout cost (16,384 units), dropdown option work (524,288 units), layout schema JSON bytes (16 MiB), and `DataImage` key lookups (65,536 lookups). Schema byte and image lookup work from rejected placements counts toward the response-wide totals. Placements that exceed an aggregate decode budget are skipped while earlier valid placements remain renderable.
+- **Shared generated-text budget**: placeholder expansion shares one 1,048,576 UTF-16 unit growth budget across all rendered placements in a response; text that exceeds the remaining shared allowance is truncated and emits a diagnostic warning.
+
+Responses that hit these ceilings will omit placements over the cap or aggregate decode budgets, or truncate generated text. To stay within the limits, reduce the number of placements per response or reduce layout schema and generated text volume across placements.
+
 ## DataImage key length and lookup limits
 
 Compatible dependency updates pick up stricter decode-time limits for `DataImage` image keys:

@@ -2329,7 +2329,7 @@ final class SelectResponseTests: XCTestCase {
             try catalogSlot("CatalogCombinedCollection", template: halfBudgetTemplate, itemCount: 100)
         }
 
-        let response = try decodePlacements([
+        let combinedResponse = try decodePlacements([
             placement("combined-over-lookup-budget", slots: [
                 try catalogSlot("CatalogCombinedCollection", template: combinedOverTemplate, itemCount: 128)
             ]),
@@ -2346,7 +2346,24 @@ final class SelectResponseTests: XCTestCase {
                     imageKey: nil
                 )
             ]),
-            placement("combined-primary-hits-within-budget", slots: eightPrimaryHitSlots),
+            placement("combined-primary-hits-within-budget", slots: eightPrimaryHitSlots)
+        ])
+
+        XCTAssertEqual(
+            combinedResponse.plugins?.compactMap { $0.plugin?.id },
+            [
+                "combined-within-lookup-budget",
+                "combined-multi-slot-single-within-budget",
+                "combined-without-item-images",
+                "combined-primary-hits-within-budget"
+            ]
+        )
+        XCTAssertEqual(combinedResponse.rejectedPlacements, [
+            .imageKeyLookupWork(limit: SelectDecodeLimits.maxImageKeyLookupWork),
+            .imageKeyLookupWork(limit: SelectDecodeLimits.maxImageKeyLookupWork)
+        ])
+
+        let stackedResponse = try decodePlacements([
             placement("stacked-hidden-over-lookup-budget", slots: [
                 try catalogSlot("CatalogStackedCollection", template: hiddenOverTemplate, itemCount: 128)
             ]),
@@ -2356,18 +2373,10 @@ final class SelectResponseTests: XCTestCase {
         ])
 
         XCTAssertEqual(
-            response.plugins?.compactMap { $0.plugin?.id },
-            [
-                "combined-within-lookup-budget",
-                "combined-multi-slot-single-within-budget",
-                "combined-without-item-images",
-                "combined-primary-hits-within-budget",
-                "stacked-hidden-within-lookup-budget"
-            ]
+            stackedResponse.plugins?.compactMap { $0.plugin?.id },
+            ["stacked-hidden-within-lookup-budget"]
         )
-        XCTAssertEqual(response.rejectedPlacements, [
-            .imageKeyLookupWork(limit: SelectDecodeLimits.maxImageKeyLookupWork),
-            .imageKeyLookupWork(limit: SelectDecodeLimits.maxImageKeyLookupWork),
+        XCTAssertEqual(stackedResponse.rejectedPlacements, [
             .imageKeyLookupWork(limit: SelectDecodeLimits.maxImageKeyLookupWork)
         ])
     }
@@ -2940,16 +2949,29 @@ final class SelectResponseTests: XCTestCase {
 
     private func decodePlacements(
         _ plugins: [[String: Any]],
+        placementCountLimit: Int? = nil,
         expandedLayoutCostLimit: Int? = nil,
+        responseExpandedLayoutCostLimit: Int? = nil,
         nodeLimit: Int? = nil,
         dropdownOptionWorkLimit: Int? = nil,
+        responseDropdownOptionWorkLimit: Int? = nil,
         layoutSchemaByteLimit: Int? = nil,
-        singleLayoutSchemaByteLimit: Int? = nil
+        responseLayoutSchemaByteLimit: Int? = nil,
+        singleLayoutSchemaByteLimit: Int? = nil,
+        responseImageKeyLookupWorkLimit: Int? = nil
     ) throws -> SelectResponse {
         let decoder = JSONDecoder()
+        if let placementCountLimit {
+            let key = try XCTUnwrap(SelectDecodeLimits.placementCountKey)
+            decoder.userInfo[key] = placementCountLimit
+        }
         if let expandedLayoutCostLimit {
             let key = try XCTUnwrap(SelectDecodeLimits.expandedLayoutCostKey)
             decoder.userInfo[key] = expandedLayoutCostLimit
+        }
+        if let responseExpandedLayoutCostLimit {
+            let key = try XCTUnwrap(SelectDecodeLimits.responseExpandedLayoutCostKey)
+            decoder.userInfo[key] = responseExpandedLayoutCostLimit
         }
         if let nodeLimit {
             decoder.userInfo[try XCTUnwrap(SelectDecodeLimits.expandedLayoutNodeLimitKey)] = nodeLimit
@@ -2958,13 +2980,25 @@ final class SelectResponseTests: XCTestCase {
             let key = try XCTUnwrap(SelectDecodeLimits.dropdownOptionWorkKey)
             decoder.userInfo[key] = dropdownOptionWorkLimit
         }
+        if let responseDropdownOptionWorkLimit {
+            let key = try XCTUnwrap(SelectDecodeLimits.responseDropdownOptionWorkKey)
+            decoder.userInfo[key] = responseDropdownOptionWorkLimit
+        }
         if let layoutSchemaByteLimit {
             let key = try XCTUnwrap(SelectDecodeLimits.layoutSchemaBytesKey)
             decoder.userInfo[key] = layoutSchemaByteLimit
         }
+        if let responseLayoutSchemaByteLimit {
+            let key = try XCTUnwrap(SelectDecodeLimits.responseLayoutSchemaBytesKey)
+            decoder.userInfo[key] = responseLayoutSchemaByteLimit
+        }
         if let singleLayoutSchemaByteLimit {
             let key = try XCTUnwrap(SelectDecodeLimits.singleLayoutSchemaBytesKey)
             decoder.userInfo[key] = singleLayoutSchemaByteLimit
+        }
+        if let responseImageKeyLookupWorkLimit {
+            let key = try XCTUnwrap(SelectDecodeLimits.responseImageKeyLookupWorkKey)
+            decoder.userInfo[key] = responseImageKeyLookupWorkLimit
         }
         let json: [String: Any] = [
             "session_id": "session-fixture",
@@ -2973,6 +3007,288 @@ final class SelectResponseTests: XCTestCase {
             "plugins": plugins
         ]
         return try decoder.decode(SelectResponse.self, from: JSONSerialization.data(withJSONObject: json))
+    }
+
+    func test_caps_placement_count_per_response_and_stops_decoding_past_limit() throws {
+        let valid = try [placement("first"), placement("second"), placement("third")]
+        let atLimit = try decodePlacements(valid, placementCountLimit: 3)
+        XCTAssertEqual(atLimit.plugins?.compactMap { $0.plugin?.id }, ["first", "second", "third"])
+        XCTAssertTrue(atLimit.rejectedPlacements.isEmpty)
+
+        // A malformed fourth element proves decoding stops at the cap rather than decoding and discarding.
+        let malformed: [String: Any] = ["plugin": ["id": 123]]
+        let overLimit = try decodePlacements(valid + [malformed, malformed], placementCountLimit: 3)
+        XCTAssertEqual(overLimit.plugins?.compactMap { $0.plugin?.id }, ["first", "second", "third"])
+        XCTAssertEqual(overLimit.rejectedPlacements, [.placements(limit: 3, omittedCount: 2)])
+        XCTAssertEqual(
+            overLimit.rejectedPlacements.first?.description,
+            "more than 3 placements in a response (2 trailing placements omitted)"
+        )
+
+        // Rejected placements count toward the cap so an attacker cannot force unbounded decode attempts.
+        let oversizedSlots = Array(repeating: [String: Any](), count: SelectDecodeLimits.maxSlotCount + 1)
+        let rejectedThenValid = try [
+            placement("over-1", slots: oversizedSlots),
+            placement("over-2", slots: oversizedSlots),
+            placement("third")
+        ]
+        let cappedRejected = try decodePlacements(rejectedThenValid, placementCountLimit: 2)
+        XCTAssertEqual(cappedRejected.plugins?.count, 0)
+        XCTAssertEqual(cappedRejected.rejectedPlacements, [.slots, .slots, .placements(limit: 2, omittedCount: 1)])
+    }
+
+    func test_reportRejectedPlacements_counts_omitted_tail_and_handles_unknown_tail_count() throws {
+        let oversizedSlots = Array(repeating: [String: Any](), count: SelectDecodeLimits.maxSlotCount + 1)
+        let rejected = try (0..<5).map { try placement("over-\($0)", slots: oversizedSlots) }
+        let valid = try (0..<15).map { try placement("valid-\($0)") }
+        let response = try decodePlacements(rejected + valid)
+
+        var diagnostics: [RoktEventRequest] = []
+        let processor = MockEventProcessor { event in
+            if event.eventType == .SignalSdkDiagnostic { diagnostics.append(event) }
+        }
+        RoktUX().reportRejectedPlacements(response, processor: processor)
+
+        XCTAssertEqual(diagnostics.count, 5)
+        let traces = diagnostics.compactMap { event in
+            event.eventData.first { $0.name == kErrorStackTrace }?.value
+        }
+        XCTAssertEqual(
+            Array(traces.dropLast()),
+            Array(repeating: "Skipped oversized placement: more than 128 slots", count: 4)
+        )
+        XCTAssertEqual(
+            traces.last,
+            "Skipped 5 additional oversized placements (9 total)"
+        )
+
+        // When a decoder cannot supply an array count, describe the tail separately without an exact total.
+        var unknownTailDiagnostics: [RoktEventRequest] = []
+        let unknownTailProcessor = MockEventProcessor { event in
+            if event.eventType == .SignalSdkDiagnostic { unknownTailDiagnostics.append(event) }
+        }
+        let unknownTailRejections: [SelectDecodeLimits.Exceeded] =
+            Array(repeating: .slots, count: 5) + [.placements(limit: 16, omittedCount: nil)]
+        RoktUX().reportRejectedPlacements(
+            unknownTailRejections,
+            sessionId: "session-fixture",
+            processor: unknownTailProcessor
+        )
+
+        XCTAssertEqual(unknownTailDiagnostics.count, 5)
+        let unknownTailTraces = unknownTailDiagnostics.compactMap { event in
+            event.eventData.first { $0.name == kErrorStackTrace }?.value
+        }
+        XCTAssertEqual(
+            unknownTailTraces.last,
+            "Skipped 1 additional oversized placement plus trailing placements past the 16-placement limit"
+        )
+    }
+
+    func test_enforces_response_wide_expanded_layout_cost_budget_across_placements() throws {
+        let costFour = column(childCount: 3)
+        let costFive = column(childCount: 4)
+        let first = try placement("first", outerLayout: costFour)
+        let second = try placement("second", outerLayout: costFour)
+        let third = try placement("third", outerLayout: costFour)
+
+        let atLimit = try decodePlacements([first, second], responseExpandedLayoutCostLimit: 8)
+        XCTAssertEqual(atLimit.plugins?.compactMap { $0.plugin?.id }, ["first", "second"])
+        XCTAssertTrue(atLimit.rejectedPlacements.isEmpty)
+
+        let overLimit = try decodePlacements([first, second, third], responseExpandedLayoutCostLimit: 8)
+        XCTAssertEqual(overLimit.plugins?.compactMap { $0.plugin?.id }, ["first", "second"])
+        XCTAssertEqual(overLimit.rejectedPlacements, [.responseExpandedLayoutNodes(count: 9, limit: 8)])
+        XCTAssertEqual(
+            overLimit.rejectedPlacements.first?.description,
+            "at least 9 aggregate expanded layout units across response, above 8"
+        )
+
+        // A rejected placement does not consume the remaining response budget for a smaller later placement.
+        let tooBigForRemaining = try placement("too-big", outerLayout: costFive)
+        let recovery = try decodePlacements(
+            [first, tooBigForRemaining, second],
+            responseExpandedLayoutCostLimit: 8
+        )
+        XCTAssertEqual(recovery.plugins?.compactMap { $0.plugin?.id }, ["first", "second"])
+        XCTAssertEqual(recovery.rejectedPlacements, [.responseExpandedLayoutNodes(count: 9, limit: 8)])
+
+        // A placement without an outer layout has zero finalized expanded cost and must not be dropped
+        // when earlier placements exhaust the response remainder, while keeping its per-placement slot cap.
+        let basicTextSlot: [String: Any] = [
+            "layout_variant": [
+                "layout_variant_schema": #"{"type":"BasicText","node":{"value":"Details"}}"#
+            ]
+        ]
+        let noOuterPlacement: [String: Any] = [
+            "plugin": [
+                "id": "no-outer",
+                "config": [
+                    "slots": [basicTextSlot]
+                ]
+            ]
+        ]
+        let retained = try decodePlacements(
+            [first, second, noOuterPlacement],
+            responseExpandedLayoutCostLimit: 8
+        )
+        XCTAssertEqual(retained.plugins?.compactMap { $0.plugin?.id }, ["first", "second", "no-outer"])
+        XCTAssertTrue(retained.rejectedPlacements.isEmpty)
+        XCTAssertEqual(
+            retained.getPageModel(useDiagnosticEvents: false)?.layoutPlugins?.map(\.pluginId),
+            ["first", "second", "no-outer"]
+        )
+
+        let oversizedNoOuterSlot = try layoutVariantSlot(costFive)
+        let oversizedNoOuter: [String: Any] = [
+            "plugin": [
+                "id": "oversized-no-outer",
+                "config": [
+                    "slots": [oversizedNoOuterSlot]
+                ]
+            ]
+        ]
+        let perPlacementRejected = try decodePlacements(
+            [first, oversizedNoOuter],
+            expandedLayoutCostLimit: 4,
+            responseExpandedLayoutCostLimit: 4
+        )
+        XCTAssertEqual(perPlacementRejected.plugins?.compactMap { $0.plugin?.id }, ["first"])
+        XCTAssertEqual(
+            perPlacementRejected.rejectedPlacements,
+            [.expandedLayoutNodes(count: 5, distributions: 0, limit: 4)]
+        )
+    }
+
+    func test_enforces_response_wide_dropdown_option_work_budget_across_placements() throws {
+        let dropdown: [String: Any] = ["type": "CatalogDropdown", "node": [String: Any]()]
+        let outer = distribution("OneByOneDistribution")
+        var slot = try layoutVariantSlot(dropdown)
+        slot["offer"] = [
+            "creative": [String: Any](),
+            "catalog_items": [["instance_guid": "item-1"]],
+            "catalog_item_group": [
+                "catalog_item_ids": ["item-1"],
+                "attributes": [[
+                    "options": [
+                        ["label": "Small", "catalog_item_ids": ["item-1"]],
+                        ["label": "Large", "catalog_item_ids": ["item-1"]]
+                    ]
+                ]]
+            ]
+        ]
+        let first = try placement("first", slots: [slot], outerLayout: outer)
+        let second = try placement("second", slots: [slot], outerLayout: outer)
+        let third = try placement("third", slots: [slot], outerLayout: outer)
+
+        let probe = try decodePlacements([first])
+        let perPlacementWork = try XCTUnwrap(probe.plugins?.first?.plugin?.config?.dropdownOptionWork)
+        XCTAssertGreaterThan(perPlacementWork, 0)
+
+        let limit = perPlacementWork * 2
+        let overLimit = try decodePlacements(
+            [first, second, third],
+            responseDropdownOptionWorkLimit: limit
+        )
+        XCTAssertEqual(overLimit.plugins?.compactMap { $0.plugin?.id }, ["first", "second"])
+        XCTAssertEqual(
+            overLimit.rejectedPlacements,
+            [.responseDropdownOptionWork(count: perPlacementWork * 3, limit: limit)]
+        )
+        XCTAssertEqual(
+            overLimit.rejectedPlacements.first?.description,
+            "at least \(perPlacementWork * 3) aggregate dropdown option work units across response, above \(limit)"
+        )
+    }
+
+    func test_enforces_response_wide_layout_schema_byte_budget_across_placements() throws {
+        let slotSchema = #"{"type":"BasicText","node":{"value":"Details"}}"#
+        let slot: [String: Any] = ["layout_variant": ["layout_variant_schema": slotSchema]]
+        let first = try placement("first", slots: [slot])
+        let second = try placement("second", slots: [slot])
+        let third = try placement("third", slots: [slot])
+        let config = try XCTUnwrap((first["plugin"] as? [String: Any])?["config"] as? [String: Any])
+        let outerSchema = try XCTUnwrap(config["outer_layout_schema"] as? String)
+        let perPlacementBytes = slotSchema.utf8.count + outerSchema.utf8.count
+        let limit = perPlacementBytes * 2
+
+        let overLimit = try decodePlacements(
+            [first, second, third],
+            responseLayoutSchemaByteLimit: limit
+        )
+        XCTAssertEqual(overLimit.plugins?.compactMap { $0.plugin?.id }, ["first", "second"])
+        XCTAssertEqual(overLimit.rejectedPlacements, [.responseLayoutSchemaBytes(limit: limit)])
+        XCTAssertEqual(
+            overLimit.rejectedPlacements.first?.description,
+            "aggregate layout schema JSON over \(limit) bytes across response"
+        )
+    }
+
+    func test_enforces_response_wide_image_key_lookup_work_budget_across_placements() throws {
+        let dataImage: [String: Any] = ["type": "DataImage", "node": ["imageKey": "k1|k2|k3|k4"]]
+        let template: [String: Any] = ["type": "Row", "node": ["children": [dataImage]]]
+        var slot = try layoutVariantSlot(catalog("CatalogCombinedCollection", template: template))
+        slot["offer"] = [
+            "creative": [String: Any](),
+            "catalog_items": [["images": ["other": [String: Any]()]]]
+        ]
+        let first = try placement("first", slots: [slot])
+        let second = try placement("second", slots: [slot])
+        let third = try placement("third", slots: [slot])
+
+        // Each placement performs 4 DataImage key lookups (4 alternatives x 1 catalog item).
+        let overLimit = try decodePlacements(
+            [first, second, third],
+            responseImageKeyLookupWorkLimit: 8
+        )
+        XCTAssertEqual(overLimit.plugins?.compactMap { $0.plugin?.id }, ["first", "second"])
+        XCTAssertEqual(overLimit.rejectedPlacements, [.responseImageKeyLookupWork(limit: 8)])
+        XCTAssertEqual(
+            overLimit.rejectedPlacements.first?.description,
+            "aggregate data image key lookups over 8 across response"
+        )
+    }
+
+    func test_rejected_placement_retains_response_layout_schema_byte_charges() throws {
+        let slotSchema = #"{"type":"BasicText","node":{"value":"Details"}}"#
+        let schemaSlot: [String: Any] = ["layout_variant": ["layout_variant_schema": slotSchema]]
+        let trailingSlots = Array(repeating: [String: Any](), count: SelectDecodeLimits.maxSlotCount)
+        let failingFirst = try placement("failing-first", slots: [schemaSlot] + trailingSlots)
+        let validSecond = try placement("valid-second", slots: [schemaSlot])
+
+        let config = try XCTUnwrap((validSecond["plugin"] as? [String: Any])?["config"] as? [String: Any])
+        let outerSchema = try XCTUnwrap(config["outer_layout_schema"] as? String)
+        let perPlacementBytes = slotSchema.utf8.count + outerSchema.utf8.count
+        let limit = perPlacementBytes + perPlacementBytes/2
+
+        let decoded = try decodePlacements(
+            [failingFirst, validSecond],
+            responseLayoutSchemaByteLimit: limit
+        )
+        XCTAssertEqual(decoded.plugins?.count, 0)
+        XCTAssertEqual(decoded.rejectedPlacements, [.slots, .responseLayoutSchemaBytes(limit: limit)])
+    }
+
+    func test_rejected_placement_retains_response_image_key_lookup_charges() throws {
+        let dataImage: [String: Any] = ["type": "DataImage", "node": ["imageKey": "k1|k2|k3|k4"]]
+        let template: [String: Any] = ["type": "Row", "node": ["children": [dataImage]]]
+        var lookupSlot = try layoutVariantSlot(catalog("CatalogCombinedCollection", template: template))
+        lookupSlot["offer"] = [
+            "creative": [String: Any](),
+            "catalog_items": [["images": ["other": [String: Any]()]]]
+        ]
+        let trailingSlots = Array(repeating: [String: Any](), count: SelectDecodeLimits.maxSlotCount)
+        let failingFirst = try placement("failing-first", slots: [lookupSlot] + trailingSlots)
+        let validSecond = try placement("valid-second", slots: [lookupSlot])
+
+        // First placement performs 4 lookups before failing on the 129th slot;
+        // remaining budget of 2 is not enough for the second placement's 4 lookups.
+        let decoded = try decodePlacements(
+            [failingFirst, validSecond],
+            responseImageKeyLookupWorkLimit: 6
+        )
+        XCTAssertEqual(decoded.plugins?.count, 0)
+        XCTAssertEqual(decoded.rejectedPlacements, [.slots, .responseImageKeyLookupWork(limit: 6)])
     }
 
     func test_rejects_only_placements_with_placeholder_value_over_max_length() throws {

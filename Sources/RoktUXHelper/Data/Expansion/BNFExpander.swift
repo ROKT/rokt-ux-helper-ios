@@ -12,6 +12,8 @@ enum BNFExpansionLimits {
     static let maxTextOperationsPerAlternative = 16
     /// Aggregate allowance (in UTF-16 units) for generated text across one placement.
     static let maxPlacementExpandedLength = 1_048_576
+    /// Aggregate allowance (in UTF-16 units) for generated text across all placements in one response.
+    static let maxResponseExpandedLength = maxPlacementExpandedLength
 }
 
 /// Charges live generated growth, not an equal share for each potential text field.

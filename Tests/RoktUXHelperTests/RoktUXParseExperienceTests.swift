@@ -1,5 +1,6 @@
 import XCTest
 import SwiftUI
+import ViewInspector
 @testable import RoktUXHelper
 
 @available(iOS 15, *)
@@ -390,15 +391,101 @@ final class RoktUXParseExperienceTests: XCTestCase {
         XCTAssertEqual(receivedStackTrace, "Skipped oversized placement: more than 128 slots")
         XCTAssertEqual(receivedSeverity, Severity.warning.rawValue)
     }
+
+    func test_loadLayout_shares_response_text_budget_across_placements() throws {
+        let token = "%^DATA.creativeCopy.title^%"
+        let growth = 32
+        let expandedValue = String(repeating: "x", count: token.utf16.count + growth)
+        let outerSchema = #"""
+        {"layout":{"type":"OneByOneDistribution","node":{"transition":{"type":"FadeInOut","settings":{"duration":0}}}}}
+        """#
+        let slotSchema = #"{"type":"BasicText","node":{"value":"\#(token)"}}"#
+
+        func makePlugin(id: String, selector: String) throws -> [String: Any] {
+            [
+                "plugin": [
+                    "id": id,
+                    "target_element_selector": selector,
+                    "config": [
+                        "instance_guid": "guid-\(id)",
+                        "outer_layout_schema": outerSchema,
+                        "slots": [[
+                            "instance_guid": "slot-\(id)",
+                            "layout_variant": ["layout_variant_schema": slotSchema],
+                            "offer": [
+                                "creative": [
+                                    "copy": ["title": expandedValue]
+                                ]
+                            ]
+                        ]]
+                    ]
+                ]
+            ]
+        }
+
+        let pluginsData = try JSONSerialization.data(withJSONObject: [
+            try makePlugin(id: "first", selector: "#first"),
+            try makePlugin(id: "second", selector: "#second")
+        ])
+        let pluginsJSON = try XCTUnwrap(String(data: pluginsData, encoding: .utf8))
+        let response = makeExperienceResponse(sessionId: "shared-text-budget", pluginsJSON: pluginsJSON)
+
+        let sut = RoktUX()
+        sut.responseTextBudgetLimit = growth
+        let firstLoader = MockLayoutLoader()
+        let secondLoader = MockLayoutLoader()
+        let firstLoaded = expectation(description: "first placement loaded")
+        let secondLoaded = expectation(description: "second placement loaded")
+        firstLoader.onLoad = { firstLoaded.fulfill() }
+        secondLoader.onLoad = { secondLoaded.fulfill() }
+        let truncationExpectation = expectation(description: "second placement truncated by shared text budget")
+        var truncationParentGuids: [String] = []
+
+        sut.loadLayout(
+            experienceResponse: response,
+            layoutLoaders: ["#first": firstLoader, "#second": secondLoader],
+            onLoad: {},
+            onUnload: {},
+            onEmbeddedSizeChange: { _, _ in },
+            onRoktUXEvent: { _ in },
+            onRoktPlatformEvent: { payload in
+                guard let events = payload["events"] as? [[String: Any]] else { return }
+                for event in events where event["event_type"] as? String == "sdk_diagnostic" {
+                    if let data = event["data"] as? [String: String],
+                       let trace = data[kErrorStackTrace],
+                       trace == "Placeholder expansion truncated: expandedLength limit reached" {
+                        truncationParentGuids.append(data["parent_id"] ?? "")
+                        if truncationParentGuids.count == 1 {
+                            truncationExpectation.fulfill()
+                        }
+                    }
+                }
+            },
+            onPluginViewStateChange: { _ in }
+        )
+
+        wait(for: [truncationExpectation, firstLoaded, secondLoaded], timeout: 10)
+        XCTAssertEqual(truncationParentGuids, ["guid-second"])
+
+        let firstView = try XCTUnwrap(firstLoader.loadedView)
+        let secondView = try XCTUnwrap(secondLoader.loadedView)
+        let firstText = try firstView.inspect().find(ViewType.Text.self).string()
+        let secondText = try secondView.inspect().find(ViewType.Text.self).string()
+        XCTAssertEqual(firstText, expandedValue)
+        XCTAssertEqual(secondText, String(expandedValue.prefix(token.utf16.count)))
+        XCTAssertNotEqual(secondText, expandedValue)
+    }
 }
 
 private final class MockLayoutLoader: LayoutLoader {
     var onLoad: (() -> Void)?
+    var loadedView: AnyView?
 
     func load<Content: View>(
         onSizeChanged: @escaping ((CGFloat) -> Void),
         @ViewBuilder injectedView: @escaping () -> Content
     ) {
+        loadedView = AnyView(injectedView())
         onLoad?()
     }
 
