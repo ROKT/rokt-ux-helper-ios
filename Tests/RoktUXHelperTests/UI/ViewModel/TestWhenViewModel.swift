@@ -1424,6 +1424,440 @@ final class TestWhenViewModel: XCTestCase {
         XCTAssertEqual(aggregateParser.parseCount, 3)
     }
 
+    func test_shouldApply_textLengthPredicates_sharesScanAcrossNodesAndOfferChanges() {
+        let inlineImageURI = "data:image/png;base64," + String(
+            repeating: "A",
+            count: SelectDecodeLimits.maxPlaceholderValueLength + 4_096
+        )
+        let exactLength = String(inlineImageURI.count)
+        let sharedState = LayoutState()
+        let sharedItem = CatalogItem.mock(
+            catalogItemId: "item1",
+            images: ["hero": CreativeImage(light: inlineImageURI, dark: nil, alt: nil, title: nil)]
+        )
+        let offer0 = get_slot_offer(copy: ["title": "Offer 0"], catalogItems: [sharedItem])
+        let offer1 = get_slot_offer(copy: ["title": "Offer 1"], catalogItems: [sharedItem])
+        sharedState.items[LayoutState.activeCatalogItemKey] = sharedItem
+
+        let predicateA = WhenPredicate.placeholder(
+            .textLength(.init(condition: .is, input: "%^DATA.catalogItem.images.hero.light^%", value: exactLength))
+        )
+        let predicateB = WhenPredicate.placeholder(
+            .textLength(.init(condition: .is, input: "%^DATA.catalogItem.images.hero.light|fallback^%", value: exactLength))
+        )
+
+        let firstVM = WhenViewModel(
+            predicates: [predicateA],
+            transition: nil,
+            offers: [offer0, offer1],
+            globalBreakPoints: nil,
+            layoutState: sharedState
+        )
+        let secondVM = WhenViewModel(
+            predicates: [predicateA],
+            transition: nil,
+            offers: [offer0, offer1],
+            globalBreakPoints: nil,
+            layoutState: sharedState
+        )
+        let alternatePlaceholderVM = WhenViewModel(
+            predicates: [predicateB],
+            transition: nil,
+            offers: [offer0, offer1],
+            globalBreakPoints: nil,
+            layoutState: sharedState
+        )
+
+        XCTAssertTrue(firstVM.shouldApply(get_mock_uistate(currentProgress: 0)))
+        let bytesAfterFirstScan = sharedState.placeholderTextLengthCache?.scanBytesUsed ?? 0
+        XCTAssertEqual(bytesAfterFirstScan, inlineImageURI.utf8.count)
+
+        // Subsequent nodes, alternate placeholder expressions, and offer changes reuse the cached length.
+        XCTAssertTrue(secondVM.shouldApply(get_mock_uistate(currentProgress: 0)))
+        XCTAssertTrue(alternatePlaceholderVM.shouldApply(get_mock_uistate(currentProgress: 0)))
+        XCTAssertTrue(firstVM.shouldApply(get_mock_uistate(currentProgress: 1)))
+        XCTAssertEqual(sharedState.placeholderTextLengthCache?.scanBytesUsed, bytesAfterFirstScan)
+    }
+
+    func test_placeholderTextLengthCache_resumesPrefixAndKeepsShortCopyIndependent() {
+        let oversizedA = "data:image/png;base64," + String(
+            repeating: "a",
+            count: SelectDecodeLimits.maxPlaceholderValueLength + 1_000
+        )
+        let oversizedB = "data:image/png;base64," + String(
+            repeating: "b",
+            count: SelectDecodeLimits.maxPlaceholderValueLength + 1_000
+        )
+        let oversizedC = "data:image/png;base64," + String(
+            repeating: "c",
+            count: SelectDecodeLimits.maxPlaceholderValueLength + 1_000
+        )
+        let cache = PlaceholderTextLengthCache(maxCachedEntries: 2)
+        let halfLength = oversizedA.count/2
+
+        XCTAssertEqual(
+            cache.compareOversizedTextLength(
+                of: oversizedA,
+                utf8Count: oversizedA.utf8.count,
+                against: halfLength
+            )?.comparison,
+            .orderedDescending
+        )
+        XCTAssertEqual(
+            cache.compareOversizedTextLength(
+                of: oversizedA,
+                utf8Count: oversizedA.utf8.count,
+                against: oversizedA.count
+            )?.comparison,
+            .orderedSame
+        )
+        XCTAssertEqual(cache.scanBytesUsed, oversizedA.utf8.count)
+
+        // Distinct values within cache capacity scan once.
+        XCTAssertEqual(
+            cache.compareOversizedTextLength(
+                of: oversizedB,
+                utf8Count: oversizedB.utf8.count,
+                against: oversizedB.count
+            )?.comparison,
+            .orderedSame
+        )
+        XCTAssertEqual(cache.scanBytesUsed, oversizedA.utf8.count + oversizedB.utf8.count)
+
+        // Re-touch oversizedA so oversizedB becomes least recently used, then insert equal-length oversizedC.
+        XCTAssertEqual(
+            cache.compareOversizedTextLength(
+                of: oversizedA,
+                utf8Count: oversizedA.utf8.count,
+                against: oversizedA.count
+            )?.comparison,
+            .orderedSame
+        )
+        XCTAssertEqual(cache.scanBytesUsed, oversizedA.utf8.count + oversizedB.utf8.count)
+
+        // An equal-length value past maxCachedEntries evicts LRU (oversizedB), keeps oversizedA, and never returns nil.
+        XCTAssertEqual(
+            cache.compareOversizedTextLength(
+                of: oversizedC,
+                utf8Count: oversizedC.utf8.count,
+                against: oversizedC.count
+            )?.comparison,
+            .orderedSame
+        )
+        let bytesAfterC = cache.scanBytesUsed
+        XCTAssertEqual(bytesAfterC, oversizedA.utf8.count + oversizedB.utf8.count + oversizedC.utf8.count)
+
+        for _ in 0..<5 {
+            XCTAssertEqual(
+                cache.compareOversizedTextLength(
+                    of: oversizedC,
+                    utf8Count: oversizedC.utf8.count,
+                    against: oversizedC.count
+                )?.comparison,
+                .orderedSame
+            )
+            XCTAssertEqual(
+                cache.compareOversizedTextLength(
+                    of: oversizedA,
+                    utf8Count: oversizedA.utf8.count,
+                    against: oversizedA.count
+                )?.comparison,
+                .orderedSame
+            )
+        }
+        XCTAssertEqual(cache.scanBytesUsed, bytesAfterC)
+
+        // 65 distinct equal-length oversized images preserve identical predicate results across view models.
+        let catalogState = LayoutState()
+        let basePayload = String(repeating: "z", count: SelectDecodeLimits.maxPlaceholderValueLength + 512)
+        var catalogItems: [CatalogItem] = []
+        var expectedTotalCatalogBytes = 0
+        for idx in 0..<65 {
+            let tag = String(format: "%04d", idx)
+            let uri = "data:image/png;base64," + tag + basePayload
+            expectedTotalCatalogBytes += uri.utf8.count
+            catalogItems.append(
+                CatalogItem.mock(
+                    catalogItemId: "item-\(idx)",
+                    images: ["hero": CreativeImage(light: uri, dark: nil, alt: nil, title: nil)]
+                )
+            )
+        }
+        let expectedCatalogLength = String(catalogItems[0].images["hero"]?.light?.count ?? 0)
+        let catalogOffer = get_slot_offer(copy: ["title": "Catalog"], catalogItems: catalogItems)
+        let catalogPredicate = WhenPredicate.placeholder(
+            .textLength(.init(
+                condition: .is,
+                input: "%^DATA.catalogItem.images.hero.light^%",
+                value: expectedCatalogLength
+            ))
+        )
+        for item in catalogItems {
+            catalogState.items[LayoutState.activeCatalogItemKey] = item
+            let vm = WhenViewModel(
+                predicates: [catalogPredicate],
+                transition: nil,
+                offers: [catalogOffer],
+                globalBreakPoints: nil,
+                layoutState: catalogState
+            )
+            XCTAssertTrue(vm.shouldApply(get_mock_uistate(currentProgress: 0)))
+        }
+        let bytesAfter65 = catalogState.placeholderTextLengthCache?.scanBytesUsed ?? 0
+        XCTAssertEqual(bytesAfter65, expectedTotalCatalogBytes)
+        for _ in 0..<5 {
+            let vm = WhenViewModel(
+                predicates: [catalogPredicate],
+                transition: nil,
+                offers: [catalogOffer],
+                globalBreakPoints: nil,
+                layoutState: catalogState
+            )
+            XCTAssertTrue(vm.shouldApply(get_mock_uistate(currentProgress: 0)))
+        }
+        XCTAssertEqual(catalogState.placeholderTextLengthCache?.scanBytesUsed, bytesAfter65)
+
+        // Multiple distinct offers scanning over maxImageDataURILength total keep evaluating accurately.
+        let multiOfferState = LayoutState()
+        let perOfferImageCount = 600_000
+        let image0 = "data:image/png;base64," + String(repeating: "x", count: perOfferImageCount)
+        let image1 = "data:image/png;base64," + String(repeating: "y", count: perOfferImageCount)
+        let item0 = CatalogItem.mock(
+            catalogItemId: "item-0",
+            images: ["hero": CreativeImage(light: image0, dark: nil, alt: nil, title: nil)]
+        )
+        let item1 = CatalogItem.mock(
+            catalogItemId: "item-1",
+            images: ["hero": CreativeImage(light: image1, dark: nil, alt: nil, title: nil)]
+        )
+        let offer0 = get_slot_offer(copy: ["title": "Hello"], catalogItems: [item0])
+        let offer1 = get_slot_offer(copy: ["title": "World"], catalogItems: [item1])
+
+        let imageVM = WhenViewModel(
+            predicates: [
+                .placeholder(.textLength(.init(
+                    condition: .is,
+                    input: "%^DATA.catalogItem.images.hero.light^%",
+                    value: String(image0.count)
+                ))),
+                .placeholder(.textLength(.init(
+                    condition: .isNot,
+                    input: "%^DATA.catalogItem.images.hero.light^%",
+                    value: String(image0.count - 1)
+                )))
+            ],
+            transition: nil,
+            offers: [offer0, offer1],
+            globalBreakPoints: nil,
+            layoutState: multiOfferState
+        )
+        multiOfferState.items[LayoutState.activeCatalogItemKey] = item0
+        XCTAssertTrue(imageVM.shouldApply(get_mock_uistate(currentProgress: 0)))
+        multiOfferState.items[LayoutState.activeCatalogItemKey] = item1
+        XCTAssertTrue(imageVM.shouldApply(get_mock_uistate(currentProgress: 1)))
+        XCTAssertEqual(
+            multiOfferState.placeholderTextLengthCache?.scanBytesUsed,
+            image0.utf8.count + image1.utf8.count
+        )
+
+        let copyVM = WhenViewModel(
+            predicates: [
+                .placeholder(.textLength(.init(condition: .is, input: "%^DATA.creativeCopy.title^%", value: "5")))
+            ],
+            transition: nil,
+            offers: [offer0, offer1],
+            globalBreakPoints: nil,
+            layoutState: multiOfferState
+        )
+        XCTAssertTrue(copyVM.shouldApply(get_mock_uistate(currentProgress: 0)))
+    }
+
+    func test_placeholderTextLengthCache_remembersMatchedDistinctBuffers() {
+        let payloadLength = SelectDecodeLimits.maxPlaceholderValueLength + 2_048
+        let makeDistinctCopy: () -> String = {
+            ["data:image/png;base64,", String(repeating: "Q", count: payloadLength)].joined()
+        }
+
+        // Small alias capacity evicts LRU aliases while keeping recently touched aliases as O(1) hits.
+        let smallAliasCache = PlaceholderTextLengthCache(maxCachedEntries: 4, maxTotalMatchedValues: 2)
+        let copies = (0..<4).map { _ in makeDistinctCopy() }
+        for idx in 0..<3 {
+            XCTAssertEqual(
+                smallAliasCache.compareOversizedTextLength(
+                    of: copies[idx],
+                    utf8Count: copies[idx].utf8.count,
+                    against: copies[idx].count
+                )?.comparison,
+                .orderedSame
+            )
+        }
+        // Touch copies[1] so copies[2] becomes the LRU alias before inserting copies[3].
+        XCTAssertEqual(
+            smallAliasCache.compareOversizedTextLength(
+                of: copies[1],
+                utf8Count: copies[1].utf8.count,
+                against: copies[1].count
+            )?.comparison,
+            .orderedSame
+        )
+        XCTAssertEqual(
+            smallAliasCache.compareOversizedTextLength(
+                of: copies[3],
+                utf8Count: copies[3].utf8.count,
+                against: copies[3].count
+            )?.comparison,
+            .orderedSame
+        )
+        let comparisonsAfterEviction = smallAliasCache.fullEqualityComparisonCount
+        XCTAssertEqual(comparisonsAfterEviction, 3)
+        for _ in 0..<5 {
+            XCTAssertEqual(
+                smallAliasCache.compareOversizedTextLength(
+                    of: copies[3],
+                    utf8Count: copies[3].utf8.count,
+                    against: copies[3].count
+                )?.comparison,
+                .orderedSame
+            )
+            XCTAssertEqual(
+                smallAliasCache.compareOversizedTextLength(
+                    of: copies[1],
+                    utf8Count: copies[1].utf8.count,
+                    against: copies[1].count
+                )?.comparison,
+                .orderedSame
+            )
+        }
+        XCTAssertEqual(smallAliasCache.fullEqualityComparisonCount, comparisonsAfterEviction)
+        XCTAssertEqual(smallAliasCache.scanBytesUsed, copies[0].utf8.count)
+
+        // Default cache handles 66 separately allocated copies without repeating full equality on the 66th buffer.
+        let defaultCache = PlaceholderTextLengthCache()
+        let manyCopies = (0..<66).map { _ in makeDistinctCopy() }
+        for copy in manyCopies {
+            XCTAssertEqual(
+                defaultCache.compareOversizedTextLength(
+                    of: copy,
+                    utf8Count: copy.utf8.count,
+                    against: copy.count
+                )?.comparison,
+                .orderedSame
+            )
+        }
+        let comparisonsAfter66 = defaultCache.fullEqualityComparisonCount
+        for _ in 0..<5 {
+            XCTAssertEqual(
+                defaultCache.compareOversizedTextLength(
+                    of: manyCopies[65],
+                    utf8Count: manyCopies[65].utf8.count,
+                    against: manyCopies[65].count
+                )?.comparison,
+                .orderedSame
+            )
+        }
+        XCTAssertEqual(defaultCache.fullEqualityComparisonCount, comparisonsAfter66)
+        XCTAssertEqual(defaultCache.scanBytesUsed, manyCopies[0].utf8.count)
+    }
+
+    func test_placeholderTextLengthCache_resumesAfterMultibyteGrapheme() {
+        let multibyteImage = String(repeating: "😀", count: 20_000)
+        let cache = PlaceholderTextLengthCache()
+
+        XCTAssertEqual(
+            cache.compareOversizedTextLength(
+                of: multibyteImage,
+                utf8Count: multibyteImage.utf8.count,
+                against: 5_000
+            )?.comparison,
+            .orderedDescending
+        )
+        XCTAssertEqual(cache.scanBytesUsed, 20_000)
+
+        XCTAssertEqual(
+            cache.compareOversizedTextLength(
+                of: multibyteImage,
+                utf8Count: multibyteImage.utf8.count,
+                against: multibyteImage.count
+            )?.comparison,
+            .orderedSame
+        )
+        XCTAssertEqual(cache.scanBytesUsed, multibyteImage.utf8.count)
+    }
+
+    func test_placeholderTextLengthCache_boundsEqualityWorkOnFingerprintCollisions() {
+        let edge = String(repeating: "A", count: 64)
+        let halfPad = String(repeating: "B", count: (SelectDecodeLimits.maxPlaceholderValueLength/2) + 512)
+        let makeCollidingImage: (Int) -> String = { idx in
+            let tag = String(format: "%04d", idx)
+            return edge + tag + halfPad + edge + halfPad + edge
+        }
+
+        let cache = PlaceholderTextLengthCache()
+        for idx in 0..<10 {
+            let image = makeCollidingImage(idx)
+            XCTAssertEqual(
+                cache.compareOversizedTextLength(
+                    of: image,
+                    utf8Count: image.utf8.count,
+                    against: image.count
+                )?.comparison,
+                .orderedSame
+            )
+        }
+
+        let shortProbe = makeCollidingImage(100)
+        let comparisonsBeforeShort = cache.fullEqualityComparisonCount
+        let scanBytesBeforeShort = cache.scanBytesUsed
+        XCTAssertEqual(
+            cache.compareOversizedTextLength(
+                of: shortProbe,
+                utf8Count: shortProbe.utf8.count,
+                against: 1
+            )?.comparison,
+            .orderedDescending
+        )
+        XCTAssertEqual(cache.fullEqualityComparisonCount, comparisonsBeforeShort)
+        XCTAssertEqual(cache.scanBytesUsed, scanBytesBeforeShort + 1)
+
+        for idx in 10..<20 {
+            let image = makeCollidingImage(idx)
+            XCTAssertEqual(
+                cache.compareOversizedTextLength(
+                    of: image,
+                    utf8Count: image.utf8.count,
+                    against: image.count
+                )?.comparison,
+                .orderedSame
+            )
+        }
+
+        let shortProbeAfterGrowth = makeCollidingImage(101)
+        let comparisonsBeforeShortAfterGrowth = cache.fullEqualityComparisonCount
+        let scanBytesBeforeShortAfterGrowth = cache.scanBytesUsed
+        XCTAssertEqual(
+            cache.compareOversizedTextLength(
+                of: shortProbeAfterGrowth,
+                utf8Count: shortProbeAfterGrowth.utf8.count,
+                against: 1
+            )?.comparison,
+            .orderedDescending
+        )
+        XCTAssertEqual(cache.fullEqualityComparisonCount, comparisonsBeforeShortAfterGrowth)
+        XCTAssertEqual(cache.scanBytesUsed, scanBytesBeforeShortAfterGrowth + 1)
+
+        let fullProbe = makeCollidingImage(102)
+        let comparisonsBeforeFull = cache.fullEqualityComparisonCount
+        XCTAssertEqual(
+            cache.compareOversizedTextLength(
+                of: fullProbe,
+                utf8Count: fullProbe.utf8.count,
+                against: fullProbe.count
+            )?.comparison,
+            .orderedSame
+        )
+        XCTAssertLessThanOrEqual(cache.fullEqualityComparisonCount - comparisonsBeforeFull, 4)
+    }
+
     private func get_slot_offer(copy: [String: String], catalogItems: [CatalogItem]? = nil) -> OfferModel {
         OfferModel(
             campaignId: "campaign1",

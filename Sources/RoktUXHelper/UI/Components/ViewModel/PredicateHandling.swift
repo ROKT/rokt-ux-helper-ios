@@ -3,10 +3,334 @@ import DcuiSchema
 import SwiftUI
 import Combine
 
-private enum CachedTextLength {
+enum CachedTextLength: Equatable {
     case unavailable
     case exact(Int)
     case atLeast(Int)
+}
+
+@available(iOS 13.0, *)
+final class PlaceholderTextLengthCache {
+    static let maxCachedEntries = 128
+    static let maxTotalMatchedValues = 128
+    static let maxEqualityBytesPerLookup = SelectDecodeLimits.maxImageDataURILength
+    private static let fingerprintEdgeBytes = 32
+
+    private struct BufferIdentity: Hashable {
+        let address: UInt
+        let utf8Count: Int
+    }
+
+    private struct EdgeSamples {
+        let head: [UInt8]
+        let mid: [UInt8]
+        let tail: [UInt8]
+    }
+
+    private struct Fingerprint: Hashable {
+        let utf8Count: Int
+        let head: [UInt8]
+        let mid: [UInt8]
+        let tail: [UInt8]
+
+        init(_ value: String, utf8Count: Int) {
+            self.utf8Count = utf8Count
+            let edge = PlaceholderTextLengthCache.fingerprintEdgeBytes
+            if let samples = value.utf8.withContiguousStorageIfAvailable({ buffer -> EdgeSamples in
+                let sampleCount = min(edge, buffer.count)
+                let headBytes = Array(buffer[0..<sampleCount])
+                let midStart = max(0, (buffer.count - sampleCount)/2)
+                let midEnd = min(buffer.count, midStart + sampleCount)
+                let midBytes = Array(buffer[midStart..<midEnd])
+                let tailStart = max(0, buffer.count - sampleCount)
+                let tailBytes = Array(buffer[tailStart..<buffer.count])
+                return EdgeSamples(head: headBytes, mid: midBytes, tail: tailBytes)
+            }) {
+                head = samples.head
+                mid = samples.mid
+                tail = samples.tail
+            } else {
+                let utf8 = value.utf8
+                let midOffset = max(0, (utf8Count - edge)/2)
+                let midStart = utf8.index(utf8.startIndex, offsetBy: midOffset)
+                head = Array(utf8.prefix(edge))
+                mid = Array(utf8[midStart...].prefix(edge))
+                tail = Array(utf8.suffix(edge))
+            }
+        }
+    }
+
+    private struct Entry {
+        let id: Int
+        let fingerprint: Fingerprint
+        let retainedValue: String
+        let bufferIdentity: BufferIdentity?
+        var length: CachedTextLength
+        var resumeCount: Int
+        var resumeUTF8Offset: Int
+        var lastAccessTick: UInt64
+    }
+
+    private struct AliasRecord {
+        let entryId: Int
+        let retainedValue: String
+        var lastAccessTick: UInt64
+    }
+
+    private let lock = NSLock()
+    private let maxCachedEntries: Int
+    private let maxTotalMatchedValues: Int
+    private var nextEntryId: Int = 1
+    private var accessTick: UInt64 = 0
+    private var entriesById: [Int: Entry] = [:]
+    private var entryIdsByFingerprint: [Fingerprint: [Int]] = [:]
+    private var entryIdByBuffer: [BufferIdentity: Int] = [:]
+    private var aliasesByBuffer: [BufferIdentity: AliasRecord] = [:]
+    private var _scanBytesUsed: Int = 0
+    private var _fullEqualityComparisonCount: Int = 0
+
+    var scanBytesUsed: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _scanBytesUsed
+    }
+
+    var fullEqualityComparisonCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return _fullEqualityComparisonCount
+    }
+
+    init(
+        maxCachedEntries: Int = PlaceholderTextLengthCache.maxCachedEntries,
+        maxTotalMatchedValues: Int = PlaceholderTextLengthCache.maxTotalMatchedValues
+    ) {
+        self.maxCachedEntries = max(0, maxCachedEntries)
+        self.maxTotalMatchedValues = max(0, maxTotalMatchedValues)
+    }
+
+    func compareOversizedTextLength(
+        of rawValue: String,
+        utf8Count: Int,
+        against expectedInt: Int
+    ) -> (comparison: ComparisonResult, cached: CachedTextLength?)? {
+        guard utf8Count <= SelectDecodeLimits.maxImageDataURILength else {
+            return nil
+        }
+        if expectedInt <= 0 {
+            return (.orderedDescending, .atLeast(1))
+        }
+        if utf8Count < expectedInt {
+            return (.orderedAscending, nil)
+        }
+
+        let bufferId = Self.bufferIdentity(of: rawValue, utf8Count: utf8Count)
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        var resumeCount = 0
+        var resumeUTF8Offset = 0
+        var matchedEntryId: Int?
+        var computedFingerprint: Fingerprint?
+
+        if let bufferId, let entryId = entryIdByBuffer[bufferId] {
+            matchedEntryId = entryId
+        } else if let bufferId, var alias = aliasesByBuffer[bufferId] {
+            alias.lastAccessTick = nextTickLocked()
+            aliasesByBuffer[bufferId] = alias
+            matchedEntryId = alias.entryId
+        } else {
+            let fingerprint = Fingerprint(rawValue, utf8Count: utf8Count)
+            computedFingerprint = fingerprint
+            var remainingEqualityBytes = expectedInt <= Self.maxEqualityBytesPerLookup/4
+                ? expectedInt * 4
+                : Self.maxEqualityBytesPerLookup
+            if remainingEqualityBytes >= utf8Count, let bucket = entryIdsByFingerprint[fingerprint] {
+                for entryId in bucket {
+                    guard remainingEqualityBytes >= utf8Count else { break }
+                    guard let entry = entriesById[entryId] else { continue }
+                    remainingEqualityBytes -= utf8Count
+                    _fullEqualityComparisonCount += 1
+                    if entry.retainedValue.utf8.elementsEqual(rawValue.utf8) {
+                        matchedEntryId = entryId
+                        if let bufferId {
+                            recordAliasLocked(bufferId: bufferId, entryId: entryId, value: rawValue)
+                        }
+                        break
+                    }
+                }
+            }
+        }
+
+        if let entryId = matchedEntryId, var existing = entriesById[entryId] {
+            existing.lastAccessTick = nextTickLocked()
+            entriesById[entryId] = existing
+            switch existing.length {
+            case .unavailable:
+                return nil
+            case .exact(let length):
+                return (Self.compare(length, expectedInt), .exact(length))
+            case .atLeast(let lowerBound) where expectedInt < lowerBound:
+                return (.orderedDescending, existing.length)
+            case .atLeast:
+                resumeCount = existing.resumeCount
+                resumeUTF8Offset = existing.resumeUTF8Offset
+            }
+        }
+
+        var count = resumeCount
+        var bytesScanned = 0
+        var index = rawValue.utf8.index(rawValue.startIndex, offsetBy: resumeUTF8Offset)
+
+        while index < rawValue.endIndex {
+            if count == expectedInt {
+                let bound = CachedTextLength.atLeast(expectedInt + 1)
+                let offset = resumeUTF8Offset + bytesScanned
+                recordLocked(
+                    bytesScanned: bytesScanned,
+                    existingEntryId: matchedEntryId,
+                    fingerprint: computedFingerprint,
+                    bufferId: bufferId,
+                    value: rawValue,
+                    length: bound,
+                    resumeCount: count,
+                    resumeUTF8Offset: offset
+                )
+                return (.orderedDescending, bound)
+            }
+            let stepStart = index
+            index = rawValue.index(after: index)
+            bytesScanned += rawValue.utf8.distance(from: stepStart, to: index)
+            count += 1
+        }
+
+        let exact = CachedTextLength.exact(count)
+        recordLocked(
+            bytesScanned: bytesScanned,
+            existingEntryId: matchedEntryId,
+            fingerprint: computedFingerprint,
+            bufferId: bufferId,
+            value: rawValue,
+            length: exact,
+            resumeCount: count,
+            resumeUTF8Offset: utf8Count
+        )
+        return (Self.compare(count, expectedInt), exact)
+    }
+
+    static func merge(_ existing: CachedTextLength, _ updated: CachedTextLength) -> CachedTextLength {
+        switch (existing, updated) {
+        case (.exact, _):
+            return existing
+        case (_, .exact):
+            return updated
+        case (.atLeast(let oldBound), .atLeast(let newBound)):
+            return .atLeast(max(oldBound, newBound))
+        case (.unavailable, _):
+            return existing
+        case (_, .unavailable):
+            return updated
+        }
+    }
+
+    private func nextTickLocked() -> UInt64 {
+        accessTick &+= 1
+        return accessTick
+    }
+
+    private func recordLocked(
+        bytesScanned: Int,
+        existingEntryId: Int?,
+        fingerprint: Fingerprint?,
+        bufferId: BufferIdentity?,
+        value: String,
+        length: CachedTextLength,
+        resumeCount: Int,
+        resumeUTF8Offset: Int
+    ) {
+        if bytesScanned > 0 {
+            _scanBytesUsed += bytesScanned
+        }
+        if let entryId = existingEntryId, var entry = entriesById[entryId] {
+            entry.length = Self.merge(entry.length, length)
+            if resumeUTF8Offset > entry.resumeUTF8Offset {
+                entry.resumeUTF8Offset = resumeUTF8Offset
+                entry.resumeCount = resumeCount
+            }
+            entry.lastAccessTick = nextTickLocked()
+            entriesById[entryId] = entry
+            return
+        }
+        guard maxCachedEntries > 0 else { return }
+        if entriesById.count >= maxCachedEntries {
+            evictLeastRecentlyUsedEntryLocked()
+        }
+        let resolvedFingerprint = fingerprint ?? Fingerprint(value, utf8Count: value.utf8.count)
+        let entryId = nextEntryId
+        nextEntryId += 1
+        let entry = Entry(
+            id: entryId,
+            fingerprint: resolvedFingerprint,
+            retainedValue: value,
+            bufferIdentity: bufferId,
+            length: length,
+            resumeCount: resumeCount,
+            resumeUTF8Offset: resumeUTF8Offset,
+            lastAccessTick: nextTickLocked()
+        )
+        entriesById[entryId] = entry
+        entryIdsByFingerprint[resolvedFingerprint, default: []].append(entryId)
+        if let bufferId {
+            entryIdByBuffer[bufferId] = entryId
+        }
+    }
+
+    private func recordAliasLocked(bufferId: BufferIdentity, entryId: Int, value: String) {
+        guard maxTotalMatchedValues > 0 else { return }
+        if aliasesByBuffer[bufferId] == nil,
+           aliasesByBuffer.count >= maxTotalMatchedValues,
+           let victimKey = aliasesByBuffer.min(by: { $0.value.lastAccessTick < $1.value.lastAccessTick })?.key {
+            aliasesByBuffer.removeValue(forKey: victimKey)
+        }
+        aliasesByBuffer[bufferId] = AliasRecord(
+            entryId: entryId,
+            retainedValue: value,
+            lastAccessTick: nextTickLocked()
+        )
+    }
+
+    private func evictLeastRecentlyUsedEntryLocked() {
+        guard let victim = entriesById.values.min(by: { $0.lastAccessTick < $1.lastAccessTick }) else {
+            return
+        }
+        entriesById.removeValue(forKey: victim.id)
+        if let victimBufferId = victim.bufferIdentity {
+            entryIdByBuffer.removeValue(forKey: victimBufferId)
+        }
+        if var bucket = entryIdsByFingerprint[victim.fingerprint] {
+            bucket.removeAll { $0 == victim.id }
+            if bucket.isEmpty {
+                entryIdsByFingerprint.removeValue(forKey: victim.fingerprint)
+            } else {
+                entryIdsByFingerprint[victim.fingerprint] = bucket
+            }
+        }
+        aliasesByBuffer = aliasesByBuffer.filter { $0.value.entryId != victim.id }
+    }
+
+    private static func bufferIdentity(of value: String, utf8Count: Int) -> BufferIdentity? {
+        value.utf8.withContiguousStorageIfAvailable { buffer -> BufferIdentity? in
+            guard let baseAddress = buffer.baseAddress else { return nil }
+            return BufferIdentity(address: UInt(bitPattern: baseAddress), utf8Count: utf8Count)
+        } ?? nil
+    }
+
+    private static func compare(_ lhs: Int, _ rhs: Int) -> ComparisonResult {
+        if lhs < rhs { return .orderedAscending }
+        if lhs > rhs { return .orderedDescending }
+        return .orderedSame
+    }
 }
 
 @available(iOS 13.0, *)
@@ -433,6 +757,7 @@ extension PredicateHandling {
         }
 
         let resolver = placeholderResolver
+        let textLengthCache = layoutState?.placeholderTextLengthCache ?? PlaceholderTextLengthCache()
         var resolvedStrings: [String: String?] = [:]
         var resolvedStringBytes = 0
         var resolvedLengths: [String: CachedTextLength] = [:]
@@ -469,20 +794,21 @@ extension PredicateHandling {
                 }
             }
 
+            let rawValue: String
             if let cachedString = resolvedStrings[key] {
-                guard let rawValue = cachedString else {
+                guard let value = cachedString else {
                     resolvedLengths[key] = .unavailable
                     return nil
                 }
-                let length = rawValue.count
-                resolvedLengths[key] = .exact(length)
-                return compare(length, expectedInt)
+                rawValue = value
+            } else {
+                guard let value = resolver.resolveString(placeholder: key, context: context) else {
+                    resolvedLengths[key] = .unavailable
+                    return nil
+                }
+                rawValue = value
             }
 
-            guard let rawValue = resolver.resolveString(placeholder: key, context: context) else {
-                resolvedLengths[key] = .unavailable
-                return nil
-            }
             let utf8Count = rawValue.utf8.count
             guard utf8Count <= SelectDecodeLimits.maxImageDataURILength else {
                 resolvedLengths[key] = .unavailable
@@ -493,25 +819,22 @@ extension PredicateHandling {
                 resolvedLengths[key] = .exact(length)
                 return compare(length, expectedInt)
             }
-            if expectedInt <= 0 {
-                resolvedLengths[key] = .atLeast(1)
-                return .orderedDescending
+
+            guard let result = textLengthCache.compareOversizedTextLength(
+                of: rawValue,
+                utf8Count: utf8Count,
+                against: expectedInt
+            ) else {
+                return nil
             }
-            if utf8Count < expectedInt {
-                return .orderedAscending
-            }
-            var count = 0
-            var index = rawValue.startIndex
-            while index < rawValue.endIndex {
-                count += 1
-                if count > expectedInt {
-                    resolvedLengths[key] = .atLeast(expectedInt + 1)
-                    return .orderedDescending
+            if let cached = result.cached {
+                if let existing = resolvedLengths[key] {
+                    resolvedLengths[key] = PlaceholderTextLengthCache.merge(existing, cached)
+                } else {
+                    resolvedLengths[key] = cached
                 }
-                index = rawValue.index(after: index)
             }
-            resolvedLengths[key] = .exact(count)
-            return compare(count, expectedInt)
+            return result.comparison
         }
 
         func resolveDecimal(_ key: String) -> Decimal? {

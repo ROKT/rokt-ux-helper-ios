@@ -68,6 +68,7 @@ class LayoutState: LayoutStateRepresenting {
     private let queue = DispatchQueue(label: kSharedDataItemsQueueLabel, attributes: .concurrent)
     let config: RoktUXConfig?
     let validationCoordinator: FormValidationCoordinating
+    let placeholderTextLengthCache: PlaceholderTextLengthCache? = PlaceholderTextLengthCache()
 
     var items: [String: Any] {
         get {

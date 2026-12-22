@@ -12,6 +12,7 @@ protocol LayoutStateRepresenting: Hashable, Equatable, AnyObject {
     var config: RoktUXConfig? { get }
     var initialPluginViewState: RoktPluginViewState? { get }
     var validationCoordinator: FormValidationCoordinating { get }
+    var placeholderTextLengthCache: PlaceholderTextLengthCache? { get }
     func setLayoutType(_ type: RoktUXPlacementLayoutCode)
     func layoutType() -> RoktUXPlacementLayoutCode
     func closeOnComplete() -> Bool
@@ -27,8 +28,10 @@ protocol LayoutStateRepresenting: Hashable, Equatable, AnyObject {
 }
 
 extension LayoutStateRepresenting {
+    var placeholderTextLengthCache: PlaceholderTextLengthCache? { nil }
     func acquireAutoAdvanceSlot(for id: UUID, onAvailable: @escaping () -> Bool) -> Bool { true }
     func releaseAutoAdvanceSlot(for id: UUID) {}
+
     /// Publishes the active catalog item together with the offer slot that chose it, in one write so
     /// no subscriber sees the item paired with a stale publisher.
     func publishActiveCatalogItem(_ catalogItem: CatalogItem, scopeId: String?) {
