@@ -2210,6 +2210,246 @@ final class SelectResponseTests: XCTestCase {
         }
     }
 
+    func test_blank_image_urls_normalize_to_empty_and_precompute_inline_image_units() throws {
+        let blankMax = String(repeating: " ", count: SelectDecodeLimits.maxPlaceholderValueLength)
+        let paddedRemote = String(repeating: " ", count: 1_024) + "https://example.test/hero.png"
+        let prefix = "  data:image/png;base64,"
+        let paddedInline = prefix + String(repeating: "A", count: 16_384 - prefix.count)
+
+        XCTAssertEqual(try SelectDecodeLimits.validateImageURLValue(""), "")
+        XCTAssertEqual(try SelectDecodeLimits.validateImageURLValue("   \n\t "), "")
+        XCTAssertEqual(try SelectDecodeLimits.validateImageURLValue(blankMax), "")
+        XCTAssertEqual(try SelectDecodeLimits.validateImageURLValue(paddedRemote), paddedRemote)
+        XCTAssertEqual(try SelectDecodeLimits.validateImageURLValue(paddedInline), paddedInline)
+
+        let paddedRemoteDecoded = try SelectDecodeLimits.validateImageURLWithUnits(paddedRemote)
+        XCTAssertEqual(paddedRemoteDecoded.url, paddedRemote)
+        XCTAssertEqual(paddedRemoteDecoded.inlineImageUnits, 0)
+        let paddedInlineDecoded = try SelectDecodeLimits.validateImageURLWithUnits(paddedInline)
+        XCTAssertEqual(paddedInlineDecoded.url, paddedInline)
+        XCTAssertEqual(paddedInlineDecoded.inlineImageUnits, 4)
+
+        let zwspInline = "\u{200B}" + paddedInline.trimmingCharacters(in: .whitespacesAndNewlines)
+        let expectedZWSPUnits = "\u{200B}".unicodeScalars.first.map(
+            CharacterSet.whitespacesAndNewlines.contains
+        ) == true ? 5 : 0
+        XCTAssertEqual(SelectSchemaParsing.inlineImageUnits(for: zwspInline), expectedZWSPUnits)
+
+        let decoded = try decodePlacements([
+            try placement("blank-images", slots: [["offer": [
+                "creative": [
+                    "images": [
+                        "blank": ["light": blankMax, "dark": " \t\n "],
+                        "empty": ["light": "", "dark": paddedRemote],
+                        "inline": ["light": paddedInline, "dark": paddedInline]
+                    ]
+                ],
+                "catalog_items": [[
+                    "images": [
+                        "blank": ["light": blankMax, "dark": blankMax],
+                        "inline": ["light": paddedInline, "dark": paddedRemote]
+                    ]
+                ]]
+            ]]])
+        ])
+        XCTAssertTrue(decoded.rejectedPlacements.isEmpty)
+        let offer = try XCTUnwrap(decoded.plugins?.first?.plugin?.config?.slots.first?.offer)
+        let creativeBlank = try XCTUnwrap(offer.creative?.images?["blank"])
+        XCTAssertEqual(creativeBlank.light, "")
+        XCTAssertEqual(creativeBlank.dark, "")
+        XCTAssertEqual(creativeBlank.inlineImageUnits, 0)
+
+        let creativeEmpty = try XCTUnwrap(offer.creative?.images?["empty"])
+        XCTAssertEqual(creativeEmpty.light, "")
+        XCTAssertEqual(creativeEmpty.dark, paddedRemote)
+        XCTAssertEqual(creativeEmpty.inlineImageUnits, 0)
+
+        let creativeInline = try XCTUnwrap(offer.creative?.images?["inline"])
+        XCTAssertEqual(creativeInline.light, paddedInline)
+        XCTAssertEqual(creativeInline.inlineImageUnits, 4)
+
+        let catalogBlank = try XCTUnwrap(offer.catalogItems?.first?.images?["blank"])
+        XCTAssertEqual(catalogBlank.light, "")
+        XCTAssertEqual(catalogBlank.dark, "")
+        XCTAssertEqual(catalogBlank.inlineImageUnits, 0)
+
+        let catalogInline = try XCTUnwrap(offer.catalogItems?.first?.images?["inline"])
+        XCTAssertEqual(catalogInline.inlineImageUnits, 4)
+    }
+
+    func test_repeated_gallery_and_data_image_nodes_use_precomputed_and_cached_inline_units() throws {
+        let blankMax = String(repeating: " ", count: SelectDecodeLimits.maxPlaceholderValueLength)
+        let paddedRemote = String(repeating: " ", count: SelectDecodeLimits.maxPlaceholderValueLength - 32)
+            + "https://example.test/a.png"
+        let gallery: [String: Any] = ["type": "CatalogImageGallery", "node": [String: Any]()]
+        let dataImage: [String: Any] = ["type": "DataImage", "node": ["imageKey": "img1"]]
+        let catalogItems: [[String: Any]] = (0..<64).map { _ in
+            ["images": ["img1": ["light": blankMax, "dark": paddedRemote]]]
+        }
+        let repeatedGalleries: [String: Any] = [
+            "type": "Column",
+            "node": ["children": Array(repeating: gallery, count: 100)]
+        ]
+        let largeCatalogOffer: [String: Any] = ["creative": [String: Any](), "catalog_items": catalogItems]
+
+        func decodeVariant(
+            _ layout: [String: Any],
+            offerJSON: [String: Any]
+        ) throws -> SelectSchemaParsing.DecodedSlotLayout {
+            let offer = try decoder.decode(SelectOffer.self, from: JSONSerialization.data(withJSONObject: offerJSON))
+            let schemaData = try JSONSerialization.data(withJSONObject: layout)
+            let schemaString = try XCTUnwrap(String(bytes: schemaData, encoding: .utf8))
+            var budget = SelectDecodeLimits.SchemaByteBudget(
+                perSchemaLimit: SelectDecodeLimits.maxSingleLayoutSchemaBytes,
+                placementLimit: SelectDecodeLimits.maxLayoutSchemaBytes
+            )
+            return try XCTUnwrap(
+                SelectSchemaParsing.decodeLayoutVariantSchema(
+                    schemaString,
+                    offer: offer,
+                    limit: SelectDecodeLimits.maxExpandedLayoutCost,
+                    budget: &budget
+                )
+            )
+        }
+
+        // Standalone creative galleries scan only the first catalog item once across all 100 galleries.
+        let standaloneGalleries = try decodeVariant(repeatedGalleries, offerJSON: largeCatalogOffer)
+        XCTAssertEqual(standaloneGalleries.cost, 201)
+        XCTAssertEqual(standaloneGalleries.galleryContentItemsScanned, 1)
+
+        // Collection galleries scan each of the 64 catalog items once across all 100 galleries.
+        let combinedGalleries = try decodeVariant(
+            catalog("CatalogCombinedCollection", template: repeatedGalleries),
+            offerJSON: largeCatalogOffer
+        )
+        // 1 CatalogCombinedCollection + 1 Column + 100 * (1 gallery + 1 catalog image) = 202.
+        XCTAssertEqual(combinedGalleries.cost, 202)
+        XCTAssertEqual(combinedGalleries.galleryContentItemsScanned, 64)
+
+        // Standalone and collection galleries in one layout share the first-item cache in both orders.
+        // Give item 0 (7 units) and the last item (8 units) different nonzero costs so saving the
+        // collection maximum as the first item's cached cost fails the reverse-order assertion.
+        let prefix = "data:image/png;base64,"
+        let inlineURI = prefix + String(repeating: "A", count: 16_384 - prefix.count)
+        let darkInlineURI = prefix + String(repeating: "B", count: 16_384 - prefix.count)
+        let longAlt = String(repeating: "a", count: 1_024)
+        var mixedCatalogItems = catalogItems
+        mixedCatalogItems[0] = ["images": ["img1": ["light": inlineURI, "alt": longAlt]]]
+        mixedCatalogItems[mixedCatalogItems.count - 1] = [
+            "images": ["img1": ["light": inlineURI, "dark": darkInlineURI]]
+        ]
+        let mixedCatalogOffer: [String: Any] = ["creative": [String: Any](), "catalog_items": mixedCatalogItems]
+        let singleGalleryColumn: [String: Any] = ["type": "Column", "node": ["children": [gallery]]]
+        let collectionGallery = catalog("CatalogCombinedCollection", template: singleGalleryColumn)
+        let standaloneThenCollection = try decodeVariant(
+            ["type": "Column", "node": ["children": [gallery, collectionGallery]]],
+            offerJSON: mixedCatalogOffer
+        )
+        // 7 nodes + 7 content (standalone item 0) + 8 content (combined max(7, 8)) = 22.
+        XCTAssertEqual(standaloneThenCollection.cost, 22)
+        XCTAssertEqual(standaloneThenCollection.galleryContentItemsScanned, 64)
+
+        let collectionThenStandalone = try decodeVariant(
+            ["type": "Column", "node": ["children": [collectionGallery, gallery]]],
+            offerJSON: mixedCatalogOffer
+        )
+        XCTAssertEqual(collectionThenStandalone.cost, 22)
+        XCTAssertEqual(collectionThenStandalone.galleryContentItemsScanned, 64)
+
+        let repeatedDataImages: [String: Any] = [
+            "type": "Column",
+            "node": ["children": Array(repeating: dataImage, count: 20)]
+        ]
+        var dataImageSlot = try layoutVariantSlot(catalog("CatalogCombinedCollection", template: repeatedDataImages))
+        dataImageSlot["offer"] = largeCatalogOffer
+        let decodedDataImages = try decoder.decode(
+            SelectSlot.self,
+            from: JSONSerialization.data(withJSONObject: dataImageSlot)
+        )
+        // 1 CatalogCombinedCollection + 1 Column + 20 DataImage nodes = 22.
+        XCTAssertEqual(decodedDataImages.layoutVariant?.layoutVariantCost, 22)
+
+        // Cached gallery content units preserve exact inline-image and alt-text charges across collections.
+        let richOffer: [String: Any] = [
+            "creative": [String: Any](),
+            "catalog_items": [
+                ["images": ["img1": ["light": inlineURI, "alt": longAlt]]],
+                ["images": ["img1": ["light": inlineURI, "dark": darkInlineURI]]]
+            ]
+        ]
+        let twoGalleries: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [gallery, gallery]]
+        ]
+
+        // Item 0: 3 alt units + 4 inline units = 7; Item 1: 0 alt units + 8 inline units = 8.
+        // Creative uses item 0: 1 Column + 2 * (1 gallery + 1 image + 7 content) = 19.
+        let creativeRich = try decodeVariant(twoGalleries, offerJSON: richOffer)
+        XCTAssertEqual(creativeRich.cost, 19)
+        XCTAssertEqual(creativeRich.galleryContentItemsScanned, 1)
+
+        // Combined uses max(7, 8) = 8: 1 Collection + 1 Column + 2 * (1 gallery + 1 image + 8 content) = 22.
+        let combinedRich = try decodeVariant(catalog("CatalogCombinedCollection", template: twoGalleries), offerJSON: richOffer)
+        XCTAssertEqual(combinedRich.cost, 22)
+        XCTAssertEqual(combinedRich.galleryContentItemsScanned, 2)
+
+        // Stacked uses per-item sum (7 + 8 = 15): 1 Collection + 2 items * (1 Column + 2 galleries + 2 images) + 2 * 15 = 41.
+        let stackedRich = try decodeVariant(catalog("CatalogStackedCollection", template: twoGalleries), offerJSON: richOffer)
+        XCTAssertEqual(stackedRich.cost, 41)
+        XCTAssertEqual(stackedRich.galleryContentItemsScanned, 2)
+
+        // Visible and statically false `When` galleries in the same layout keep separate caches
+        // so inline-image units are charged only for rendering galleries and alt-text units for both.
+        let staticallyFalsePredicate: [String: Any] = [
+            "type": "StaticBoolean",
+            "predicate": ["condition": "is-true", "value": false]
+        ]
+        let hiddenTwoGalleries: [String: Any] = [
+            "type": "When",
+            "node": ["predicates": [staticallyFalsePredicate], "children": [gallery, gallery]]
+        ]
+        let mixedRenderGalleries: [String: Any] = [
+            "type": "Column",
+            "node": ["children": [gallery, gallery, hiddenTwoGalleries]]
+        ]
+
+        // Creative: 10 nodes + 2 * 7 (visible) + 2 * 3 (alt-only) = 30; 1 visible + 1 alt-only item scan.
+        let mixedCreative = try decodeVariant(mixedRenderGalleries, offerJSON: richOffer)
+        XCTAssertEqual(mixedCreative.cost, 30)
+        XCTAssertEqual(mixedCreative.galleryContentItemsScanned, 2)
+
+        // Combined: 11 nodes + 2 * max(7, 8) + 2 * max(3, 0) = 33; 2 visible + 2 alt-only item scans.
+        let mixedCombined = try decodeVariant(
+            catalog("CatalogCombinedCollection", template: mixedRenderGalleries),
+            offerJSON: richOffer
+        )
+        XCTAssertEqual(mixedCombined.cost, 33)
+        XCTAssertEqual(mixedCombined.galleryContentItemsScanned, 4)
+
+        // Stacked: 21 nodes + 2 * (7 + 8) + 2 * (3 + 0) = 57; 2 visible + 2 alt-only item scans.
+        let mixedStacked = try decodeVariant(
+            catalog("CatalogStackedCollection", template: mixedRenderGalleries),
+            offerJSON: richOffer
+        )
+        XCTAssertEqual(mixedStacked.cost, 57)
+        XCTAssertEqual(mixedStacked.galleryContentItemsScanned, 4)
+
+        // Reverse order (hidden before visible) also keeps both caches isolated: 6 nodes + 3 + 7 = 16.
+        let hiddenThenVisible: [String: Any] = [
+            "type": "Column",
+            "node": [
+                "children": [
+                    ["type": "When", "node": ["predicates": [staticallyFalsePredicate], "children": [gallery]]],
+                    gallery
+                ]
+            ]
+        ]
+        let reverseMixed = try decodeVariant(hiddenThenVisible, offerJSON: richOffer)
+        XCTAssertEqual(reverseMixed.cost, 16)
+        XCTAssertEqual(reverseMixed.galleryContentItemsScanned, 2)
+    }
+
     func test_data_image_charges_catalog_alt_text_across_collections() throws {
         let longAlt = String(repeating: "c", count: 1_024)
         let dataImage: [String: Any] = ["type": "DataImage", "node": ["imageKey": "thumb"]]

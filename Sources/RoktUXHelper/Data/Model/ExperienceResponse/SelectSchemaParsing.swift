@@ -29,6 +29,7 @@ enum SelectSchemaParsing {
         let fallbackDropdowns: [FallbackDropdownText]
         let canSetFallbackDropdownOffer: Bool
         let expansion: LayoutExpansion
+        let galleryContentItemsScanned: Int
     }
 
     struct DropdownOfferCost {
@@ -135,17 +136,34 @@ enum SelectSchemaParsing {
         max(bytes - 1, 0)/textUnitSize
     }
 
-    fileprivate static func inlineImageUnits(for urlString: String?) -> Int {
+    static func inlineImageUnits(forDataImageByteCount bytes: Int) -> Int {
+        1 + max(bytes - 1, 0)/inlineImageUnitSize
+    }
+
+    static func inlineImageUnits(for urlString: String, firstNonWhitespace start: String.Index) -> Int {
+        guard SelectDecodeLimits.asciiCaseInsensitivePrefixEnd(
+            in: urlString[start...].utf8,
+            matching: SelectDecodeLimits.dataImagePrefixUTF8
+        ) != nil
+        else { return 0 }
+        return inlineImageUnits(forDataImageByteCount: urlString.utf8.count)
+    }
+
+    static func inlineImageUnits(for urlString: String?) -> Int {
         let whitespace = CharacterSet.whitespacesAndNewlines
         guard let urlString,
-              let start = urlString.unicodeScalars.firstIndex(where: { !whitespace.contains($0) }),
-              SelectDecodeLimits.asciiCaseInsensitivePrefixEnd(
-                  in: urlString[start...].utf8,
-                  matching: SelectDecodeLimits.dataImagePrefixUTF8
-              ) != nil
+              let start = urlString.unicodeScalars.firstIndex(where: { !whitespace.contains($0) })
         else { return 0 }
-        let bytes = urlString.utf8.count
-        return 1 + max(bytes - 1, 0)/inlineImageUnitSize
+        return inlineImageUnits(for: urlString, firstNonWhitespace: start)
+    }
+
+    static func inlineImageUnits(light: String?, dark: String?) -> Int {
+        let lightUnits = inlineImageUnits(for: light)
+        if let light, let dark, light == dark {
+            return lightUnits
+        }
+        let darkUnits = inlineImageUnits(for: dark)
+        return SelectDecodeLimits.expandedCost(lightUnits, units: darkUnits)
     }
 
     /// Decodes and validates an outer layout before decoding slot variants so callers know
@@ -253,7 +271,8 @@ enum SelectSchemaParsing {
             dropdownOptionWork: counter.dropdownOptionWork,
             fallbackDropdowns: counter.fallbackDropdowns,
             canSetFallbackDropdownOffer: counter.canSetFallbackDropdownOffer,
-            expansion: counter.expansion
+            expansion: counter.expansion,
+            galleryContentItemsScanned: counter.galleryContentItemsScanned
         )
     }
 
@@ -1539,10 +1558,19 @@ private struct LayoutNodeCounter {
     private lazy var catalogItemsWithImagesCount = catalogItems.reduce(0) { total, item in
         total + (item.images?.isEmpty == false ? 1 : 0)
     }
+    private struct GalleryContentUnits {
+        let maxItem: Int
+        let total: Int
+    }
+
     private lazy var maxCatalogImages = catalogItems.lazy.map { $0.images?.count ?? 0 }.max() ?? 0
     private lazy var totalCatalogImages = catalogItems.reduce(0) { total, item in
         SelectDecodeLimits.expandedCost(total, units: item.images?.count ?? 0)
     }
+    private var cachedFirstGalleryContentUnitsWithInlineImages: Int?
+    private var cachedFirstGalleryContentUnitsAltOnly: Int?
+    private var cachedCollectionGalleryContentUnitsWithInlineImages: GalleryContentUnits?
+    private var cachedCollectionGalleryContentUnitsAltOnly: GalleryContentUnits?
     private let creativeImages: [String: SelectImage]?
     private lazy var hasOversizedCreativeImageKey = creativeImages?.keys.contains {
         !$0.utf8.dropFirst(SelectDecodeLimits.maxImageKeyLength).isEmpty
@@ -1574,6 +1602,7 @@ private struct LayoutNodeCounter {
     private var expandedContentCost = 0
     private(set) var dropdownOptionWork = 0
     private(set) var imageKeyLookupWork = 0
+    private(set) var galleryContentItemsScanned = 0
     /// Work deferred until the placement knows which offers may supply visible choices.
     private(set) var fallbackDropdowns: [SelectSchemaParsing.FallbackDropdownText] = []
     private var progressIndicators: [ProgressIndicatorEntry] = []
@@ -1678,17 +1707,11 @@ private struct LayoutNodeCounter {
     }
 
     private static func inlineImageUnits(light: String?, dark: String?) -> Int {
-        let lightUnits = SelectSchemaParsing.inlineImageUnits(for: light)
-        if let light, let dark, light == dark {
-            return lightUnits
-        }
-        let darkUnits = SelectSchemaParsing.inlineImageUnits(for: dark)
-        return SelectDecodeLimits.expandedCost(lightUnits, units: darkUnits)
+        SelectSchemaParsing.inlineImageUnits(light: light, dark: dark)
     }
 
     private static func inlineImageUnits(for image: SelectImage?) -> Int {
-        guard let image else { return 0 }
-        return inlineImageUnits(light: image.light, dark: image.dark)
+        image?.inlineImageUnits ?? 0
     }
 
     private mutating func chargeInlineImage(light: String?, dark: String?) {
@@ -1699,7 +1722,10 @@ private struct LayoutNodeCounter {
     }
 
     private mutating func chargeInlineImage(_ image: SelectImage?) {
-        chargeInlineImage(light: image?.light, dark: image?.dark)
+        guard weight.renders, weight.text > 0 else { return }
+        let units = Self.inlineImageUnits(for: image)
+        guard units > 0 else { return }
+        expandedContentCost = SelectDecodeLimits.expandedCost(expandedContentCost, units: units, weight: weight.text)
     }
 
     private mutating func chargeStaticImage<Predicates: Decodable>(_ image: StaticImageModel<Predicates>) {
@@ -1823,37 +1849,96 @@ private struct LayoutNodeCounter {
         }
     }
 
+    private mutating func galleryItemContentUnits(
+        _ item: SelectCatalogItem,
+        includeInlineImages: Bool
+    ) -> Int {
+        galleryContentItemsScanned += 1
+        guard let images = item.images else { return 0 }
+        return images.values.reduce(0) { sum, image in
+            let altUnits = SelectSchemaParsing.textUnits(bytes: image.alt?.utf8.count ?? 0)
+            let imageUnits = includeInlineImages ? image.inlineImageUnits : 0
+            let combined = SelectDecodeLimits.expandedCost(altUnits, units: imageUnits)
+            return SelectDecodeLimits.expandedCost(sum, units: combined)
+        }
+    }
+
+    private mutating func firstGalleryContentUnits(includeInlineImages: Bool) -> Int {
+        if includeInlineImages, let cached = cachedFirstGalleryContentUnitsWithInlineImages {
+            return cached
+        }
+        if !includeInlineImages, let cached = cachedFirstGalleryContentUnitsAltOnly {
+            return cached
+        }
+        let units = catalogItems.first.map {
+            galleryItemContentUnits($0, includeInlineImages: includeInlineImages)
+        } ?? 0
+        if includeInlineImages {
+            cachedFirstGalleryContentUnitsWithInlineImages = units
+        } else {
+            cachedFirstGalleryContentUnitsAltOnly = units
+        }
+        return units
+    }
+
+    private mutating func collectionGalleryContentUnits(includeInlineImages: Bool) -> GalleryContentUnits {
+        if includeInlineImages, let cached = cachedCollectionGalleryContentUnitsWithInlineImages {
+            return cached
+        }
+        if !includeInlineImages, let cached = cachedCollectionGalleryContentUnitsAltOnly {
+            return cached
+        }
+        var maxItem = 0
+        var total = 0
+        let cachedFirst = includeInlineImages
+            ? cachedFirstGalleryContentUnitsWithInlineImages
+            : cachedFirstGalleryContentUnitsAltOnly
+        for (index, item) in catalogItems.enumerated() {
+            let units: Int
+            if index == 0, let cachedFirst {
+                units = cachedFirst
+            } else {
+                units = galleryItemContentUnits(item, includeInlineImages: includeInlineImages)
+                if index == 0 {
+                    if includeInlineImages {
+                        cachedFirstGalleryContentUnitsWithInlineImages = units
+                    } else {
+                        cachedFirstGalleryContentUnitsAltOnly = units
+                    }
+                }
+            }
+            maxItem = max(maxItem, units)
+            total = SelectDecodeLimits.expandedCost(total, units: units)
+        }
+        let result = GalleryContentUnits(maxItem: maxItem, total: total)
+        if includeInlineImages {
+            cachedCollectionGalleryContentUnitsWithInlineImages = result
+        } else {
+            cachedCollectionGalleryContentUnitsAltOnly = result
+        }
+        return result
+    }
+
     private mutating func chargeCatalogImageGalleryContent() {
         guard weight.text > 0 else { return }
-        let chargesInlineImages = weight.renders
-        func itemUnits(_ item: SelectCatalogItem) -> Int {
-            guard let images = item.images else { return 0 }
-            return images.values.reduce(0) { total, image in
-                let altUnits = SelectSchemaParsing.textUnits(bytes: image.alt?.utf8.count ?? 0)
-                let imageUnits = chargesInlineImages ? Self.inlineImageUnits(for: image) : 0
-                let combined = SelectDecodeLimits.expandedCost(altUnits, units: imageUnits)
-                return SelectDecodeLimits.expandedCost(total, units: combined)
-            }
-        }
         switch weight.imageSource {
         case .creative:
-            guard let first = catalogItems.first else { return }
+            guard !catalogItems.isEmpty else { return }
+            let units = firstGalleryContentUnits(includeInlineImages: weight.renders)
             expandedContentCost = SelectDecodeLimits.expandedCost(
-                expandedContentCost, units: itemUnits(first), weight: weight.text
+                expandedContentCost, units: units, weight: weight.text
             )
         case .catalogCombined:
-            let maxUnits = catalogItems.lazy.map(itemUnits).max() ?? 0
+            let contentUnits = collectionGalleryContentUnits(includeInlineImages: weight.renders)
             expandedContentCost = SelectDecodeLimits.expandedCost(
-                expandedContentCost, units: maxUnits, weight: weight.text
+                expandedContentCost, units: contentUnits.maxItem, weight: weight.text
             )
         case .catalogPerItem:
             guard renderableCatalogItemCount > 0 else { return }
+            let contentUnits = collectionGalleryContentUnits(includeInlineImages: weight.renders)
             let outerWeight = max(weight.text/renderableCatalogItemCount, 1)
-            let units = catalogItems.reduce(0) { total, item in
-                SelectDecodeLimits.expandedCost(total, units: itemUnits(item))
-            }
             expandedContentCost = SelectDecodeLimits.expandedCost(
-                expandedContentCost, units: units, weight: outerWeight
+                expandedContentCost, units: contentUnits.total, weight: outerWeight
             )
         }
     }

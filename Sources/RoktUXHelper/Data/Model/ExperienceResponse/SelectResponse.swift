@@ -625,10 +625,21 @@ enum SelectDecodeLimits {
     }
 
     static func validateImageURLValue(_ value: String?) throws -> String? {
-        guard let value else { return nil }
+        try validateImageURLWithUnits(value).url
+    }
+
+    static func validateImageURLWithUnits(_ value: String?) throws -> (url: String?, inlineImageUnits: Int) {
+        guard let value else { return (nil, 0) }
         let byteCount = value.utf8.count
         if byteCount <= maxPlaceholderValueLength {
-            return value
+            if value.isEmpty {
+                return ("", 0)
+            }
+            let whitespace = CharacterSet.whitespacesAndNewlines
+            guard let start = value.unicodeScalars.firstIndex(where: { !whitespace.contains($0) }) else {
+                return ("", 0)
+            }
+            return (value, SelectSchemaParsing.inlineImageUnits(for: value, firstNonWhitespace: start))
         }
         guard let start = boundedFirstNonWhitespaceIndex(in: value, maxBytes: maxPlaceholderValueLength) else {
             throw Exceeded.placeholderValue
@@ -645,11 +656,14 @@ enum SelectDecodeLimits {
         guard byteCount <= maxImageDataURILength,
               let end = value.unicodeScalars.lastIndex(where: { !$0.properties.isWhitespace })
         else {
-            return nil
+            return (nil, 0)
         }
         let endExclusive = value.unicodeScalars.index(after: end)
         let trimmed = value[start..<endExclusive]
-        return isValidInLimitImageDataURI(trimmed, afterPrefix: prefixEnd) ? value : nil
+        guard isValidInLimitImageDataURI(trimmed, afterPrefix: prefixEnd) else {
+            return (nil, 0)
+        }
+        return (value, SelectSchemaParsing.inlineImageUnits(forDataImageByteCount: byteCount))
     }
 
     private static func boundedFirstNonWhitespaceIndex(in value: String, maxBytes: Int) -> String.Index? {
@@ -709,8 +723,8 @@ extension KeyedDecodingContainer {
         try SelectDecodeLimits.validatePlaceholderValues(try decodeIfPresent([String: String].self, forKey: key))
     }
 
-    func decodeBoundedImageURLIfPresent(forKey key: Key) throws -> String? {
-        try SelectDecodeLimits.validateImageURLValue(try decodeIfPresent(String.self, forKey: key))
+    func decodeBoundedImageURLWithUnitsIfPresent(forKey key: Key) throws -> (url: String?, inlineImageUnits: Int) {
+        try SelectDecodeLimits.validateImageURLWithUnits(try decodeIfPresent(String.self, forKey: key))
     }
 }
 
@@ -1086,6 +1100,7 @@ struct SelectImage: Decodable, Equatable {
     let dark: String?
     let alt: String?
     let title: String?
+    let inlineImageUnits: Int
 
     enum CodingKeys: String, CodingKey {
         case light, dark, alt, title
@@ -1093,10 +1108,20 @@ struct SelectImage: Decodable, Equatable {
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
-        light = try container.decodeBoundedImageURLIfPresent(forKey: .light)
-        dark = try container.decodeBoundedImageURLIfPresent(forKey: .dark)
+        let decodedLight = try container.decodeBoundedImageURLWithUnitsIfPresent(forKey: .light)
+        let decodedDark = try container.decodeBoundedImageURLWithUnitsIfPresent(forKey: .dark)
+        light = decodedLight.url
+        dark = decodedDark.url
         alt = try container.decodeBoundedPlaceholderIfPresent(forKey: .alt)
         title = try container.decodeBoundedPlaceholderIfPresent(forKey: .title)
+        if let light, let dark, decodedLight.inlineImageUnits > 0, light == dark {
+            inlineImageUnits = decodedLight.inlineImageUnits
+        } else {
+            inlineImageUnits = SelectDecodeLimits.expandedCost(
+                decodedLight.inlineImageUnits,
+                units: decodedDark.inlineImageUnits
+            )
+        }
     }
 }
 
