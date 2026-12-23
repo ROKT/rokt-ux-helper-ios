@@ -161,22 +161,37 @@ final class TestCarouselDistributionComponent: XCTestCase {
     // this large doesn't just shrink the "peek" -- it consumes the main offer too, leaving only
     // the floored sliver this PR's fix keeps from reaching zero.
 
+    private final class CarouselLayoutProbe {
+        static let expectedHeight: CGFloat = 40
+        var normalHeight: CGFloat = 0
+        var degenerateHeight: CGFloat = 0
+
+        var isSettled: Bool {
+            normalHeight >= Self.expectedHeight - 1 && degenerateHeight >= Self.expectedHeight - 1
+        }
+    }
+
     func testSnapshot_fiftyPercentPeekThroughWithNoGap() throws {
+        let probe = CarouselLayoutProbe()
         let view = try makeComparisonSnapshotView(degeneratePeekThroughSize: [.percentage(50)],
-                                                  degenerateLabel: "This schema: 50% peek-through, no gap")
-        assertCarouselSnapshot(view)
+                                                  degenerateLabel: "This schema: 50% peek-through, no gap",
+                                                  probe: probe)
+        assertCarouselSnapshot(view, probe: probe)
     }
 
     func testSnapshot_fixedPeekThroughEqualToHalfTheWidth() throws {
+        let probe = CarouselLayoutProbe()
         let view = try makeComparisonSnapshotView(
             degeneratePeekThroughSize: [.fixed(160)],
-            degenerateLabel: "This schema: fixed 160pt peek-through (half the 320pt container)"
+            degenerateLabel: "This schema: fixed 160pt peek-through (half the 320pt container)",
+            probe: probe
         )
-        assertCarouselSnapshot(view)
+        assertCarouselSnapshot(view, probe: probe)
     }
 
     private func makeComparisonSnapshotView(degeneratePeekThroughSize: [PeekThroughSize],
-                                            degenerateLabel: String) throws -> some View {
+                                            degenerateLabel: String,
+                                            probe: CarouselLayoutProbe) throws -> some View {
         // 250pt comfortably fills most of the 256pt offer width a 10% peek-through computes at
         // this container width, leaving the next (teal) offer peeking in at the trailing edge --
         // what an ordinary, non-degenerate carousel looks like.
@@ -187,9 +202,9 @@ final class TestCarouselDistributionComponent: XCTestCase {
 
         return VStack(alignment: .leading, spacing: 6) {
             Text("Normal: 10% peek-through").font(.caption2)
-            normal
+            normal.readFrameSize { probe.normalHeight = $0.height }
             Text(degenerateLabel).font(.caption2)
-            degenerate
+            degenerate.readFrameSize { probe.degenerateHeight = $0.height }
         }
         .padding(8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -206,8 +221,13 @@ final class TestCarouselDistributionComponent: XCTestCase {
         // its page slot -- paints over its neighbours instead of being cropped to its own slot.
         let children: [LayoutSchemaViewModel] = try (0..<3).map { index in
             let style = try JSONDecoder().decode(BasicTextStyle.self, from: Data("""
-            {"dimension":{"width":{"type":"fixed","value":\(childWidth)},"height":{"type":"fixed","value":40}},
-             "background":{"backgroundColor":{"light":"\(colors[index])"}}}
+            {
+              "dimension": {
+                "width": {"type": "fixed", "value": \(childWidth)},
+                "height": {"type": "fixed", "value": \(Int(CarouselLayoutProbe.expectedHeight))}
+              },
+              "background": {"backgroundColor": {"light": "\(colors[index])"}}
+            }
             """.utf8))
             let text = BasicTextViewModel(value: " ", defaultStyle: [style], pressedStyle: nil,
                                           hoveredStyle: nil, disabledStyle: nil, layoutState: layoutState,
@@ -228,7 +248,8 @@ final class TestCarouselDistributionComponent: XCTestCase {
             .environment(\.colorScheme, .light)
     }
 
-    private func assertCarouselSnapshot(_ view: some View, file: StaticString = #filePath,
+    private func assertCarouselSnapshot(_ view: some View, probe: CarouselLayoutProbe,
+                                        file: StaticString = #filePath,
                                         testName: String = #function, line: UInt = #line) {
         let host = UIHostingController(rootView: view)
         let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 340, height: 200))
@@ -239,12 +260,31 @@ final class TestCarouselDistributionComponent: XCTestCase {
             window.rootViewController = nil
         }
         host.view.layoutIfNeeded()
-        // The carousel's height comes from a child's async `readSize` callback (a second
-        // SwiftUI layout pass), which isn't observable from outside without reaching into
-        // private state, so this settles on a short fixed delay rather than a polled condition.
-        let settled = expectation(description: "carousel layout settles")
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { settled.fulfill() }
-        wait(for: [settled], timeout: 1)
+        // Each carousel computes its height asynchronously from its children's `readSize`
+        // callbacks; poll until both carousels have expanded to their expected content height so
+        // cold simulator stalls cannot capture the collapsed initial pass.
+        let settled = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+                host.view.layoutIfNeeded()
+                return probe.isSettled
+            },
+            object: nil
+        )
+        let waitResult = XCTWaiter.wait(for: [settled], timeout: 5)
+        guard waitResult == .completed else {
+            let expected = CarouselLayoutProbe.expectedHeight - 1
+            XCTFail(
+                "Carousel layout did not settle within 5s (result=\(waitResult.rawValue), " +
+                    "normalHeight=\(probe.normalHeight), degenerateHeight=\(probe.degenerateHeight), " +
+                    "expected>=\(expected))",
+                file: file,
+                line: line
+            )
+            return
+        }
+        // Drain one run-loop turn after SwiftUI reports the updated geometry so the layout
+        // transaction is committed before SnapshotTesting renders.
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
         host.view.layoutIfNeeded()
         assertSnapshot(of: host, as: .image(on: snapshotDevice, precision: snapshotPrecision,
                                             perceptualPrecision: snapshotPerceptualPrecision),
